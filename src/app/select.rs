@@ -162,13 +162,52 @@ impl App {
 }
 
 impl App {
-    /// Mouse wheel scrolling at the chosen speed, eased over the chosen time.
-    pub(super) fn wheel_scroll(&self, ui: &mut egui::Ui, salt: &str, area: Rect, pointer: Option<Pos2>) {
-        let ctx = ui.ctx().clone();
+    /// How far to scroll this frame, in points (positive moves the view up): the mouse wheel at the
+    /// chosen speed, eased over the chosen time, and middle-click autoscroll.
+    pub(super) fn scroll_input(&self, ctx: &egui::Context, salt: &str, area: Rect, pointer: Option<Pos2>) -> f32 {
         let s = crate::settings::get();
-        let id = Id::new(("wheel", salt));
+        let now = ctx.input(|i| i.time);
+        let dt = ctx.input(|i| i.stable_dt).min(0.1);
+        let over = pointer.is_some_and(|p| area.contains(p));
+
+        // Middle click starts autoscroll: the farther the pointer is from where it began, the faster.
+        let aid = Id::unique(("autoscroll", salt));
+        let mut auto: Option<(Pos2, f64)> = ctx.data(|d| d.get_temp::<Option<(Pos2, f64)>>(aid)).flatten();
+        let (middle_down, any_down, middle_up, esc) = ctx.input(|i| {
+            (
+                i.pointer.button_pressed(egui::PointerButton::Middle),
+                i.pointer.any_pressed(),
+                i.pointer.button_released(egui::PointerButton::Middle),
+                i.key_pressed(Key::Escape),
+            )
+        });
+        if let Some((_, since)) = auto {
+            if any_down || esc || (middle_up && now - since > 0.35) {
+                auto = None;
+            }
+        } else if middle_down && over && self.ctx_menu.is_none() {
+            auto = pointer.map(|p| (p, now));
+        }
+        let mut step = 0.0;
+        if let (Some((origin, _)), Some(p)) = (auto, pointer) {
+            let dy = p.y - origin.y;
+            let v = ((dy.abs() - 10.0).max(0.0) * 9.0).min(2500.0) * dy.signum();
+            step -= v * dt;
+            ctx.set_cursor_icon(CursorIcon::AllScroll);
+            let painter = ctx.layer_painter(egui::LayerId::new(Order::Foreground, Id::unique(("autoscroll-mark", salt))));
+            painter.circle_filled(origin, 15.0, SURFACE_2);
+            painter.circle_stroke(origin, 15.0, Stroke::new(1.0, FAINT));
+            let c = if dy < -10.0 { SAGE } else { FAINT };
+            painter.add(egui::Shape::convex_polygon(vec![origin + vec2(0.0, -9.0), origin + vec2(-5.0, -3.0), origin + vec2(5.0, -3.0)], c, Stroke::NONE));
+            let c = if dy > 10.0 { SAGE } else { FAINT };
+            painter.add(egui::Shape::convex_polygon(vec![origin + vec2(0.0, 9.0), origin + vec2(-5.0, 3.0), origin + vec2(5.0, 3.0)], c, Stroke::NONE));
+            ctx.request_repaint();
+        }
+        ctx.data_mut(|d| d.insert_temp(aid, auto));
+
+        let id = Id::unique(("wheel", salt));
         let mut pending: f32 = ctx.data(|d| d.get_temp(id)).unwrap_or(0.0);
-        if pointer.is_some_and(|p| area.contains(p)) {
+        if over {
             let speed = crate::settings::SCROLL_SPEEDS[(s.scroll_speed as usize).min(5)];
             let add: f32 = ctx.input(|i| {
                 i.events
@@ -185,20 +224,19 @@ impl App {
             });
             pending += add * speed;
         }
-        if pending == 0.0 {
-            return;
-        }
-        let tau = crate::settings::SCROLL_SMOOTH[(s.scroll_smooth as usize).min(3)];
-        let dt = ctx.input(|i| i.stable_dt).min(0.1);
-        let mut step = if tau <= 0.0 { pending } else { pending * (1.0 - (-dt / tau).exp()) };
-        if (pending - step).abs() < 0.5 {
-            step = pending;
-        }
-        pending -= step;
-        ui.scroll_with_delta(vec2(0.0, step));
-        ctx.data_mut(|d| d.insert_temp(id, pending));
         if pending != 0.0 {
-            ctx.request_repaint();
+            let tau = crate::settings::SCROLL_SMOOTH[(s.scroll_smooth as usize).min(3)];
+            let mut part = if tau <= 0.0 { pending } else { pending * (1.0 - (-dt / tau).exp()) };
+            if (pending - part).abs() < 0.5 {
+                part = pending;
+            }
+            pending -= part;
+            step += part;
+            if pending != 0.0 {
+                ctx.request_repaint();
+            }
         }
+        ctx.data_mut(|d| d.insert_temp(id, pending));
+        step
     }
 }

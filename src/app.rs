@@ -535,6 +535,13 @@ fn lay_out(images: &Images, rows: &mut VecDeque<Row>, width: f32, painter: &egui
     }
 }
 
+/// Where a list is scrolled: following the bottom, or held at an offset.
+#[derive(Clone, Copy)]
+struct ScrollMem {
+    follow: bool,
+    off: f32,
+}
+
 struct Toast {
     text: String,
     bad: bool,
@@ -587,6 +594,10 @@ pub struct App {
     seq: u64,
     width: f32,
     pause_until: f64,
+    /// Height of rows dropped from the top since the last paint, so a scrolled-up view stays put.
+    trim_px: std::cell::Cell<f32>,
+    /// Messages that arrived while scrolled up.
+    unseen: usize,
     at_bottom: bool,
     jump: bool,
     loading: bool,
@@ -757,6 +768,8 @@ impl App {
             seq: 0,
             width: 0.0,
             pause_until: 0.0,
+            trim_px: std::cell::Cell::new(0.0),
+            unseen: 0,
             at_bottom: true,
             jump: false,
             loading: true,
@@ -1014,13 +1027,19 @@ impl App {
 
     /// Moves waiting lines into the list when chat is following.
     fn release_held(&mut self, now: f64) {
-        let paused = now < self.pause_until || self.card.is_some() || !self.at_bottom;
+        // Only a view that follows the bottom waits; one scrolled up takes new lines below it at once.
+        let paused = self.at_bottom && (now < self.pause_until || self.card.is_some());
         if paused || self.held.is_empty() {
             return;
         }
+        if !self.at_bottom {
+            self.unseen += self.held.len();
+        }
         self.rows.extend(self.held.drain(..));
         while self.rows.len() > MAX_ROWS {
-            self.rows.pop_front();
+            if let Some(r) = self.rows.pop_front() {
+                self.trim_px.set(self.trim_px.get() + r.layout.as_ref().map_or(0.0, |l| l.height));
+            }
         }
     }
 
@@ -1330,8 +1349,11 @@ impl App {
         }
 
         // "New messages" pill.
+        if self.at_bottom {
+            self.unseen = 0;
+        }
         if !self.held.is_empty() || !self.at_bottom {
-            let n = self.held.len();
+            let n = self.held.len() + self.unseen;
             let text = if n > 0 { format!("{} new message{}", if n > 99 { "99+".into() } else { n.to_string() }, if n == 1 { "" } else { "s" }) } else { "Back to live chat".into() };
             let g = ui.painter().layout_no_wrap(text, medium(12.5), TEXT);
             let w = g.size().x + 24.0 + 20.0;
@@ -1345,6 +1367,7 @@ impl App {
             if resp.clicked() {
                 self.pause_until = 0.0;
                 self.at_bottom = true;
+                self.unseen = 0;
                 self.jump = true;
                 self.card = None;
                 self.release_held(now);
@@ -1382,31 +1405,51 @@ impl App {
         let dragging = selectable && self.sel.is_some_and(|s| s.dragging);
         let (mut first_pt, mut last_pt): (Option<SelPoint>, Option<SelPoint>) = (None, None);
         let now_ms = (now * 1000.0) as u64;
-        let mut area = egui::ScrollArea::vertical()
+        // Where the list is scrolled to is decided here, not by the scroll area: while following,
+        // the view sits at the bottom; once the person scrolls up it stays exactly where they left it,
+        // new messages arriving below it.
+        let mem_id = Id::unique(("scroll-mem", salt));
+        let mut mem: ScrollMem = ctx.data(|d| d.get_temp(mem_id)).unwrap_or(ScrollMem { follow: true, off: 0.0 });
+        let max_off = (total - list_rect.height()).max(0.0);
+        let trimmed = if selectable { self.trim_px.take() } else { 0.0 };
+        if trimmed > 0.0 && !mem.follow {
+            mem.off = (mem.off - trimmed).max(0.0);
+        }
+        if jump {
+            mem.follow = true;
+        }
+        let mut step = self.scroll_input(&ctx, salt, list_rect, pointer);
+        if dragging {
+            if let Some(p) = pointer {
+                if p.y < list_rect.top() + 12.0 {
+                    step += 16.0;
+                } else if p.y > list_rect.bottom() - 12.0 {
+                    step -= 16.0;
+                }
+            }
+        }
+        if step != 0.0 {
+            let base = if mem.follow { max_off } else { mem.off.min(max_off) };
+            mem.off = (base - step).clamp(0.0, max_off);
+            mem.follow = mem.off >= max_off - 1.0;
+            ctx.request_repaint();
+        } else if mem.follow {
+            mem.off = max_off;
+        } else {
+            mem.off = mem.off.min(max_off);
+        }
+        let area = egui::ScrollArea::vertical()
             .id_salt(salt)
-            .stick_to_bottom(true)
+            .stick_to_bottom(false)
+            .vertical_scroll_offset(mem.off)
             .auto_shrink([false, false])
             .scroll_source(egui::scroll_area::ScrollSource { mouse_wheel: false, ..Default::default() });
-        if jump {
-            area = area.vertical_scroll_offset(total);
-        }
-        let mut at_bottom = true;
+        let at_bottom;
         let prefs = crate::settings::get();
         ui.scope_builder(UiBuilder::new().max_rect(list_rect), |ui| {
             let out = area.show_viewport(ui, |ui, viewport| {
                 ui.set_min_height(total);
-                at_bottom = viewport.max.y >= total - 4.0 || total <= viewport.height();
                 let origin = ui.min_rect().min;
-                self.wheel_scroll(ui, salt, list_rect, pointer);
-                if dragging {
-                    if let Some(p) = pointer {
-                        if p.y < list_rect.top() + 12.0 {
-                            ui.scroll_with_delta(vec2(0.0, 16.0));
-                        } else if p.y > list_rect.bottom() - 12.0 {
-                            ui.scroll_with_delta(vec2(0.0, -16.0));
-                        }
-                    }
-                }
                 let mut y = 8.0;
                 for (ri, row) in rows.iter().enumerate() {
                     let Some(l) = &row.layout else { continue };
@@ -1523,8 +1566,14 @@ impl App {
                     }
                 }
             });
-            let _ = out;
+            // The scroll bar was dragged: take its position as the new one.
+            if step == 0.0 && (out.state.clamped_offset().y - mem.off).abs() > 1.5 {
+                mem.off = out.state.clamped_offset().y.clamp(0.0, max_off);
+                mem.follow = mem.off >= max_off - 1.0;
+            }
         });
+        at_bottom = mem.follow || total <= list_rect.height();
+        ctx.data_mut(|d| d.insert_temp(mem_id, mem));
         if dragging && head.is_none() {
             if let Some(p) = pointer {
                 head = if p.y < list_rect.center().y { first_pt } else { last_pt };
