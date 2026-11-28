@@ -17,7 +17,8 @@ pub struct Preview {
 #[derive(Clone)]
 pub enum State {
     Loading,
-    Failed,
+    /// Why no preview could be made, in words the person can read.
+    Failed(String),
     Ready(Arc<Preview>),
 }
 
@@ -56,8 +57,11 @@ impl Links {
         let url = url.to_string();
         self.rt.spawn(async move {
             let state = match fetch(&this.http, &url).await {
-                Some(p) => State::Ready(Arc::new(p)),
-                None => State::Failed,
+                Ok(p) => State::Ready(Arc::new(p)),
+                Err(why) => {
+                    log::info!("link preview for {url}: {why}");
+                    State::Failed(why)
+                }
             };
             this.map.lock().unwrap().insert(url, state);
             this.ctx.request_repaint();
@@ -66,34 +70,52 @@ impl Links {
     }
 }
 
-async fn fetch(http: &reqwest::Client, url: &str) -> Option<Preview> {
+async fn fetch(http: &reqwest::Client, url: &str) -> Result<Preview, String> {
     if !is_public(url) {
-        return None;
+        return Err("This address is not a public website".into());
     }
-    let mut resp = http.get(url).header("Accept", "text/html,image/*;q=0.8").send().await.ok()?;
+    let mut resp = http
+        .get(url)
+        .header("Accept", "text/html,application/xhtml+xml,image/*;q=0.8")
+        .header("Accept-Language", "en")
+        .send()
+        .await
+        .map_err(|e| if e.is_timeout() { "The site took too long to answer".to_string() } else { "Could not reach the site".to_string() })?;
     if !resp.status().is_success() {
-        return None;
+        return Err(format!("The site answered with an error ({})", resp.status().as_u16()));
     }
     let kind = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_lowercase();
     if kind.starts_with("image/") {
         let name = url.split(['?', '#']).next().unwrap_or(url).rsplit('/').next().unwrap_or("").to_string();
-        return Some(Preview { site: host(url), title: if name.is_empty() { "Image".into() } else { name }, description: String::new(), image: Some(url.to_string()) });
+        return Ok(Preview { site: host(url), title: if name.is_empty() { "Image".into() } else { name }, description: String::new(), image: Some(url.to_string()) });
     }
     if !kind.is_empty() && !kind.contains("html") {
-        return None;
+        return Err(format!("Not a web page ({})", kind.split(';').next().unwrap_or("")));
     }
     let mut body = Vec::new();
-    while let Ok(Some(chunk)) = resp.chunk().await {
-        body.extend_from_slice(&chunk);
-        if body.len() >= MAX_BODY || body.windows(7).rev().take(chunk.len() + 7).any(|w| w.eq_ignore_ascii_case(b"</head>")) {
-            break;
+    loop {
+        match resp.chunk().await {
+            Ok(Some(chunk)) => {
+                body.extend_from_slice(&chunk);
+                let tail = body.len().saturating_sub(chunk.len() + 7);
+                if body.len() >= MAX_BODY || body[tail..].windows(7).any(|w| w.eq_ignore_ascii_case(b"</head>")) {
+                    break;
+                }
+            }
+            Ok(None) => break,
+            Err(_) if !body.is_empty() => break,
+            Err(_) => return Err("The page could not be read".into()),
         }
     }
-    parse(&String::from_utf8_lossy(&body), url)
+    parse(&String::from_utf8_lossy(&body), url).ok_or_else(|| "The page has no title".to_string())
 }
 
 /// Links to this computer or the local network are never fetched.
 pub fn is_public(url: &str) -> bool {
+    // Only for trying the feature against a page on this computer, never in a release build.
+    if cfg!(debug_assertions) && std::env::var_os("SYLVA_CHAT_LOCAL_LINKS").is_some() {
+        return url.starts_with("http://") || url.starts_with("https://");
+    }
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return false;
     }

@@ -208,6 +208,8 @@ fn general(ui: &mut egui::Ui, s: &mut Settings) {
     switch_row(ui, "Vanity (bits, Turbo, Prime and others)", &mut s.badge_vanity);
 
     heading(ui, "Chat");
+    choice_row(ui, "Scroll speed", &mut s.scroll_speed, &["0.5x", "0.75x", "1x", "1.5x", "2x", "3x"]);
+    choice_row(ui, "Scroll smoothness", &mut s.scroll_smooth, &["Off", "Light", "Smooth", "Very smooth"]);
     switch_row(ui, "Pause while the pointer moves over chat", &mut s.pause_on_hover);
     switch_row(ui, "Show message length while typing", &mut s.show_length);
     switch_row(ui, "Load message history on connect", &mut s.load_history);

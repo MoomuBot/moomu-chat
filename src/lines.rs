@@ -135,6 +135,7 @@ fn hsl_to_rgb(h: f64, s: f64, l: f64) -> (u8, u8, u8) {
 fn is_link(w: &str) -> bool {
     let rest = w.strip_prefix("https://").or_else(|| w.strip_prefix("http://")).unwrap_or(w);
     let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = host.split_once(':').filter(|(_, port)| !port.is_empty() && port.chars().all(|c| c.is_ascii_digit())).map_or(host, |(h, _)| h);
     let labels: Vec<&str> = host.split('.').collect();
     w.len() > 3
         && labels.len() >= 2

@@ -124,13 +124,20 @@ impl App {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
             return;
         }
-        let State::Ready(p) = self.images.links.get(&url) else {
-            ctx.request_repaint_after(std::time::Duration::from_millis(150));
-            return;
+        let p = match self.images.links.get(&url) {
+            State::Ready(p) => p,
+            State::Loading => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(150));
+                return;
+            }
+            // Say why, so a missing preview is never a mystery.
+            State::Failed(why) => Arc::new(Preview { site: links::host(&url), title: "No preview for this link".into(), description: why, image: None }),
         };
         let screen = ctx.content_rect();
         let painter = ctx.layer_painter(egui::LayerId::new(Order::Tooltip, Id::unique("link-card")));
-        let card = build_card(&painter, &p, &s, screen.width() - 16.0);
+        let mut shown = (*s).clone();
+        shown.link_size = shown.link_size.max(1);
+        let card = build_card(&painter, &p, &shown, screen.width() - 16.0);
         let mut pos = pos2(r.left(), r.top() - 8.0 - card.size.y);
         if pos.y < TITLEBAR + 4.0 {
             pos.y = r.bottom() + 8.0;
