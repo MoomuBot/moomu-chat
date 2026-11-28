@@ -98,6 +98,10 @@ impl Backend {
             "@display-name=Gifter;login=gifter;system-msg=Gifter\\ssubscribed\\sfor\\s3\\smonths!;id=a5;color=#FF0000 :tmi.twitch.tv USERNOTICE #haruxee :love it here",
         ];
         let mut batch = Vec::new();
+        let mut samples: Vec<String> = samples.iter().map(|s| s.to_string()).collect();
+        if let Ok(u) = std::env::var("SYLVA_CHAT_DEMO_LINK") {
+            samples.push(format!("@badges=;color=#FF69B4;display-name=Linker;id=a9 :linker!l@l PRIVMSG #haruxee :look at this {u} and this https://example.invalid/x"));
+        }
         for line in samples {
             let line = line.replace("\\u{1}", "\u{1}");
             if let Some(m) = irc::parse(&line) {

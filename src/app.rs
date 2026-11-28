@@ -23,6 +23,8 @@ use std::sync::Arc;
 
 mod linkcard;
 mod prefs;
+mod select;
+use select::{Sel, SelPoint};
 use prefs::PrefsTab;
 
 const MAX_ROWS: usize = 600;
@@ -451,7 +453,11 @@ fn layout_row(row: &Row, width: f32, painter: &egui::Painter, images: &Images) -
                             height = h + 2.0 + items.last().map_or(0.0, |i| i.rect.height()) + 6.0;
                         }
                         crate::links::State::Loading => provisional.push(format!("link:{url}")),
-                        crate::links::State::Failed => {}
+                        crate::links::State::Failed(why) => {
+                            let g = painter.layout(format!("No preview: {why}"), regular(11.5), FAINT, width - 2.0 * PAD_X);
+                            items.push(Item { rect: Rect::from_min_size(pos2(PAD_X, h + 1.0), g.size()), kind: ItemKind::Galley(g.clone()), hit: None, dim: false });
+                            height = h + 1.0 + g.size().y + 4.0;
+                        }
                     }
                 }
             }
@@ -510,6 +516,9 @@ struct RowsOut {
     opened: Option<(u64, Pos2)>,
     hover_tip: Option<(Arc<Tip>, Rect, String)>,
     hover_link: Option<(String, Rect)>,
+    /// A drag that started on text this frame, and the text under the pointer while dragging.
+    drag_start: Option<SelPoint>,
+    head: Option<SelPoint>,
     next_frame: Option<u64>,
     at_bottom: bool,
 }
@@ -592,6 +601,7 @@ pub struct App {
     prefs_open: Option<PrefsTab>,
     prefs_draft: crate::settings::Settings,
     /// The link under the pointer this frame, and the one a hover card is waiting on (with since when).
+    sel: Option<Sel>,
     link_seen: Option<(String, Rect)>,
     link_hover: Option<(String, f64)>,
     composer: String,
@@ -758,6 +768,7 @@ impl App {
             flagged: HashMap::new(),
             prefs_open: None,
             prefs_draft: crate::settings::get().as_ref().clone(),
+            sel: None,
             link_seen: None,
             link_hover: None,
             composer: String::new(),
@@ -1291,6 +1302,7 @@ impl App {
         lay_out(&self.images, &mut self.rows, width, &ui.painter_at(list_rect));
         let jump = std::mem::take(&mut self.jump);
         let out = self.paint_rows(ui, &self.rows, list_rect, "chat", jump, now);
+        self.selection_step(&ctx, &out, list_rect);
         let (clicked, opened) = (out.clicked, out.opened);
         self.at_bottom = out.at_bottom;
         let now_ms = (now * 1000.0) as u64;
@@ -1363,8 +1375,18 @@ impl App {
         let mut next_frame: Option<u64> = None;
         let mut hover_tip: Option<(Arc<Tip>, Rect, String)> = None;
         let mut hover_link: Option<(String, Rect)> = None;
+        let mut drag_start: Option<SelPoint> = None;
+        let mut head: Option<SelPoint> = None;
+        let selectable = salt == "chat";
+        let sel_range = if selectable { self.sel_range() } else { None };
+        let dragging = selectable && self.sel.is_some_and(|s| s.dragging);
+        let (mut first_pt, mut last_pt): (Option<SelPoint>, Option<SelPoint>) = (None, None);
         let now_ms = (now * 1000.0) as u64;
-        let mut area = egui::ScrollArea::vertical().id_salt(salt).stick_to_bottom(true).auto_shrink([false, false]);
+        let mut area = egui::ScrollArea::vertical()
+            .id_salt(salt)
+            .stick_to_bottom(true)
+            .auto_shrink([false, false])
+            .scroll_source(egui::scroll_area::ScrollSource { mouse_wheel: false, ..Default::default() });
         if jump {
             area = area.vertical_scroll_offset(total);
         }
@@ -1375,8 +1397,18 @@ impl App {
                 ui.set_min_height(total);
                 at_bottom = viewport.max.y >= total - 4.0 || total <= viewport.height();
                 let origin = ui.min_rect().min;
+                self.wheel_scroll(ui, salt, list_rect, pointer);
+                if dragging {
+                    if let Some(p) = pointer {
+                        if p.y < list_rect.top() + 12.0 {
+                            ui.scroll_with_delta(vec2(0.0, 16.0));
+                        } else if p.y > list_rect.bottom() - 12.0 {
+                            ui.scroll_with_delta(vec2(0.0, -16.0));
+                        }
+                    }
+                }
                 let mut y = 8.0;
-                for row in rows {
+                for (ri, row) in rows.iter().enumerate() {
                     let Some(l) = &row.layout else { continue };
                     let top = y;
                     y += l.height;
@@ -1384,7 +1416,23 @@ impl App {
                         continue;
                     }
                     let rrect = Rect::from_min_size(origin + vec2(0.0, top), vec2(width, l.height));
-                    let resp = ui.interact(rrect, Id::unique(("row", row.seq)), Sense::click());
+                    let resp = ui.interact(rrect, Id::unique(("row", row.seq)), if selectable { Sense::click_and_drag() } else { Sense::click() });
+                    if selectable && l.height > 0.0 {
+                        let end = l.items.len().checked_sub(1).map(|i| SelPoint { seq: row.seq, item: i, ch: select::item_len(&l.items[i]) });
+                        let start = (!l.items.is_empty()).then_some(SelPoint { seq: row.seq, item: 0, ch: 0 });
+                        if first_pt.is_none() {
+                            first_pt = start;
+                        }
+                        last_pt = end;
+                        if let Some(p) = pointer {
+                            if resp.drag_started() {
+                                drag_start = select::point_at(row.seq, l, rrect, p);
+                            }
+                            if dragging && p.y >= rrect.top() && p.y < rrect.bottom() {
+                                head = select::point_at(row.seq, l, rrect, p);
+                            }
+                        }
+                    }
                     let is_hover = resp.hovered() || self.ctx_menu.as_ref().is_some_and(|m| m.seq == row.seq);
                     let hl = matches!(row.ev, ChatEvent::Msg { hl: true, .. });
                     if row.mark != Mark::None {
@@ -1402,8 +1450,24 @@ impl App {
                     } else if is_hover && row.login().is_some() {
                         ui.painter().rect_filled(rrect, 0.0, ROW_HOVER);
                     }
-                    for it in &l.items {
+                    for (ii, it) in l.items.iter().enumerate() {
                         let r = it.rect.translate(rrect.min.to_vec2());
+                        if let Some(range) = sel_range {
+                            if let Some((lo, hi)) = select::span(range, ri, ii, select::item_len(it)) {
+                                let shade = SAGE.gamma_multiply(0.38);
+                                match &it.kind {
+                                    ItemKind::Galley(g) => {
+                                        for b in select::galley_boxes(g, lo, hi) {
+                                            ui.painter().rect_filled(b.translate(r.min.to_vec2()).expand2(vec2(0.0, 1.0)), 2.0, shade);
+                                        }
+                                    }
+                                    ItemKind::Preview(_) | ItemKind::Icon(_) => {}
+                                    _ => {
+                                        ui.painter().rect_filled(r.expand(1.0), 3.0, shade);
+                                    }
+                                }
+                            }
+                        }
                         match &it.kind {
                             ItemKind::Galley(g) => ui.painter().galley(r.min, g.clone(), TEXT),
                             ItemKind::Chip(g) => {
@@ -1461,7 +1525,12 @@ impl App {
             });
             let _ = out;
         });
-        RowsOut { clicked, opened, hover_tip, hover_link, next_frame, at_bottom }
+        if dragging && head.is_none() {
+            if let Some(p) = pointer {
+                head = if p.y < list_rect.center().y { first_pt } else { last_pt };
+            }
+        }
+        RowsOut { clicked, opened, hover_tip, hover_link, drag_start, head, next_frame, at_bottom }
     }
 
     // ---------- Live: hype train, poll, prediction, Shared Chat, pinned ----------

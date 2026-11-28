@@ -71,6 +71,9 @@ pub struct Settings {
     // Chat
     pub pause_on_hover: bool,
     pub show_length: bool,
+    /// Index into SCROLL_SPEEDS, and into SCROLL_SMOOTH.
+    pub scroll_speed: u8,
+    pub scroll_smooth: u8,
     pub load_history: bool,
     pub history_limit: u32,
     pub usercard_limit: u32,
@@ -129,6 +132,8 @@ impl Default for Settings {
             badge_vanity: true,
             pause_on_hover: true,
             show_length: false,
+            scroll_speed: 2,
+            scroll_smooth: 2,
             load_history: true,
             history_limit: 800,
             usercard_limit: 1000,
@@ -150,6 +155,11 @@ impl Default for Settings {
         }
     }
 }
+
+/// How far one notch of the mouse wheel scrolls, as a multiple of the usual.
+pub const SCROLL_SPEEDS: [f32; 6] = [0.5, 0.75, 1.0, 1.5, 2.0, 3.0];
+/// How long scrolling takes to settle, in seconds; 0 moves at once.
+pub const SCROLL_SMOOTH: [f32; 4] = [0.0, 0.04, 0.09, 0.18];
 
 impl Settings {
     pub fn is_blocked(&self, login: &str) -> bool {
