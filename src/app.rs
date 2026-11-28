@@ -21,6 +21,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 
+mod linkcard;
 mod prefs;
 use prefs::PrefsTab;
 
@@ -42,6 +43,7 @@ enum ItemKind {
     /// A label with its own color: why a message stands out.
     Tag(Arc<Galley>, Color32),
     Icon(&'static str),
+    Preview(Arc<linkcard::CardLayout>),
 }
 
 /// What clicking an item does.
@@ -438,8 +440,22 @@ fn layout_row(row: &Row, width: f32, painter: &egui::Painter, images: &Images) -
                 parts
             };
             layout_parts(&mut flow, shown, body_color, row.gone);
-            let (items, h, provisional) = flow.finish();
-            Layout { width, height: h + 3.0, items, provisional, card: None }
+            let (mut items, h, mut provisional) = flow.finish();
+            let mut height = h + 3.0;
+            if prefs.link_previews && prefs.link_mode == 1 && !row.gone {
+                if let Some((url, st)) = linkcard::first_link(images, &prefs, parts) {
+                    match st {
+                        crate::links::State::Ready(p) => {
+                            let c = linkcard::build_card(painter, &p, &prefs, width - 2.0 * PAD_X);
+                            items.push(Item { rect: Rect::from_min_size(pos2(PAD_X, h + 2.0), c.size), kind: ItemKind::Preview(Arc::new(c)), hit: Some(Hit::Link(url)), dim: false });
+                            height = h + 2.0 + items.last().map_or(0.0, |i| i.rect.height()) + 6.0;
+                        }
+                        crate::links::State::Loading => provisional.push(format!("link:{url}")),
+                        crate::links::State::Failed => {}
+                    }
+                }
+            }
+            Layout { width, height, items, provisional, card: None }
         }
         ChatEvent::Event { head, login, name, color, badges, parts, accent, .. } => {
             let (l, r) = (8.0 + 10.0, width - 8.0 - 10.0);
@@ -493,6 +509,7 @@ struct RowsOut {
     clicked: Option<(Hit, Pos2)>,
     opened: Option<(u64, Pos2)>,
     hover_tip: Option<(Arc<Tip>, Rect, String)>,
+    hover_link: Option<(String, Rect)>,
     next_frame: Option<u64>,
     at_bottom: bool,
 }
@@ -501,7 +518,7 @@ struct RowsOut {
 fn lay_out(images: &Images, rows: &mut VecDeque<Row>, width: f32, painter: &egui::Painter) {
     for r in rows {
         if let Some(l) = &r.layout {
-            if l.width == width && (l.provisional.is_empty() || !l.provisional.iter().any(|u| images.get(u).is_some())) {
+            if l.width == width && (l.provisional.is_empty() || !l.provisional.iter().any(|u| images.ready(u))) {
                 continue;
             }
         }
@@ -574,6 +591,9 @@ pub struct App {
     flagged: HashMap<String, Mark>,
     prefs_open: Option<PrefsTab>,
     prefs_draft: crate::settings::Settings,
+    /// The link under the pointer this frame, and the one a hover card is waiting on (with since when).
+    link_seen: Option<(String, Rect)>,
+    link_hover: Option<(String, f64)>,
     composer: String,
     reply: Option<(String, String)>,
     sent: Vec<String>,
@@ -738,6 +758,8 @@ impl App {
             flagged: HashMap::new(),
             prefs_open: None,
             prefs_draft: crate::settings::get().as_ref().clone(),
+            link_seen: None,
+            link_hover: None,
             composer: String::new(),
             reply: None,
             sent: Vec::new(),
@@ -1275,6 +1297,9 @@ impl App {
         if let Some((tip, r, small)) = out.hover_tip {
             self.emote_card(&ctx, &tip, r, &small, now_ms);
         }
+        if out.hover_link.is_some() {
+            self.link_seen = out.hover_link.clone();
+        }
         if let Some(ms) = out.next_frame {
             ctx.request_repaint_after(std::time::Duration::from_millis(ms.max(16)));
         }
@@ -1337,6 +1362,7 @@ impl App {
         let mut opened: Option<(u64, Pos2)> = None;
         let mut next_frame: Option<u64> = None;
         let mut hover_tip: Option<(Arc<Tip>, Rect, String)> = None;
+        let mut hover_link: Option<(String, Rect)> = None;
         let now_ms = (now * 1000.0) as u64;
         let mut area = egui::ScrollArea::vertical().id_salt(salt).stick_to_bottom(true).auto_shrink([false, false]);
         if jump {
@@ -1391,6 +1417,11 @@ impl App {
                             ItemKind::Icon(name) => {
                                 ui.painter().image(self.icons.get(name).id(), r, uv(), FAINT);
                             }
+                            ItemKind::Preview(c) => {
+                                if linkcard::paint_card(ui.painter(), &self.images, r.min, c, SURFACE) {
+                                    next_frame = Some(next_frame.map_or(100, |m| m.min(100)));
+                                }
+                            }
                             ItemKind::Image { url, layers, tip } => {
                                 if let Some(t) = tip {
                                     if pointer.is_some_and(|p| r.contains(p)) {
@@ -1411,6 +1442,11 @@ impl App {
                                 }
                             }
                         }
+                        if let (ItemKind::Galley(_), Some(Hit::Link(u))) = (&it.kind, &it.hit) {
+                            if pointer.is_some_and(|p| r.contains(p)) {
+                                hover_link = Some((u.clone(), r));
+                            }
+                        }
                         if it.hit.is_some() && pointer.is_some_and(|p| r.contains(p)) {
                             ctx.set_cursor_icon(CursorIcon::PointingHand);
                             if resp.clicked() {
@@ -1425,7 +1461,7 @@ impl App {
             });
             let _ = out;
         });
-        RowsOut { clicked, opened, hover_tip, next_frame, at_bottom }
+        RowsOut { clicked, opened, hover_tip, hover_link, next_frame, at_bottom }
     }
 
     // ---------- Live: hype train, poll, prediction, Shared Chat, pinned ----------
@@ -2133,6 +2169,9 @@ impl App {
             if let Some((tip, r, small)) = o.hover_tip {
                 self.emote_card(ctx, &tip, r, &small, now_ms);
             }
+            if o.hover_link.is_some() {
+                self.link_seen = o.hover_link.clone();
+            }
             if let Some(ms) = o.next_frame {
                 ctx.request_repaint_after(std::time::Duration::from_millis(ms.max(16)));
             }
@@ -2522,6 +2561,8 @@ impl eframe::App for App {
         }
         self.account_menu(&ctx, pos2(full.right() - 208.0, TITLEBAR - 4.0));
         self.prefs_window(&ctx);
+        let now = ctx.input(|i| i.time);
+        self.link_hover_tick(&ctx, now);
         let toast_bottom = if matches!(self.screen, Screen::Chat) { full.bottom() - COMPOSER_H - 12.0 } else { full.bottom() - 20.0 };
         self.toasts(&ctx, toast_bottom);
         self.edges(&ctx);
