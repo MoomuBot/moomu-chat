@@ -5,7 +5,7 @@ use regex::Regex;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
-const MAX_BODY: usize = 300 * 1024;
+const MAX_BODY: usize = 2 * 1024 * 1024;
 
 pub struct Preview {
     pub site: String,
@@ -33,7 +33,7 @@ pub struct Links {
 impl Links {
     pub fn new(ctx: eframe::egui::Context, rt: tokio::runtime::Handle) -> Self {
         let http = reqwest::Client::builder()
-            .user_agent("Mozilla/5.0 (compatible; SylvaChat link preview)")
+            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
             .timeout(std::time::Duration::from_secs(8))
             .build()
             .expect("HTTP client");
@@ -70,14 +70,49 @@ impl Links {
     }
 }
 
+/// Sites that hand out a clean title and picture through oEmbed, which is steadier than reading
+/// their pages: YouTube's pages are huge and sometimes a cookie notice instead.
+fn oembed_endpoint(url: &str) -> Option<String> {
+    let h = host(url);
+    let base = match h.as_str() {
+        "youtube.com" | "m.youtube.com" | "music.youtube.com" | "youtu.be" => "https://www.youtube.com/oembed",
+        "vimeo.com" | "player.vimeo.com" => "https://vimeo.com/api/oembed.json",
+        _ => return None,
+    };
+    Some(format!("{base}?format=json&url={}", encode(url)))
+}
+
+fn encode(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+async fn oembed(http: &reqwest::Client, url: &str) -> Option<Preview> {
+    let api = oembed_endpoint(url)?;
+    let v: serde_json::Value = http.get(api).send().await.ok()?.error_for_status().ok()?.json().await.ok()?;
+    let text = |k: &str| v.get(k).and_then(|x| x.as_str()).map(|s| squash(s)).filter(|s| !s.is_empty());
+    let site = text("provider_name").unwrap_or_else(|| host(url));
+    let description = text("description").or_else(|| text("author_name")).unwrap_or_default();
+    Some(Preview { site, title: text("title")?, description, image: text("thumbnail_url").and_then(|i| absolute(&i, url)) })
+}
+
 async fn fetch(http: &reqwest::Client, url: &str) -> Result<Preview, String> {
+    if is_public(url) {
+        if let Some(p) = oembed(http, url).await {
+            return Ok(p);
+        }
+    }
+    fetch_page(http, url).await
+}
+
+async fn fetch_page(http: &reqwest::Client, url: &str) -> Result<Preview, String> {
     if !is_public(url) {
         return Err("This address is not a public website".into());
     }
     let mut resp = http
         .get(url)
         .header("Accept", "text/html,application/xhtml+xml,image/*;q=0.8")
-        .header("Accept-Language", "en")
+        .header("Accept-Language", "en-US,en;q=0.9")
+        .header("Cookie", "CONSENT=YES+1; SOCS=CAI")
         .send()
         .await
         .map_err(|e| if e.is_timeout() { "The site took too long to answer".to_string() } else { "Could not reach the site".to_string() })?;
@@ -253,6 +288,14 @@ mod tests {
         let p = parse("<title> Plain page </title>", "https://www.site.org/x").unwrap();
         assert_eq!(p.title, "Plain page");
         assert!(parse("<p>no title</p>", "https://a.com").is_none());
+    }
+
+    #[test]
+    fn oembed_covers_video_sites() {
+        let e = oembed_endpoint("https://www.youtube.com/watch?v=VVB9j4dStJE").unwrap();
+        assert_eq!(e, "https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3DVVB9j4dStJE");
+        assert!(oembed_endpoint("https://youtu.be/abc").is_some());
+        assert!(oembed_endpoint("https://example.com/").is_none());
     }
 
     #[test]

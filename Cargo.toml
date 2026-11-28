@@ -1,6 +1,6 @@
 [package]
 name = "sylva-chat"
-version = "0.6.0"
+version = "0.6.1"
 edition = "2021"
 license = "MIT"
 description = "Sylva Chat: fast native Twitch chat with 7TV, BTTV and FFZ emotes and moderation."
