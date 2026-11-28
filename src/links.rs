@@ -1,0 +1,258 @@
+//! Link previews: a page's title, description and picture, read from its Open Graph tags. Fetched
+//! once per link, off the UI thread, and kept for the session.
+
+use regex::Regex;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+
+const MAX_BODY: usize = 300 * 1024;
+
+pub struct Preview {
+    pub site: String,
+    pub title: String,
+    pub description: String,
+    pub image: Option<String>,
+}
+
+#[derive(Clone)]
+pub enum State {
+    Loading,
+    Failed,
+    Ready(Arc<Preview>),
+}
+
+#[derive(Clone)]
+pub struct Links {
+    ctx: eframe::egui::Context,
+    http: reqwest::Client,
+    rt: tokio::runtime::Handle,
+    map: Arc<Mutex<HashMap<String, State>>>,
+}
+
+impl Links {
+    pub fn new(ctx: eframe::egui::Context, rt: tokio::runtime::Handle) -> Self {
+        let http = reqwest::Client::builder()
+            .user_agent("Mozilla/5.0 (compatible; SylvaChat link preview)")
+            .timeout(std::time::Duration::from_secs(8))
+            .build()
+            .expect("HTTP client");
+        Self { ctx, http, rt, map: Arc::new(Mutex::new(HashMap::new())) }
+    }
+
+    /// Where a preview stands, without starting a fetch.
+    pub fn peek(&self, url: &str) -> Option<State> {
+        self.map.lock().unwrap().get(url).cloned()
+    }
+
+    /// The preview for a link; starts fetching it the first time it is asked for.
+    pub fn get(&self, url: &str) -> State {
+        let mut map = self.map.lock().unwrap();
+        if let Some(s) = map.get(url) {
+            return s.clone();
+        }
+        map.insert(url.to_string(), State::Loading);
+        drop(map);
+        let this = self.clone();
+        let url = url.to_string();
+        self.rt.spawn(async move {
+            let state = match fetch(&this.http, &url).await {
+                Some(p) => State::Ready(Arc::new(p)),
+                None => State::Failed,
+            };
+            this.map.lock().unwrap().insert(url, state);
+            this.ctx.request_repaint();
+        });
+        State::Loading
+    }
+}
+
+async fn fetch(http: &reqwest::Client, url: &str) -> Option<Preview> {
+    if !is_public(url) {
+        return None;
+    }
+    let mut resp = http.get(url).header("Accept", "text/html,image/*;q=0.8").send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let kind = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_lowercase();
+    if kind.starts_with("image/") {
+        let name = url.split(['?', '#']).next().unwrap_or(url).rsplit('/').next().unwrap_or("").to_string();
+        return Some(Preview { site: host(url), title: if name.is_empty() { "Image".into() } else { name }, description: String::new(), image: Some(url.to_string()) });
+    }
+    if !kind.is_empty() && !kind.contains("html") {
+        return None;
+    }
+    let mut body = Vec::new();
+    while let Ok(Some(chunk)) = resp.chunk().await {
+        body.extend_from_slice(&chunk);
+        if body.len() >= MAX_BODY || body.windows(7).rev().take(chunk.len() + 7).any(|w| w.eq_ignore_ascii_case(b"</head>")) {
+            break;
+        }
+    }
+    parse(&String::from_utf8_lossy(&body), url)
+}
+
+/// Links to this computer or the local network are never fetched.
+pub fn is_public(url: &str) -> bool {
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return false;
+    }
+    let h = host(url);
+    if h.is_empty() || h == "localhost" || h.ends_with(".local") || h.ends_with(".internal") || !h.contains('.') && !h.contains(':') {
+        return false;
+    }
+    if let Ok(ip) = h.parse::<std::net::Ipv4Addr>() {
+        return !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() || ip.is_broadcast());
+    }
+    !h.contains(':')
+}
+
+/// The site a link goes to, lowercase and without "www.".
+pub fn host(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |x| x.1);
+    let auth = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let auth = auth.rsplit('@').next().unwrap_or(auth);
+    let auth = if auth.starts_with('[') { auth } else { auth.split(':').next().unwrap_or(auth) };
+    let h = auth.to_lowercase();
+    h.strip_prefix("www.").map(str::to_string).unwrap_or(h)
+}
+
+/// Whether the person's site list lets this link have a preview.
+pub fn allowed(s: &crate::settings::Settings, url: &str) -> bool {
+    if !s.link_previews || !is_public(url) {
+        return false;
+    }
+    let h = host(url);
+    let listed = s.link_sites.iter().any(|x| {
+        let x = x.trim().trim_start_matches("www.").to_lowercase();
+        !x.is_empty() && (h == x || h.ends_with(&format!(".{x}")))
+    });
+    listed == s.link_sites_only
+}
+
+fn re(cell: &'static OnceLock<Regex>, src: &str) -> &'static Regex {
+    cell.get_or_init(|| Regex::new(src).unwrap())
+}
+
+fn parse(html: &str, url: &str) -> Option<Preview> {
+    static META: OnceLock<Regex> = OnceLock::new();
+    static ATTR: OnceLock<Regex> = OnceLock::new();
+    static TITLE: OnceLock<Regex> = OnceLock::new();
+    let mut tags: HashMap<String, String> = HashMap::new();
+    for m in re(&META, r#"(?is)<meta\s[^>]*>"#).find_iter(html) {
+        let (mut key, mut content) = (None, None);
+        for a in re(&ATTR, r#"(?is)([a-z:_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')"#).captures_iter(m.as_str()) {
+            let v = a.get(2).or_else(|| a.get(3)).map_or("", |x| x.as_str());
+            match a[1].to_lowercase().as_str() {
+                "property" | "name" if key.is_none() => key = Some(v.to_lowercase()),
+                "content" => content = Some(decode(v)),
+                _ => {}
+            }
+        }
+        if let (Some(k), Some(c)) = (key, content) {
+            tags.entry(k).or_insert(c);
+        }
+    }
+    let pick = |names: &[&str]| names.iter().find_map(|n| tags.get(*n).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()));
+    let title = pick(&["og:title", "twitter:title"])
+        .or_else(|| re(&TITLE, r"(?is)<title[^>]*>(.*?)</title>").captures(html).map(|c| decode(c[1].trim())).filter(|s| !s.is_empty()))?;
+    let description = pick(&["og:description", "twitter:description", "description"]).unwrap_or_default();
+    let site = pick(&["og:site_name"]).unwrap_or_else(|| host(url));
+    let image = pick(&["og:image", "og:image:url", "twitter:image", "twitter:image:src"]).and_then(|i| absolute(&i, url));
+    Some(Preview { site, title: squash(&title), description: squash(&description), image })
+}
+
+fn squash(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn absolute(img: &str, page: &str) -> Option<String> {
+    let scheme = page.split_once("://")?.0;
+    let out = if img.starts_with("http://") || img.starts_with("https://") {
+        img.to_string()
+    } else if let Some(r) = img.strip_prefix("//") {
+        format!("{scheme}://{r}")
+    } else if img.starts_with('/') {
+        let rest = page.split_once("://")?.1;
+        let auth = rest.split(['/', '?', '#']).next()?;
+        format!("{scheme}://{auth}{img}")
+    } else {
+        return None;
+    };
+    is_public(&out).then_some(out)
+}
+
+fn decode(s: &str) -> String {
+    static ENT: OnceLock<Regex> = OnceLock::new();
+    re(&ENT, r"&(#x[0-9a-fA-F]+|#[0-9]+|[a-zA-Z]+);")
+        .replace_all(s, |c: &regex::Captures| {
+            let e = &c[1];
+            let ch = if let Some(h) = e.strip_prefix("#x") {
+                u32::from_str_radix(h, 16).ok().and_then(char::from_u32)
+            } else if let Some(d) = e.strip_prefix('#') {
+                d.parse().ok().and_then(char::from_u32)
+            } else {
+                match e {
+                    "amp" => Some('&'),
+                    "lt" => Some('<'),
+                    "gt" => Some('>'),
+                    "quot" => Some('"'),
+                    "apos" => Some('\''),
+                    "nbsp" => Some(' '),
+                    _ => None,
+                }
+            };
+            ch.map(String::from).unwrap_or_else(|| c[0].to_string())
+        })
+        .into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::Settings;
+
+    #[test]
+    fn reads_open_graph_tags() {
+        let html = r#"<html><head><title>Fallback</title>
+            <meta property="og:title" content="Cats &amp; dogs">
+            <meta content='A  long
+              line' property='og:description'>
+            <meta property="og:image" content="/pic.png"></head>"#;
+        let p = parse(html, "https://example.com/a/b").unwrap();
+        assert_eq!(p.title, "Cats & dogs");
+        assert_eq!(p.description, "A long line");
+        assert_eq!(p.site, "example.com");
+        assert_eq!(p.image.as_deref(), Some("https://example.com/pic.png"));
+    }
+
+    #[test]
+    fn falls_back_to_the_title_tag() {
+        let p = parse("<title> Plain page </title>", "https://www.site.org/x").unwrap();
+        assert_eq!(p.title, "Plain page");
+        assert!(parse("<p>no title</p>", "https://a.com").is_none());
+    }
+
+    #[test]
+    fn local_links_are_not_fetched() {
+        assert!(!is_public("http://localhost:3000/x"));
+        assert!(!is_public("http://192.168.1.5/"));
+        assert!(!is_public("http://127.0.0.1/"));
+        assert!(!is_public("ftp://example.com/"));
+        assert!(is_public("https://example.com/x"));
+    }
+
+    #[test]
+    fn site_list_works_both_ways() {
+        let mut s = Settings::default();
+        s.link_sites = vec!["youtube.com".into()];
+        assert!(!allowed(&s, "https://www.youtube.com/watch?v=1"));
+        assert!(!allowed(&s, "https://m.youtube.com/x"));
+        assert!(allowed(&s, "https://example.com"));
+        s.link_sites_only = true;
+        assert!(allowed(&s, "https://youtu.be/x") == false);
+        assert!(allowed(&s, "https://www.youtube.com/watch?v=1"));
+        s.link_previews = false;
+        assert!(!allowed(&s, "https://www.youtube.com/watch?v=1"));
+    }
+}

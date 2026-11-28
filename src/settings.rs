@@ -78,6 +78,17 @@ pub struct Settings {
     pub hl_first_stream: bool,
     pub hl_first_ever: bool,
     pub hl_suspicious: bool,
+    // Link previews
+    pub link_previews: bool,
+    /// 0 on hover, 1 under the message
+    pub link_mode: u8,
+    /// 0 small, 1 default, 2 large
+    pub link_size: u8,
+    pub link_image: bool,
+    pub link_description: bool,
+    /// The site list below is the only sites that get a preview; off means every site except them.
+    pub link_sites_only: bool,
+    pub link_sites: Vec<String>,
     // Ignores
     pub blocked: Vec<String>,
     pub patterns: Vec<Pattern>,
@@ -124,6 +135,13 @@ impl Default for Settings {
             hl_first_stream: true,
             hl_first_ever: true,
             hl_suspicious: true,
+            link_previews: true,
+            link_mode: 0,
+            link_size: 1,
+            link_image: true,
+            link_description: true,
+            link_sites_only: false,
+            link_sites: Vec::new(),
             blocked: Vec::new(),
             patterns: Vec::new(),
             show_blocked: false,

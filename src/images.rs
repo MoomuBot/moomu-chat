@@ -46,12 +46,22 @@ pub struct Images {
     http: reqwest::Client,
     rt: tokio::runtime::Handle,
     map: Arc<Mutex<HashMap<String, Slot>>>,
+    pub links: crate::links::Links,
 }
 
 impl Images {
     pub fn new(ctx: egui::Context, rt: tokio::runtime::Handle) -> Self {
         let http = crate::twitch::http_client().expect("HTTP client");
-        Self { ctx, http, rt, map: Arc::new(Mutex::new(HashMap::new())) }
+        let links = crate::links::Links::new(ctx.clone(), rt.clone());
+        Self { ctx, http, rt, map: Arc::new(Mutex::new(HashMap::new())), links }
+    }
+
+    /// Whether something a layout was waiting on has arrived: an image, or a link preview (keys "link:URL").
+    pub fn ready(&self, key: &str) -> bool {
+        match key.strip_prefix("link:") {
+            Some(url) => !matches!(self.links.peek(url), Some(crate::links::State::Loading)),
+            None => self.get(key).is_some(),
+        }
     }
 
     /// The image if it is ready; starts fetching it the first time it is asked for.

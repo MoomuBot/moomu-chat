@@ -8,6 +8,7 @@ pub enum PrefsTab {
     General,
     Ignores,
     Highlights,
+    Links,
 }
 
 impl PrefsTab {
@@ -16,6 +17,7 @@ impl PrefsTab {
             PrefsTab::General => "General",
             PrefsTab::Ignores => "Ignores",
             PrefsTab::Highlights => "Highlights",
+            PrefsTab::Links => "Links",
         }
     }
 }
@@ -129,7 +131,7 @@ impl App {
                 });
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    for t in [PrefsTab::General, PrefsTab::Ignores, PrefsTab::Highlights] {
+                    for t in [PrefsTab::General, PrefsTab::Links, PrefsTab::Ignores, PrefsTab::Highlights] {
                         let on = t == tab;
                         let g = ui.painter().layout_no_wrap(t.title().into(), medium(13.5), if on { TEXT } else { MUTED });
                         let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 24.0, 32.0), Sense::click());
@@ -150,6 +152,7 @@ impl App {
                         PrefsTab::General => general(ui, &mut draft),
                         PrefsTab::Ignores => ignores(ui, &mut draft),
                         PrefsTab::Highlights => highlights(ui, &mut draft),
+                        PrefsTab::Links => link_prefs(ui, &mut draft),
                     }
                 });
             });
@@ -326,4 +329,66 @@ fn highlights(ui: &mut egui::Ui, s: &mut Settings) {
     }
     ui.add_space(8.0);
     ui.label(egui::RichText::new("Restricted people show in red, monitored ones in orange. Turn highlights off for one person from their card.").font(regular(12.0)).color(FAINT));
+}
+
+fn link_prefs(ui: &mut egui::Ui, s: &mut Settings) {
+    heading(ui, "Link previews");
+    ui.label(egui::RichText::new("Shows a page's title, description and picture for links in chat. Pages are fetched by this computer, never by Sylva.").font(regular(12.0)).color(FAINT));
+    ui.add_space(6.0);
+    switch_row(ui, "Show link previews", &mut s.link_previews);
+    if !s.link_previews {
+        return;
+    }
+    choice_row(ui, "Where", &mut s.link_mode, &["On hover", "Under the message"]);
+    choice_row(ui, "Size", &mut s.link_size, &["Small", "Default", "Large"]);
+    switch_row(ui, "Show the picture (default and large)", &mut s.link_image);
+    switch_row(ui, "Show the description (default and large)", &mut s.link_description);
+
+    heading(ui, "Sites");
+    let mut only = s.link_sites_only as u8;
+    choice_row(ui, "Preview", &mut only, &["All except the list", "Only the list"]);
+    s.link_sites_only = only == 1;
+    ui.label(egui::RichText::new("A site also covers its subdomains, so youtube.com covers m.youtube.com.").font(regular(12.0)).color(FAINT));
+    ui.add_space(6.0);
+    let id = Id::unique("site-add");
+    let mut add = String::new();
+    let mut go = false;
+    ui.horizontal(|ui| {
+        let mut text = ui.memory_mut(|m| m.data.get_temp::<String>(id).unwrap_or_default());
+        let enter = ui.memory(|m| m.has_focus(id.with("f"))) && ui.input(|i| i.key_pressed(Key::Enter));
+        ui.allocate_ui(vec2(ui.available_width() - 76.0, 36.0), |ui| {
+            field(ui, &mut text, "Add a site, like example.com", false, id.with("f"));
+        });
+        go = small_button(ui, "Add", false).clicked() || enter;
+        if go {
+            add = std::mem::take(&mut text);
+        }
+        ui.memory_mut(|m| m.data.insert_temp(id, text));
+    });
+    if go {
+        let site = crate::links::host(add.trim());
+        if !site.is_empty() && !s.link_sites.contains(&site) {
+            s.link_sites.push(site);
+        }
+    }
+    let mut remove: Option<String> = None;
+    if s.link_sites.is_empty() {
+        ui.add_space(4.0);
+        ui.label(egui::RichText::new("The list is empty.").font(regular(13.0)).color(FAINT));
+    }
+    for b in &s.link_sites {
+        ui.horizontal(|ui| {
+            ui.set_min_height(32.0);
+            ui.add_space(10.0);
+            ui.label(egui::RichText::new(b).font(mono(13.0)).color(TEXT));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if small_button(ui, "Remove", false).clicked() {
+                    remove = Some(b.clone());
+                }
+            });
+        });
+    }
+    if let Some(b) = remove {
+        s.link_sites.retain(|x| *x != b);
+    }
 }

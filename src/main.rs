@@ -9,6 +9,7 @@ mod eventsub;
 mod images;
 mod irc;
 mod lines;
+mod links;
 mod live;
 mod secrets;
 mod settings;
