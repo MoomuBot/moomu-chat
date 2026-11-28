@@ -118,6 +118,18 @@ impl Backend {
             }
         }
         (self.notify)(Ui::Chat(batch));
+        if std::env::var_os("SYLVA_CHAT_DEMO_FLOOD").is_some() {
+            let notify = self.notify.clone();
+            std::thread::spawn(move || {
+                for n in 0.. {
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                    let line = format!("@badges=;color=#FF7F50;display-name=Flood;id=f{n} :flood!f@f PRIVMSG #haruxee :message number {n} in a steady stream of chat");
+                    if let Some(m) = crate::irc::parse(&line) {
+                        notify(Ui::Chat(vec![crate::lines::message(&m, false, "haruxee", &HashMap::new(), &HashMap::new())]));
+                    }
+                }
+            });
+        }
         use crate::live::*;
         use serde_json::json;
         let soon = |s: i64| (chrono::Utc::now() + chrono::Duration::seconds(s)).to_rfc3339();
