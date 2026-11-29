@@ -113,7 +113,7 @@ async fn session(
                 keepalive = Duration::from_secs(session["keepalive_timeout_seconds"].as_u64().unwrap_or(30) + 10);
                 if !subscribed {
                     let id = session["id"].as_str().unwrap_or_default();
-                    if !subscribe(client, shared, id, tx, told_scopes).await {
+                    if !subscribe(client, shared, id, tx, notify, told_scopes).await {
                         return Next::Retry;
                     }
                     subscribed = true;
@@ -177,7 +177,7 @@ fn redemption(e: &Value, shared: &Shared) -> ChatEvent {
 }
 
 /// Subscribes this session to everything Sylva Chat shows. False when the connection is no use.
-async fn subscribe(client: &TwitchClient, shared: &Shared, session_id: &str, tx: &Tx, told_scopes: &mut bool) -> bool {
+async fn subscribe(client: &TwitchClient, shared: &Shared, session_id: &str, tx: &Tx, notify: &Notify, told_scopes: &mut bool) -> bool {
     let mut missing = false;
     for (kind, version, moderator) in SUBSCRIPTIONS {
         let mut condition = json!({ "broadcaster_user_id": shared.channel_id });
@@ -206,6 +206,10 @@ async fn subscribe(client: &TwitchClient, shared: &Shared, session_id: &str, tx:
         *told_scopes = true;
         let _ = tx.send(ChatEvent::Sys {
             text: "To see hype trains, polls, predictions, redemptions and suspicious users here, sign out and sign in again so Twitch can allow them.".into(),
+        });
+        notify(Ui::Problem {
+            kind: crate::ui_events::Problem::Scopes,
+            text: "Some permissions are missing, so hype trains, polls, predictions, redemptions and suspicious users will not show. Reconnect to let Twitch allow them.".into(),
         });
     }
     true
