@@ -536,10 +536,58 @@ fn lay_out(images: &Images, rows: &mut VecDeque<Row>, width: f32, painter: &egui
 }
 
 /// Where a list is scrolled: following the bottom, or held at an offset.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct ScrollMem {
     follow: bool,
     off: f32,
+}
+
+/// Scrolling down to within this many points of the bottom picks following back up, so a scroll
+/// that lands a little short while a burst of messages comes in still counts as back at live chat.
+const FOLLOW_SLOP: f32 = LINE_H;
+
+impl ScrollMem {
+    /// Applies this frame's scrolling, `step` points up (negative is down), to a list that can
+    /// scroll as far as `max_off`.
+    fn scrolled(self, step: f32, max_off: f32) -> ScrollMem {
+        if step == 0.0 {
+            return ScrollMem { follow: self.follow, off: if self.follow { max_off } else { self.off.min(max_off) } };
+        }
+        let base = if self.follow { max_off } else { self.off.min(max_off) };
+        let off = (base - step).clamp(0.0, max_off);
+        // Any scroll up leaves the bottom; a scroll down that ends near it follows again.
+        let follow = off >= max_off - if step < 0.0 { FOLLOW_SLOP } else { 1.0 };
+        ScrollMem { follow, off: if follow { max_off } else { off } }
+    }
+
+    /// Takes the scroll area's own offset when the person moved its scroll bar (or dragged on a
+    /// touch screen). The scroll area never moves the list by itself: see [`app_scrolled`].
+    fn moved_by_bar(self, area_off: f32, max_off: f32, pressed: bool) -> ScrollMem {
+        if !pressed || (area_off - self.off).abs() <= 1.5 {
+            return self;
+        }
+        let off = area_off.clamp(0.0, max_off);
+        ScrollMem { follow: off >= max_off - 1.0, off }
+    }
+}
+
+/// The scroll area of a list of rows, held at `off`. The mouse wheel is handled by the app.
+fn list_area(salt: &str, off: f32) -> egui::ScrollArea {
+    egui::ScrollArea::vertical()
+        .id_salt(salt)
+        .stick_to_bottom(false)
+        .vertical_scroll_offset(off)
+        .auto_shrink([false, false])
+        .scroll_source(egui::scroll_area::ScrollSource { mouse_wheel: false, ..Default::default() })
+}
+
+/// Makes the scroll areas in `ui` go exactly where the app puts them. egui's own physics would
+/// otherwise take an offset past last frame's end (the bottom, once new lines arrive) as an
+/// overscroll and spring it back, which reads as the person scrolling up and stops chat following.
+fn app_scrolled(ui: &mut egui::Ui) {
+    let k = &mut ui.spacing_mut().scroll.kinetic;
+    k.rubber_band = false;
+    k.decay_time = 0.0;
 }
 
 struct Toast {
@@ -1522,25 +1570,15 @@ impl App {
                 }
             }
         }
+        mem = mem.scrolled(step, max_off);
         if step != 0.0 {
-            let base = if mem.follow { max_off } else { mem.off.min(max_off) };
-            mem.off = (base - step).clamp(0.0, max_off);
-            mem.follow = mem.off >= max_off - 1.0;
             ctx.request_repaint();
-        } else if mem.follow {
-            mem.off = max_off;
-        } else {
-            mem.off = mem.off.min(max_off);
         }
-        let area = egui::ScrollArea::vertical()
-            .id_salt(salt)
-            .stick_to_bottom(false)
-            .vertical_scroll_offset(mem.off)
-            .auto_shrink([false, false])
-            .scroll_source(egui::scroll_area::ScrollSource { mouse_wheel: false, ..Default::default() });
+        let area = list_area(salt, mem.off);
         let at_bottom;
         let prefs = crate::settings::get();
         ui.scope_builder(UiBuilder::new().max_rect(list_rect), |ui| {
+            app_scrolled(ui);
             let out = area.show_viewport(ui, |ui, viewport| {
                 ui.set_min_height(total);
                 let origin = ui.min_rect().min;
@@ -1661,9 +1699,9 @@ impl App {
                 }
             });
             // The scroll bar was dragged: take its position as the new one.
-            if step == 0.0 && (out.state.clamped_offset().y - mem.off).abs() > 1.5 {
-                mem.off = out.state.clamped_offset().y.clamp(0.0, max_off);
-                mem.follow = mem.off >= max_off - 1.0;
+            if step == 0.0 {
+                let pressed = ctx.input(|i| i.pointer.primary_down());
+                mem = mem.moved_by_bar(out.state.clamped_offset().y, max_off, pressed);
             }
         });
         at_bottom = mem.follow || total <= list_rect.height();
@@ -2803,6 +2841,89 @@ mod tests {
         assert_eq!(emoji("👍🏽").unwrap().0, format!("{TWEMOJI}/1f44d-1f3fd.png"));
         assert!(emoji("a").is_none());
         assert!(emoji("©").is_none());
+    }
+
+    /// Runs one frame of a list `total` points tall in a 480 point view, scrolled the way the chat
+    /// list is, and returns where it ended up.
+    fn list_frame(ctx: &egui::Context, frame: u32, total: f32, mem: ScrollMem, step: f32) -> ScrollMem {
+        let mut mem = mem;
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 600.0))),
+            time: Some(f64::from(frame) / 60.0),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            let list_rect = Rect::from_min_size(pos2(0.0, 60.0), vec2(400.0, 480.0));
+            let max_off = (total - list_rect.height()).max(0.0);
+            mem = mem.scrolled(step, max_off);
+            ui.scope_builder(UiBuilder::new().max_rect(list_rect), |ui| {
+                app_scrolled(ui);
+                let out = list_area("test", mem.off).show_viewport(ui, |ui, _| ui.set_min_height(total));
+                // As if the mouse button were held (say, selecting text): the scroll area must not
+                // have moved by itself, or that would read as a scroll bar drag.
+                if step == 0.0 {
+                    mem = mem.moved_by_bar(out.state.clamped_offset().y, max_off, true);
+                }
+            });
+        });
+        out.textures_delta.clear();
+        mem
+    }
+
+    #[test]
+    fn chat_follows_bursts_of_new_lines() {
+        // Lines arrive in batches; a batch of a few emote lines used to stop the list following.
+        for batch in [22.0, 66.0, 150.0, 600.0] {
+            let ctx = egui::Context::default();
+            let mut mem = ScrollMem { follow: true, off: 0.0 };
+            let mut total = 1000.0;
+            for frame in 0..120 {
+                if frame % 3 == 0 {
+                    total += batch;
+                }
+                mem = list_frame(&ctx, frame, total, mem, 0.0);
+                assert!(mem.follow, "stopped following at frame {frame} with batches of {batch}");
+                assert_eq!(mem.off, total - 480.0);
+            }
+        }
+    }
+
+    #[test]
+    fn scrolled_up_chat_stays_put_as_lines_arrive() {
+        let ctx = egui::Context::default();
+        let mut mem = list_frame(&ctx, 0, 2000.0, ScrollMem { follow: true, off: 0.0 }, 0.0);
+        mem = list_frame(&ctx, 1, 2000.0, mem, 300.0);
+        assert_eq!(mem, ScrollMem { follow: false, off: 1220.0 });
+        let mut total = 2000.0;
+        for frame in 2..60 {
+            total += 66.0;
+            mem = list_frame(&ctx, frame, total, mem, 0.0);
+            assert_eq!(mem, ScrollMem { follow: false, off: 1220.0 });
+        }
+    }
+
+    #[test]
+    fn scrolling_back_down_follows_again() {
+        let up = ScrollMem { follow: false, off: 500.0 };
+        // Down to the very bottom.
+        assert_eq!(up.scrolled(-600.0, 1000.0), ScrollMem { follow: true, off: 1000.0 });
+        // Down to just short of it, as when lines arrive while the wheel eases.
+        assert_eq!(up.scrolled(-490.0, 1000.0), ScrollMem { follow: true, off: 1000.0 });
+        // Down, but still well above it.
+        assert_eq!(up.scrolled(-100.0, 1000.0), ScrollMem { follow: false, off: 600.0 });
+        // A small scroll up from the bottom leaves it, so the slop never pulls the view back down.
+        let live = ScrollMem { follow: true, off: 1000.0 };
+        assert_eq!(live.scrolled(5.0, 1000.0), ScrollMem { follow: false, off: 995.0 });
+        // Following keeps the view on the bottom as the list grows.
+        assert_eq!(live.scrolled(0.0, 1300.0), ScrollMem { follow: true, off: 1300.0 });
+    }
+
+    #[test]
+    fn scroll_bar_moves_only_count_while_pressed() {
+        let live = ScrollMem { follow: true, off: 1000.0 };
+        assert_eq!(live.moved_by_bar(900.0, 1000.0, false), live);
+        assert_eq!(live.moved_by_bar(900.0, 1000.0, true), ScrollMem { follow: false, off: 900.0 });
+        assert_eq!(ScrollMem { follow: false, off: 400.0 }.moved_by_bar(1000.0, 1000.0, true), live);
     }
 
     #[test]
