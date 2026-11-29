@@ -10,7 +10,7 @@ use crate::images::{Icons, Images};
 use crate::lines::{ChatEvent, Part};
 use crate::theme::{self, *};
 use crate::twitch::DeviceCode;
-use crate::ui_events::{Profile, Ui as Event, User};
+use crate::ui_events::{Problem, Profile, Ui as Event, User};
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Galley, Id, Key, Modifiers, Order, Pos2, Rect, Response,
     Sense, Stroke, TextureId, UiBuilder, ViewportCommand,
@@ -613,6 +613,9 @@ pub struct App {
     prefs_draft: crate::settings::Settings,
     /// The link under the pointer this frame, and the one a hover card is waiting on (with since when).
     sel: Option<Sel>,
+    /// What is wrong with the Twitch account or connection, shown as a banner with ways out.
+    problem: Option<(Problem, String)>,
+    reconnecting: bool,
     link_seen: Option<(String, Rect)>,
     link_hover: Option<(String, f64)>,
     composer: String,
@@ -782,6 +785,8 @@ impl App {
             prefs_open: None,
             prefs_draft: crate::settings::get().as_ref().clone(),
             sel: None,
+            problem: None,
+            reconnecting: false,
             link_seen: None,
             link_hover: None,
             composer: String::new(),
@@ -842,12 +847,36 @@ impl App {
                     self.loading = true;
                     self.focus_composer = true;
                 }
+                Event::Problem { kind, text } => {
+                    // A lost sign-in outranks a missing permission, which outranks a dropped connection.
+                    let rank = |k: Problem| match k {
+                        Problem::Rejected => 3,
+                        Problem::Scopes => 2,
+                        Problem::Offline => 1,
+                    };
+                    if self.problem.as_ref().is_none_or(|(k, _)| rank(kind) >= rank(*k)) {
+                        self.problem = Some((kind, text));
+                    }
+                }
+                Event::ProblemGone => {
+                    if self.problem.as_ref().is_some_and(|(k, _)| *k == Problem::Offline) {
+                        self.problem = None;
+                    }
+                }
                 Event::SignedOut { suggested_client_id } => {
                     self.me = None;
+                    self.problem = None;
                     let suggested = suggested_client_id.unwrap_or_default();
                     let client_id = if self.saved_client_id.is_empty() { suggested.clone() } else { self.saved_client_id.clone() };
                     let prefilled = self.saved_client_id.is_empty() && !suggested.is_empty();
-                    self.screen = Screen::SignIn { client_id, prefilled, code: None, busy: false };
+                    // Reconnect signs out and straight back in with the same Client ID.
+                    let auto = std::mem::take(&mut self.reconnecting) && !client_id.trim().is_empty();
+                    if auto {
+                        self.saved_client_id = client_id.trim().to_string();
+                        let (b, id) = (self.backend.clone(), client_id.clone());
+                        self.rt.spawn(async move { b.sign_in(id).await });
+                    }
+                    self.screen = Screen::SignIn { client_id, prefilled, code: None, busy: auto };
                 }
                 Event::DeviceCode(code) => {
                     if let Screen::SignIn { code: c, .. } = &mut self.screen {
@@ -1178,6 +1207,10 @@ impl App {
                 if menu_item(ui, &self.icons, "star", "Preferences").clicked() {
                     self.open_prefs();
                 }
+                if menu_item(ui, &self.icons, "update", "Reconnect account").clicked() {
+                    self.menu = false;
+                    self.reconnect_account();
+                }
                 if menu_item(ui, &self.icons, "logout", "Sign out").clicked() {
                     self.menu = false;
                     let b = self.backend.clone();
@@ -1286,11 +1319,72 @@ impl App {
         let _ = ctx;
     }
 
+    // ---------- Account problems ----------
+
+    /// Signs out and straight back in, so Twitch asks for every permission again.
+    fn reconnect_account(&mut self) {
+        self.reconnecting = true;
+        self.problem = None;
+        let b = self.backend.clone();
+        self.spawn(async move { b.sign_out().await });
+    }
+
+    /// A banner above chat when the sign-in was lost, a permission is missing or Twitch can't be
+    /// reached. Returns the height it takes.
+    fn problem_banner(&mut self, ui: &mut egui::Ui, rect: Rect) -> f32 {
+        let Some((kind, text)) = self.problem.clone() else { return 0.0 };
+        let w = rect.width() - 16.0;
+        let g = ui.painter().layout(text, regular(12.5), TEXT, w - 24.0);
+        let h = 12.0 + g.size().y + 10.0 + 30.0 + 12.0;
+        let card = Rect::from_min_size(pos2(rect.left() + 8.0, rect.top() + 8.0), vec2(w, h));
+        ui.painter().rect_filled(card, R_ITEM, SURFACE_2);
+        ui.painter().galley(card.min + vec2(12.0, 12.0), g.clone(), TEXT);
+        let mut at = pos2(card.left() + 12.0, card.top() + 12.0 + g.size().y + 10.0);
+        let mut act: Option<u8> = None;
+        let mut put = |ui: &mut egui::Ui, text: &str, danger: bool, id: u8| {
+            let label = ui.painter().layout_no_wrap(text.into(), medium(12.5), if danger { DANGER } else { TEXT });
+            let r = Rect::from_min_size(at, vec2(label.size().x + 20.0, 30.0));
+            let resp = ui.interact(r, Id::unique(("problem-btn", id)), Sense::click());
+            ui.painter().rect_filled(r, R_CONTROL, if resp.hovered() { BTN_IN_HOVER } else { BTN_IN });
+            ui.painter().galley(r.center() - label.size() / 2.0, label, TEXT);
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if resp.clicked() {
+                act = Some(id);
+            }
+            at.x += r.width() + 8.0;
+        };
+        put(ui, if kind == Problem::Offline { "Reconnect chat" } else { "Reconnect account" }, false, 0);
+        put(ui, "Sign out", true, 1);
+        if kind == Problem::Scopes {
+            put(ui, "Dismiss", false, 2);
+        }
+        match act {
+            Some(0) if kind == Problem::Offline => {
+                self.problem = None;
+                let b = self.backend.clone();
+                self.spawn(async move { b.reconnect_chat().await });
+            }
+            Some(0) => self.reconnect_account(),
+            Some(1) => {
+                self.problem = None;
+                let b = self.backend.clone();
+                self.spawn(async move { b.sign_out().await });
+            }
+            Some(2) => self.problem = None,
+            _ => {}
+        }
+        h + 8.0
+    }
+
     // ---------- Chat ----------
 
     fn chat(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let ctx = ui.ctx().clone();
         let now = ctx.input(|i| i.time);
+        let banner = self.problem_banner(ui, rect);
+        let rect = Rect::from_min_max(pos2(rect.left(), rect.top() + banner), rect.max);
         let strip = self.live_strip(ui, rect);
         let list_rect = Rect::from_min_max(pos2(rect.left(), rect.top() + strip), pos2(rect.right(), rect.bottom() - COMPOSER_H - if self.reply.is_some() { 38.0 } else { 0.0 }));
         let composer_rect = Rect::from_min_max(pos2(rect.left(), list_rect.bottom()), rect.max);

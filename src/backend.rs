@@ -5,7 +5,7 @@ use crate::chat::{self, Session as ChatSession};
 use crate::lines::duration;
 use crate::secrets;
 use crate::twitch::{self, Error, TwitchClient, TwitchTokens};
-use crate::ui_events::{Profile, Notify, Ui, User};
+use crate::ui_events::{Problem, Profile, Notify, Ui, User};
 use reqwest::Method;
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
@@ -33,13 +33,16 @@ fn twitch_err(e: Error) -> String {
     }
 }
 
-fn client_for(tokens: TwitchTokens) -> CmdResult<Arc<TwitchClient>> {
+fn client_for(tokens: TwitchTokens, notify: Notify) -> CmdResult<Arc<TwitchClient>> {
     TwitchClient::new(
         tokens,
         Some(Box::new(|t: &TwitchTokens| {
             if let Err(e) = secrets::save_twitch(t) {
                 log::warn!("{e}");
             }
+        })),
+        Some(Box::new(move || {
+            notify(Ui::Problem { kind: Problem::Rejected, text: "Twitch no longer accepts this sign-in. A permission may have been removed or the sign-in expired.".into() });
         })),
     )
     .map_err(|e| e.to_string())
@@ -68,7 +71,7 @@ impl Backend {
             return self.demo();
         }
         match secrets::load_twitch() {
-            Ok(Some(tokens)) => match client_for(tokens) {
+            Ok(Some(tokens)) => match client_for(tokens, self.notify.clone()) {
                 Ok(c) => {
                     *self.twitch.write().await = Some(c);
                     self.start_chat().await;
@@ -116,6 +119,9 @@ impl Backend {
             if let lines::ChatEvent::Msg { source: Some(s), .. } = ev {
                 *s = "FriendStreamer".into();
             }
+        }
+        if std::env::var_os("SYLVA_CHAT_DEMO_PROBLEM").is_some() {
+            (self.notify)(Ui::Problem { kind: Problem::Scopes, text: "Some permissions are missing, so hype trains, polls, predictions, redemptions and suspicious users will not show. Reconnect to let Twitch allow them.".into() });
         }
         (self.notify)(Ui::Chat(batch));
         if std::env::var_os("SYLVA_CHAT_DEMO_FLOOD").is_some() {
@@ -189,7 +195,7 @@ impl Backend {
                 if let Err(e) = secrets::save_twitch(&tokens) {
                     log::warn!("{e}");
                 }
-                match client_for(tokens) {
+                match client_for(tokens, self.notify.clone()) {
                     Ok(c) => {
                         *self.twitch.write().await = Some(c);
                         self.start_chat().await;
@@ -200,6 +206,12 @@ impl Backend {
             Err(e) if !cancel.is_cancelled() => (self.notify)(Ui::SignInFailed(e.to_string())),
             Err(_) => {}
         }
+    }
+
+    /// Starts chat again with the same sign-in, after a dropped connection.
+    pub async fn reconnect_chat(&self) {
+        *self.chat.lock().await = None;
+        self.start_chat().await;
     }
 
     pub async fn cancel_sign_in(&self) {

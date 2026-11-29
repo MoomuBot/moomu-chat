@@ -186,24 +186,44 @@ async fn validate(http: &reqwest::Client, access_token: &str) -> Result<(String,
 }
 
 type RefreshHook = Box<dyn Fn(&TwitchTokens) + Send + Sync>;
+type LostHook = Box<dyn Fn() + Send + Sync>;
 
 /// Helix client that refreshes its token once on a 401 and reports new tokens via `on_refresh`.
 pub struct TwitchClient {
     http: reqwest::Client,
     tokens: Mutex<TwitchTokens>,
     on_refresh: Option<RefreshHook>,
+    /// Called once when Twitch stops accepting this sign-in (revoked, expired or changed).
+    on_lost: Option<LostHook>,
+    lost: std::sync::atomic::AtomicBool,
 }
 
 impl TwitchClient {
-    pub fn new(tokens: TwitchTokens, on_refresh: Option<RefreshHook>) -> Result<Arc<Self>> {
-        Ok(Arc::new(Self { http: http_client()?, tokens: Mutex::new(tokens), on_refresh }))
+    pub fn new(tokens: TwitchTokens, on_refresh: Option<RefreshHook>, on_lost: Option<LostHook>) -> Result<Arc<Self>> {
+        Ok(Arc::new(Self { http: http_client()?, tokens: Mutex::new(tokens), on_refresh, on_lost, lost: std::sync::atomic::AtomicBool::new(false) }))
     }
 
     pub async fn tokens(&self) -> TwitchTokens {
         self.tokens.lock().await.clone()
     }
 
+    fn mark_lost(&self) {
+        if !self.lost.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            if let Some(h) = &self.on_lost {
+                h();
+            }
+        }
+    }
+
     async fn refresh(&self) -> Result<()> {
+        let r = self.refresh_inner().await;
+        if matches!(r, Err(Error::Unauthorized { .. })) {
+            self.mark_lost();
+        }
+        r
+    }
+
+    async fn refresh_inner(&self) -> Result<()> {
         let mut t = self.tokens.lock().await;
         let Some(rt) = t.refresh_token.clone() else {
             return Err(Error::Unauthorized { status: 401, body: "Twitch session expired".into() });

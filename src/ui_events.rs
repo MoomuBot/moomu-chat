@@ -23,7 +23,22 @@ pub struct Profile {
     pub following_since: Option<String>,
 }
 
+/// What went wrong with the Twitch account or connection.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Problem {
+    /// Twitch no longer accepts the sign-in.
+    Rejected,
+    /// Signed in before some permissions were asked for.
+    Scopes,
+    /// Chat cannot reach Twitch.
+    Offline,
+}
+
 pub enum Ui {
+    /// Something the person can fix by reconnecting or signing out.
+    Problem { kind: Problem, text: String },
+    /// The connection came back.
+    ProblemGone,
     /// Restored or finished signing in.
     SignedIn(User),
     SignedOut { suggested_client_id: Option<String> },

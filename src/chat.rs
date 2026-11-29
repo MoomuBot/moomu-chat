@@ -120,6 +120,7 @@ async fn run(notify: Notify, client: Arc<TwitchClient>, shared: Arc<Shared>, tx:
     let mut backoff = Duration::from_secs(1);
     let mut auth_fails = 0u32;
     let mut was_joined = false;
+    let mut offline_fails = 0u32;
     while !cancel.is_cancelled() {
         let outcome = tokio::select! {
             _ = cancel.cancelled() => return,
@@ -129,16 +130,27 @@ async fn run(notify: Notify, client: Arc<TwitchClient>, shared: Arc<Shared>, tx:
             Outcome::Joined => {
                 backoff = Duration::from_secs(1);
                 auth_fails = 0;
+                if offline_fails >= 3 {
+                    notify(Ui::ProblemGone);
+                }
+                offline_fails = 0;
                 sys(&tx, "Disconnected from chat. Reconnecting.");
             }
             Outcome::AuthFailed => {
                 auth_fails += 1;
                 if auth_fails > 2 {
                     sys(&tx, "Twitch did not accept the sign-in for chat. Sign out and sign in again.");
+                    notify(Ui::Problem { kind: crate::ui_events::Problem::Rejected, text: "Twitch did not accept the sign-in for chat. Reconnect your account to fix it.".into() });
                     return;
                 }
             }
-            Outcome::Failed(e) => log::warn!("chat connection: {e}"),
+            Outcome::Failed(e) => {
+                log::warn!("chat connection: {e}");
+                offline_fails += 1;
+                if offline_fails == 3 {
+                    notify(Ui::Problem { kind: crate::ui_events::Problem::Offline, text: "Chat cannot reach Twitch. It keeps trying; reconnect to try again now.".into() });
+                }
+            }
             Outcome::Reconnect => backoff = Duration::from_millis(250),
         }
         tokio::select! {
