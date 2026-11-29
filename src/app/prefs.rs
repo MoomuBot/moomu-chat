@@ -273,9 +273,8 @@ fn ignores(ui: &mut egui::Ui, s: &mut Settings) {
     let n = s.patterns.len();
     let mut del: Option<usize> = None;
     let mut swap: Option<(usize, usize)> = None;
-    for i in 0..n {
-        let invalid = s.patterns[i].regex && s.patterns[i].compile().is_none() && !s.patterns[i].pattern.is_empty();
-        let p = &mut s.patterns[i];
+    for (i, p) in s.patterns.iter_mut().enumerate() {
+        let invalid = p.regex && p.compile().is_none() && !p.pattern.is_empty();
         egui::Frame::new().fill(SURFACE).corner_radius(R_ITEM).inner_margin(12).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
             field(ui, &mut p.pattern, "Pattern", p.regex, Id::unique(("pat", i)));

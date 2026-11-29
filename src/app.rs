@@ -1575,7 +1575,6 @@ impl App {
             ctx.request_repaint();
         }
         let area = list_area(salt, mem.off);
-        let at_bottom;
         let prefs = crate::settings::get();
         ui.scope_builder(UiBuilder::new().max_rect(list_rect), |ui| {
             app_scrolled(ui);
@@ -1704,7 +1703,7 @@ impl App {
                 mem = mem.moved_by_bar(out.state.clamped_offset().y, max_off, pressed);
             }
         });
-        at_bottom = mem.follow || total <= list_rect.height();
+        let at_bottom = mem.follow || total <= list_rect.height();
         ctx.data_mut(|d| d.insert_temp(mem_id, mem));
         if dragging && head.is_none() {
             if let Some(p) = pointer {

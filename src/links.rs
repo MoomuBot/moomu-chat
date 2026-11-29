@@ -89,7 +89,7 @@ fn encode(s: &str) -> String {
 async fn oembed(http: &reqwest::Client, url: &str) -> Option<Preview> {
     let api = oembed_endpoint(url)?;
     let v: serde_json::Value = http.get(api).send().await.ok()?.error_for_status().ok()?.json().await.ok()?;
-    let text = |k: &str| v.get(k).and_then(|x| x.as_str()).map(|s| squash(s)).filter(|s| !s.is_empty());
+    let text = |k: &str| v.get(k).and_then(|x| x.as_str()).map(squash).filter(|s| !s.is_empty());
     let site = text("provider_name").unwrap_or_else(|| host(url));
     let description = text("description").or_else(|| text("author_name")).unwrap_or_default();
     Some(Preview { site, title: text("title")?, description, image: text("thumbnail_url").and_then(|i| absolute(&i, url)) })
@@ -309,13 +309,12 @@ mod tests {
 
     #[test]
     fn site_list_works_both_ways() {
-        let mut s = Settings::default();
-        s.link_sites = vec!["youtube.com".into()];
+        let mut s = Settings { link_sites: vec!["youtube.com".into()], ..Default::default() };
         assert!(!allowed(&s, "https://www.youtube.com/watch?v=1"));
         assert!(!allowed(&s, "https://m.youtube.com/x"));
         assert!(allowed(&s, "https://example.com"));
         s.link_sites_only = true;
-        assert!(allowed(&s, "https://youtu.be/x") == false);
+        assert!(!allowed(&s, "https://youtu.be/x"));
         assert!(allowed(&s, "https://www.youtube.com/watch?v=1"));
         s.link_previews = false;
         assert!(!allowed(&s, "https://www.youtube.com/watch?v=1"));
