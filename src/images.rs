@@ -17,6 +17,11 @@ pub struct Anim {
 }
 
 impl Anim {
+    /// More than one frame.
+    pub fn animated(&self) -> bool {
+        self.frames.len() > 1 && self.total_ms > 0
+    }
+
     /// The frame to show now, and how long until the next one (None for still images).
     pub fn frame(&self, now_ms: u64) -> (&TextureHandle, Option<u64>) {
         if self.frames.len() == 1 || self.total_ms == 0 {
@@ -51,7 +56,7 @@ pub struct Images {
 
 impl Images {
     pub fn new(ctx: egui::Context, rt: tokio::runtime::Handle) -> Self {
-        let http = crate::twitch::http_client().expect("HTTP client");
+        let http = crate::twitch::http_client().unwrap_or_default();
         let links = crate::links::Links::new(ctx.clone(), rt.clone());
         Self { ctx, http, rt, map: Arc::new(Mutex::new(HashMap::new())), links }
     }
@@ -66,7 +71,7 @@ impl Images {
 
     /// The image if it is ready; starts fetching it the first time it is asked for.
     pub fn get(&self, url: &str) -> Option<Arc<Anim>> {
-        let mut map = self.map.lock().unwrap();
+        let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
         match map.get(url) {
             Some(Slot::Ready(a)) => return Some(a.clone()),
             Some(_) => return None,
@@ -91,7 +96,7 @@ impl Images {
                 Some(a) => Slot::Ready(Arc::new(a)),
                 None => Slot::Failed,
             };
-            this.map.lock().unwrap().insert(url, slot);
+            this.map.lock().unwrap_or_else(|e| e.into_inner()).insert(url, slot);
             this.ctx.request_repaint();
         });
         None
@@ -106,7 +111,11 @@ fn delay_ms(d: image::Delay) -> u32 {
     let (n, den) = d.numer_denom_ms();
     let ms = n.checked_div(den).unwrap_or(100);
     // Browsers treat very short GIF delays as 100 ms; match them so emotes look the same.
-    if ms <= 10 { 100 } else { ms }
+    if ms <= 10 {
+        100
+    } else {
+        ms
+    }
 }
 
 fn decode(ctx: &egui::Context, name: &str, bytes: &[u8]) -> Option<Anim> {
@@ -114,18 +123,26 @@ fn decode(ctx: &egui::Context, name: &str, bytes: &[u8]) -> Option<Anim> {
     let frames: Vec<(image::RgbaImage, u32)> = match format {
         ImageFormat::Gif => {
             let d = image::codecs::gif::GifDecoder::new(Cursor::new(bytes)).ok()?;
-            d.into_frames().take(MAX_FRAMES).filter_map(Result::ok).map(|f| {
-                let ms = delay_ms(f.delay());
-                (f.into_buffer(), ms)
-            }).collect()
+            d.into_frames()
+                .take(MAX_FRAMES)
+                .filter_map(Result::ok)
+                .map(|f| {
+                    let ms = delay_ms(f.delay());
+                    (f.into_buffer(), ms)
+                })
+                .collect()
         }
         ImageFormat::WebP => {
             let d = image::codecs::webp::WebPDecoder::new(Cursor::new(bytes)).ok()?;
             if d.has_animation() {
-                d.into_frames().take(MAX_FRAMES).filter_map(Result::ok).map(|f| {
-                    let ms = delay_ms(f.delay());
-                    (f.into_buffer(), ms)
-                }).collect()
+                d.into_frames()
+                    .take(MAX_FRAMES)
+                    .filter_map(Result::ok)
+                    .map(|f| {
+                        let ms = delay_ms(f.delay());
+                        (f.into_buffer(), ms)
+                    })
+                    .collect()
             } else {
                 vec![(image::DynamicImage::from_decoder(d).ok()?.to_rgba8(), 0)]
             }
@@ -135,33 +152,7 @@ fn decode(ctx: &egui::Context, name: &str, bytes: &[u8]) -> Option<Anim> {
     let first = frames.first()?;
     let size = egui::vec2(first.0.width() as f32, first.0.height() as f32);
     let total_ms = frames.iter().map(|f| f.1 as u64).sum();
-    let frames = frames
-        .iter()
-        .enumerate()
-        .map(|(i, (img, ms))| (ctx.load_texture(format!("{name}#{i}"), to_color_image(img), TextureOptions::LINEAR), *ms))
-        .collect();
+    let frames =
+        frames.iter().enumerate().map(|(i, (img, ms))| (ctx.load_texture(format!("{name}#{i}"), to_color_image(img), TextureOptions::LINEAR), *ms)).collect();
     Some(Anim { frames, total_ms, size })
-}
-
-/// The app's own icons (Phosphor, drawn white and tinted when painted).
-pub struct Icons {
-    map: HashMap<&'static str, TextureHandle>,
-}
-
-impl Icons {
-    pub fn load(ctx: &egui::Context) -> Self {
-        let mut map = HashMap::new();
-        macro_rules! icon {
-            ($($name:literal),*) => {$(
-                let img = image::load_from_memory(include_bytes!(concat!("../assets/icons/", $name, ".png"))).expect("icon").to_rgba8();
-                map.insert($name, ctx.load_texture($name, to_color_image(&img), TextureOptions::LINEAR));
-            )*};
-        }
-        icon!("x", "minus", "square", "copy", "trash", "clock", "ban", "reply", "send", "pin", "down", "logout", "update", "twitch", "user", "external", "leaf", "gem", "star", "sparkles");
-        Self { map }
-    }
-
-    pub fn get(&self, name: &str) -> &TextureHandle {
-        &self.map[name]
-    }
 }

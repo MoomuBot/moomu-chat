@@ -107,12 +107,9 @@ async fn run(notify: Notify, client: Arc<TwitchClient>, shared: Arc<Shared>, tx:
         Ok(h) => h,
         Err(e) => return sys(&tx, format!("Could not start chat: {e}")),
     };
-    let (emotes, badges) = tokio::join!(
-        emotes::load_emotes(&http, &shared.channel_id),
-        emotes::load_badges(&client, &shared.channel_id),
-    );
-    *shared.emotes.write().unwrap() = emotes;
-    *shared.badges.write().unwrap() = badges;
+    let (emotes, badges) = tokio::join!(emotes::load_emotes(&http, &shared.channel_id), emotes::load_badges(&client, &shared.channel_id),);
+    *shared.emotes.write().unwrap_or_else(|e| e.into_inner()) = emotes;
+    *shared.badges.write().unwrap_or_else(|e| e.into_inner()) = badges;
     notify(Ui::ChatReady);
 
     load_history(&http, &shared, &tx).await;
@@ -140,7 +137,10 @@ async fn run(notify: Notify, client: Arc<TwitchClient>, shared: Arc<Shared>, tx:
                 auth_fails += 1;
                 if auth_fails > 2 {
                     sys(&tx, "Twitch did not accept the sign-in for chat. Sign out and sign in again.");
-                    notify(Ui::Problem { kind: crate::ui_events::Problem::Rejected, text: "Twitch did not accept the sign-in for chat. Reconnect your account to fix it.".into() });
+                    notify(Ui::Problem {
+                        kind: crate::ui_events::Problem::Rejected,
+                        text: "Twitch did not accept the sign-in for chat. Reconnect your account to fix it.".into(),
+                    });
                     return;
                 }
             }
@@ -148,7 +148,10 @@ async fn run(notify: Notify, client: Arc<TwitchClient>, shared: Arc<Shared>, tx:
                 log::warn!("chat connection: {e}");
                 offline_fails += 1;
                 if offline_fails == 3 {
-                    notify(Ui::Problem { kind: crate::ui_events::Problem::Offline, text: "Chat cannot reach Twitch. It keeps trying; reconnect to try again now.".into() });
+                    notify(Ui::Problem {
+                        kind: crate::ui_events::Problem::Offline,
+                        text: "Chat cannot reach Twitch. It keeps trying; reconnect to try again now.".into(),
+                    });
                 }
             }
             Outcome::Reconnect => backoff = Duration::from_millis(250),
@@ -201,7 +204,9 @@ async fn connect_once(client: &TwitchClient, shared: &Shared, tx: &Tx, fresh: bo
             Ok(Some(Err(e))) => return if joined { Outcome::Joined } else { Outcome::Failed(e.to_string()) },
             Ok(Some(Ok(f))) => f,
         };
-        let WsMessage::Text(text) = frame else { continue };
+        let WsMessage::Text(text) = frame else {
+            continue;
+        };
         for line in text.split("\r\n").filter(|l| !l.is_empty()) {
             let Some(m) = irc::parse(line) else { continue };
             match m.command.as_str() {
@@ -257,7 +262,7 @@ fn remember(shared: &Shared, m: &Message, login: &str) {
         return;
     }
     let name = if m.tag("display-name").is_empty() { login } else { m.tag("display-name") };
-    let mut users = shared.users.lock().unwrap();
+    let mut users = shared.users.lock().unwrap_or_else(|e| e.into_inner());
     if users.len() > 20_000 {
         users.clear();
     }
@@ -273,16 +278,22 @@ fn handle(m: &Message, old: bool, shared: &Shared, tx: &Tx) {
         }
         "PRIVMSG" => {
             remember(shared, m, m.nick());
-            let mut ev = lines::message(m, old, &shared.me_login, &shared.emotes.read().unwrap(), &shared.badges.read().unwrap());
+            let mut ev = lines::message(
+                m,
+                old,
+                &shared.me_login,
+                &shared.emotes.read().unwrap_or_else(|e| e.into_inner()),
+                &shared.badges.read().unwrap_or_else(|e| e.into_inner()),
+            );
             // Shared Chat: name the channel a message came from instead of its id.
             if let ChatEvent::Msg { source: Some(src), .. } = &mut ev {
-                *src = shared.rooms.read().unwrap().get(src.as_str()).cloned().unwrap_or_else(|| "Shared Chat".into());
+                *src = shared.rooms.read().unwrap_or_else(|e| e.into_inner()).get(src.as_str()).cloned().unwrap_or_else(|| "Shared Chat".into());
             }
             ev
         }
         "USERNOTICE" => {
             remember(shared, m, m.tag("login"));
-            lines::event(m, old, &shared.emotes.read().unwrap(), &shared.badges.read().unwrap())
+            lines::event(m, old, &shared.emotes.read().unwrap_or_else(|e| e.into_inner()), &shared.badges.read().unwrap_or_else(|e| e.into_inner()))
         }
         "CLEARMSG" => ChatEvent::Deleted { id: m.tag("target-msg-id").to_string() },
         "CLEARCHAT" => match m.params.get(1) {
@@ -292,7 +303,7 @@ fn handle(m: &Message, old: bool, shared: &Shared, tx: &Tx) {
             }
             Some(login) => {
                 let _ = tx.send(ChatEvent::UserCleared { login: login.clone() });
-                let who = shared.users.lock().unwrap().get(login).map(|u| u.1.clone()).unwrap_or_else(|| login.clone());
+                let who = shared.users.lock().unwrap_or_else(|e| e.into_inner()).get(login).map(|u| u.1.clone()).unwrap_or_else(|| login.clone());
                 let text = match m.tag("ban-duration").parse::<u64>() {
                     Ok(s) => format!("{who} was timed out for {}.", lines::duration(s)),
                     Err(_) => format!("{who} was banned."),

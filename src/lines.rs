@@ -9,11 +9,23 @@ use std::collections::HashMap;
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(tag = "t", rename_all = "camelCase")]
 pub enum Part {
-    Text { v: String },
+    Text {
+        v: String,
+    },
     #[serde(rename_all = "camelCase")]
-    Emote { code: String, e: Emote, layers: Vec<Layer> },
-    Link { v: String, url: String },
-    Mention { v: String, login: String },
+    Emote {
+        code: String,
+        e: Emote,
+        layers: Vec<Layer>,
+    },
+    Link {
+        v: String,
+        url: String,
+    },
+    Mention {
+        v: String,
+        login: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -57,79 +69,59 @@ pub enum ChatEvent {
     },
     /// Subs, gifts, raids and other channel events, with the viewer's message if any.
     #[serde(rename_all = "camelCase")]
-    Event { id: String, login: String, head: String, name: String, color: String, badges: Vec<Badge>, parts: Vec<Part>, old: bool, accent: Option<String> },
-    Sys { text: String },
-    Divider { text: String },
-    Deleted { id: String },
-    UserCleared { login: String },
+    Event {
+        id: String,
+        login: String,
+        head: String,
+        name: String,
+        color: String,
+        badges: Vec<Badge>,
+        parts: Vec<Part>,
+        old: bool,
+        /// An announcement's hue: "blue", "moss", "sun" or "lilac".
+        accent: Option<String>,
+        /// What happened, for the row's icon: "sub", "gift", "prime", "raid", "announcement",
+        /// "bits", "redemption" or "other".
+        #[serde(rename = "eventKind")]
+        kind: String,
+        /// A number worth showing on the right, like a gift count or raiders.
+        amount: Option<String>,
+    },
+    Sys {
+        text: String,
+    },
+    Divider {
+        text: String,
+    },
+    Deleted {
+        id: String,
+    },
+    UserCleared {
+        login: String,
+    },
     Cleared,
     /// Twitch's low trust status for a chatter: "active_monitoring", "restricted" or "none".
-    Suspicious { login: String, status: String },
+    Suspicious {
+        login: String,
+        status: String,
+    },
     /// The channel went live: "first message this stream" starts over.
     StreamStart,
 }
 
 const DEFAULT_COLORS: &[&str] = &[
-    "#ff4a4a", "#5b8cff", "#3fcf5e", "#e05a3a", "#ff7f50", "#9acd32", "#ff6a3d", "#2e8b57", "#daa520", "#d2691e",
-    "#5f9ea0", "#1e90ff", "#ff69b4", "#a879ff", "#00ff7f",
+    "#ff4a4a", "#5b8cff", "#3fcf5e", "#e05a3a", "#ff7f50", "#9acd32", "#ff6a3d", "#2e8b57", "#daa520", "#d2691e", "#5f9ea0", "#1e90ff", "#ff69b4", "#a879ff",
+    "#00ff7f",
 ];
 
-/// Twitch lets people pick very dark name colors; lift those so they read on near black.
+/// The person's Twitch colour, or a steady default from their login when they have none.
+/// The window lifts it for contrast when it paints, since that depends on the theme.
 pub fn name_color(hex: &str, login: &str) -> String {
-    let hex = if hex.len() == 7 && hex.starts_with('#') {
-        hex.to_string()
-    } else {
-        let h = login.chars().fold(7u32, |a, c| a.wrapping_mul(31).wrapping_add(c as u32));
-        DEFAULT_COLORS[h as usize % DEFAULT_COLORS.len()].to_string()
-    };
-    let Ok(n) = u32::from_str_radix(&hex[1..], 16) else { return hex };
-    let (r, g, b) = (((n >> 16) & 255) as f64 / 255.0, ((n >> 8) & 255) as f64 / 255.0, (n & 255) as f64 / 255.0);
-    let max = r.max(g).max(b);
-    let min = r.min(g).min(b);
-    let l = (max + min) / 2.0;
-    let (mut h, mut s) = (0.0, 0.0);
-    if max != min {
-        let d = max - min;
-        s = if l > 0.5 { d / (2.0 - max - min) } else { d / (max + min) };
-        h = if max == r {
-            (g - b) / d + if g < b { 6.0 } else { 0.0 }
-        } else if max == g {
-            (b - r) / d + 2.0
-        } else {
-            (r - g) / d + 4.0
-        } / 6.0;
-    }
-    // Blue reads darker than its lightness says, so it needs more lift.
-    let floor = if h > 0.55 && h < 0.75 { 0.68 } else { 0.6 };
-    if l >= floor {
+    if hex.len() == 7 && hex.starts_with('#') && u32::from_str_radix(&hex[1..], 16).is_ok() {
         return hex.to_ascii_lowercase();
     }
-    let (r, g, b) = hsl_to_rgb(h, s, floor);
-    format!("#{r:02x}{g:02x}{b:02x}")
-}
-
-fn hsl_to_rgb(h: f64, s: f64, l: f64) -> (u8, u8, u8) {
-    let q = if l < 0.5 { l * (1.0 + s) } else { l + s - l * s };
-    let p = 2.0 * l - q;
-    let ch = |mut t: f64| {
-        if t < 0.0 {
-            t += 1.0;
-        }
-        if t > 1.0 {
-            t -= 1.0;
-        }
-        let v = if t < 1.0 / 6.0 {
-            p + (q - p) * 6.0 * t
-        } else if t < 0.5 {
-            q
-        } else if t < 2.0 / 3.0 {
-            p + (q - p) * (2.0 / 3.0 - t) * 6.0
-        } else {
-            p
-        };
-        (v * 255.0).round() as u8
-    };
-    (ch(h + 1.0 / 3.0), ch(h), ch(h - 1.0 / 3.0))
+    let h = login.chars().fold(7u32, |a, c| a.wrapping_mul(31).wrapping_add(c as u32));
+    DEFAULT_COLORS[h as usize % DEFAULT_COLORS.len()].to_string()
 }
 
 fn is_link(w: &str) -> bool {
@@ -168,7 +160,9 @@ pub fn parts(text: &str, emote_tag: &str, third_party: &HashMap<String, Emote>, 
     let chars: Vec<char> = text.chars().collect();
     let mut ranges: Vec<(usize, usize, &str)> = Vec::new();
     for part in emote_tag.split('/').filter(|p| !p.is_empty()) {
-        let Some((id, positions)) = part.split_once(':') else { continue };
+        let Some((id, positions)) = part.split_once(':') else {
+            continue;
+        };
         for r in positions.split(',') {
             if let Some((a, b)) = r.split_once('-') {
                 if let (Ok(a), Ok(b)) = (a.parse::<usize>(), b.parse::<usize>()) {
@@ -314,24 +308,57 @@ fn paid(m: &Message) -> Option<String> {
     Some(if sym.is_empty() { format!("{value:.*} {cur}", exp as usize) } else { format!("{sym}{value:.*}", exp as usize) })
 }
 
-/// Twitch's announcement colors, as readable tints on near black.
+/// Twitch's announcement colours, as Sylva's hues. Primary is the channel's own, so blue.
 fn announcement_accent(color: &str) -> String {
     match color {
-        "BLUE" => "#8fb8ff",
-        "GREEN" => "#a6dc8f",
-        "ORANGE" => "#f5b36b",
-        // Twitch's own name for this one; shown as Twitch shows it.
-        "PURPLE" => "#c4a8ff",
-        _ => "#d6efc2",
+        "GREEN" => "moss",
+        "ORANGE" => "sun",
+        "PURPLE" => "lilac",
+        _ => "blue",
     }
     .to_string()
+}
+
+/// What a USERNOTICE is, for its icon.
+fn event_kind(m: &Message) -> &'static str {
+    let id = if m.tag("msg-id") == "sharedchatnotice" { m.tag("source-msg-id") } else { m.tag("msg-id") };
+    match id {
+        "announcement" => "announcement",
+        "raid" => "raid",
+        "sub" | "resub" if m.tag("msg-param-sub-plan") == "Prime" => "prime",
+        "sub" | "resub" | "extendsub" => "sub",
+        "subgift"
+        | "submysterygift"
+        | "anonsubgift"
+        | "anonsubmysterygift"
+        | "giftpaidupgrade"
+        | "anongiftpaidupgrade"
+        | "communitypayforward"
+        | "standardpayforward" => "gift",
+        "primepaidupgrade" => "prime",
+        "bitsbadgetier" => "bits",
+        _ => "other",
+    }
+}
+
+/// The number that goes on the right of an activity row, if any.
+fn event_amount(m: &Message, kind: &str) -> Option<String> {
+    let n = |tag: &str| m.tag(tag).parse::<u64>().ok().filter(|n| *n > 0);
+    match kind {
+        "raid" => n("msg-param-viewerCount").map(thousands),
+        "gift" => n("msg-param-mass-gift-count").map(|c| format!("x{c}")),
+        "sub" | "prime" => n("msg-param-cumulative-months").filter(|m| *m > 1).map(|m| format!("{m} mo")),
+        "bits" => n("msg-param-threshold").map(thousands),
+        _ => None,
+    }
 }
 
 /// A USERNOTICE (sub, resub, gift, raid, announcement) as an event card.
 pub fn event(m: &Message, old: bool, emotes: &HashMap<String, Emote>, all_badges: &HashMap<String, Badge>) -> ChatEvent {
     let login = m.tag("login").to_string();
     let text = if m.params.len() > 1 { m.text() } else { "" };
-    let announcement = m.tag("msg-id") == "announcement" || m.tag("source-msg-id") == "announcement";
+    let kind = event_kind(m);
+    let announcement = kind == "announcement";
     let head = if announcement {
         "Announcement".to_string()
     } else if m.tag("system-msg").is_empty() {
@@ -349,6 +376,8 @@ pub fn event(m: &Message, old: bool, emotes: &HashMap<String, Emote>, all_badges
         parts: parts(text, m.tag("emotes"), emotes, 0),
         login,
         old,
+        amount: event_amount(m, kind),
+        kind: kind.to_string(),
     }
 }
 
@@ -381,7 +410,7 @@ mod tests {
     use crate::irc::parse;
 
     fn emote(by: &'static str, zw: bool) -> Emote {
-        Emote { src: format!("{by}.webp"), srcset: String::new(), w: 28, h: 28, zw, by }
+        Emote { src: format!("{by}.webp"), srcset: String::new(), w: 28, h: 28, zw, by, global: false }
     }
 
     #[test]
@@ -426,7 +455,8 @@ mod tests {
     #[test]
     fn dark_names_get_lifted() {
         assert_eq!(name_color("#FF4A4A", "x"), "#ff4a4a");
-        assert_eq!(name_color("#0000FF", "x"), "#5c5cff");
+        assert_eq!(name_color("#0000FF", "x"), "#0000ff");
+        assert_eq!(name_color("#zzzzzz", "x").len(), 7);
         assert_eq!(name_color("", "someone").len(), 7);
         assert_eq!(duration(600), "10 minutes");
         assert_eq!(duration(86400), "1 day");

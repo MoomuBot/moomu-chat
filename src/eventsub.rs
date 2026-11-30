@@ -82,15 +82,7 @@ pub async fn run(notify: Notify, client: Arc<TwitchClient>, shared: Arc<Shared>,
 }
 
 /// One websocket connection, until it drops or Twitch moves us.
-async fn session(
-    url: &str,
-    mut subscribed: bool,
-    notify: &Notify,
-    client: &TwitchClient,
-    shared: &Shared,
-    tx: &Tx,
-    told_scopes: &mut bool,
-) -> Next {
+async fn session(url: &str, mut subscribed: bool, notify: &Notify, client: &TwitchClient, shared: &Shared, tx: &Tx, told_scopes: &mut bool) -> Next {
     let mut ws = match tokio_tungstenite::connect_async(url).await {
         Ok((ws, _)) => ws,
         Err(e) => {
@@ -104,8 +96,12 @@ async fn session(
             Ok(Some(Ok(f))) => f,
             _ => return Next::Retry,
         };
-        let WsMessage::Text(text) = frame else { continue };
-        let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
+        let WsMessage::Text(text) = frame else {
+            continue;
+        };
+        let Ok(v) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
         let payload = &v["payload"];
         match v["metadata"]["message_type"].as_str().unwrap_or_default() {
             "session_welcome" => {
@@ -165,14 +161,16 @@ fn redemption(e: &Value, shared: &Shared) -> ChatEvent {
     let input = str_of(&e["user_input"]);
     ChatEvent::Event {
         id: str_of(&e["id"]),
-        head: format!("{name} redeemed {title} · {} {}", crate::lines::thousands(cost), if cost == 1 { "point" } else { "points" }),
+        head: format!("{name} redeemed {title}"),
         name: name.clone(),
         color: crate::lines::name_color("", &login),
         badges: Vec::new(),
-        parts: crate::lines::parts(&input, "", &shared.emotes.read().unwrap(), 0),
+        parts: crate::lines::parts(&input, "", &shared.emotes.read().unwrap_or_else(|e| e.into_inner()), 0),
         login,
         old: false,
         accent: None,
+        kind: "redemption".into(),
+        amount: (cost > 0).then(|| crate::lines::thousands(cost)),
     }
 }
 
@@ -263,7 +261,7 @@ async fn current(notify: &Notify, client: &TwitchClient, shared: &Shared) {
 
 fn publish(notify: &Notify, shared: &Shared, l: Live) {
     if let Live::Shared(people) = &l {
-        let mut rooms = shared.rooms.write().unwrap();
+        let mut rooms = shared.rooms.write().unwrap_or_else(|e| e.into_inner());
         rooms.clear();
         for p in people {
             rooms.insert(p.id.clone(), p.name.clone());

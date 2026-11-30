@@ -18,8 +18,14 @@ pub const API_BASE: &str = "https://api.twitch.tv/helix";
 #[derive(Debug)]
 pub enum Error {
     /// The token was rejected (HTTP 401 or 403).
-    Unauthorized { status: u16, body: String },
-    Http { status: u16, body: String },
+    Unauthorized {
+        status: u16,
+        body: String,
+    },
+    Http {
+        status: u16,
+        body: String,
+    },
     Network(reqwest::Error),
     Decode(serde_json::Error),
     Other(String),
@@ -28,7 +34,9 @@ pub enum Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Error::Unauthorized { status, body } => write!(f, "the token was rejected ({status}): {body}"),
+            Error::Unauthorized { status, body } => {
+                write!(f, "the token was rejected ({status}): {body}")
+            }
             Error::Http { status, body } => write!(f, "{}", helix_message(body).unwrap_or_else(|| format!("request failed with HTTP {status}: {body}"))),
             Error::Network(e) => write!(f, "network error: {e}"),
             Error::Decode(e) => write!(f, "could not read the response: {e}"),
@@ -108,30 +116,17 @@ struct ValidateResponse {
 }
 
 pub fn http_client() -> Result<reqwest::Client> {
-    Ok(reqwest::Client::builder()
-        .user_agent(concat!("SylvaChat/", env!("CARGO_PKG_VERSION")))
-        .timeout(Duration::from_secs(20))
-        .build()?)
+    Ok(reqwest::Client::builder().user_agent(concat!("SylvaChat/", env!("CARGO_PKG_VERSION"))).timeout(Duration::from_secs(20)).build()?)
 }
 
 /// Step 1 of sign-in: ask Twitch for a code the user enters at `verification_uri`.
 pub async fn start_device_flow(http: &reqwest::Client, client_id: &str, scopes: &str) -> Result<DeviceCode> {
-    let resp = http
-        .post(format!("{ID_BASE}/oauth2/device"))
-        .form(&[("client_id", client_id), ("scopes", scopes)])
-        .send()
-        .await?;
+    let resp = http.post(format!("{ID_BASE}/oauth2/device")).form(&[("client_id", client_id), ("scopes", scopes)]).send().await?;
     Ok(check(resp).await?.json().await?)
 }
 
 /// Step 2: poll until the user approves, the code expires, or `cancel` fires.
-pub async fn finish_device_flow(
-    http: &reqwest::Client,
-    client_id: &str,
-    scopes: &str,
-    code: &DeviceCode,
-    cancel: &CancellationToken,
-) -> Result<TwitchTokens> {
+pub async fn finish_device_flow(http: &reqwest::Client, client_id: &str, scopes: &str, code: &DeviceCode, cancel: &CancellationToken) -> Result<TwitchTokens> {
     let deadline = Instant::now() + Duration::from_secs(code.expires_in);
     let interval = Duration::from_secs(code.interval.max(1));
     loop {
@@ -161,23 +156,13 @@ pub async fn finish_device_flow(
         }
         let tok: TokenResponse = check(resp).await?.json().await?;
         let (user_id, login) = validate(http, &tok.access_token).await?;
-        return Ok(TwitchTokens {
-            client_id: client_id.to_string(),
-            access_token: tok.access_token,
-            refresh_token: tok.refresh_token,
-            user_id,
-            login,
-        });
+        return Ok(TwitchTokens { client_id: client_id.to_string(), access_token: tok.access_token, refresh_token: tok.refresh_token, user_id, login });
     }
 }
 
 /// `GET /oauth2/validate`: returns `(user_id, login)` for a user token.
 async fn validate(http: &reqwest::Client, access_token: &str) -> Result<(String, String)> {
-    let resp = http
-        .get(format!("{ID_BASE}/oauth2/validate"))
-        .header("Authorization", format!("OAuth {access_token}"))
-        .send()
-        .await?;
+    let resp = http.get(format!("{ID_BASE}/oauth2/validate")).header("Authorization", format!("OAuth {access_token}")).send().await?;
     let v: ValidateResponse = check(resp).await?.json().await?;
     match (v.user_id, v.login) {
         (Some(id), Some(login)) => Ok((id, login)),
@@ -231,11 +216,7 @@ impl TwitchClient {
         let resp = self
             .http
             .post(format!("{ID_BASE}/oauth2/token"))
-            .form(&[
-                ("client_id", t.client_id.as_str()),
-                ("grant_type", "refresh_token"),
-                ("refresh_token", rt.as_str()),
-            ])
+            .form(&[("client_id", t.client_id.as_str()), ("grant_type", "refresh_token"), ("refresh_token", rt.as_str())])
             .send()
             .await?;
         let status = resp.status().as_u16();

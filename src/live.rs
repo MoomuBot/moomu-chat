@@ -40,20 +40,6 @@ pub struct Contributor {
     pub total: u64,
 }
 
-impl Contributor {
-    pub fn describe(&self) -> String {
-        match self.kind.as_str() {
-            "bits" => format!("{} with {} bits", self.name, self.total),
-            "subscription" => {
-                // Twitch counts a tier 1 sub as 500 points.
-                let subs = (self.total / 500).max(1);
-                format!("{} with {} sub{}", self.name, subs, if subs == 1 { "" } else { "s" })
-            }
-            _ => self.name.clone(),
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct HypeTrain {
     pub id: String,
@@ -147,15 +133,9 @@ pub fn ms(v: &Value, k: &str) -> u64 {
 }
 
 fn train(e: &Value, me_id: &str, ended: bool) -> HypeTrain {
-    let top = arr(e, "top_contributions")
-        .iter()
-        .map(|c| Contributor { name: s(c, "user_name"), kind: s(c, "type"), total: n(c, "total") })
-        .collect();
-    let shared_with = arr(e, "shared_train_participants")
-        .iter()
-        .filter(|p| s(p, "broadcaster_user_id") != me_id)
-        .map(|p| s(p, "broadcaster_user_name"))
-        .collect();
+    let top = arr(e, "top_contributions").iter().map(|c| Contributor { name: s(c, "user_name"), kind: s(c, "type"), total: n(c, "total") }).collect();
+    let shared_with =
+        arr(e, "shared_train_participants").iter().filter(|p| s(p, "broadcaster_user_id") != me_id).map(|p| s(p, "broadcaster_user_name")).collect();
     HypeTrain {
         id: s(e, "id"),
         kind: TrainKind::parse(&s(e, "type")),
@@ -200,16 +180,7 @@ fn prediction(e: &Value, locked: bool, ended: bool) -> Prediction {
         0 => ms(e, "created_at") + n(e, "prediction_window") * 1000,
         t => t,
     };
-    Prediction {
-        id: s(e, "id"),
-        title: s(e, "title"),
-        outcomes,
-        locks_ms,
-        locked,
-        ended,
-        canceled: s(e, "status").eq_ignore_ascii_case("canceled"),
-        winner,
-    }
+    Prediction { id: s(e, "id"), title: s(e, "title"), outcomes, locks_ms, locked, ended, canceled: s(e, "status").eq_ignore_ascii_case("canceled"), winner }
 }
 
 pub fn participants(e: &Value) -> Vec<Participant> {
@@ -289,7 +260,7 @@ mod tests {
         assert_eq!(t.level, 3);
         assert_eq!(t.shared_with, vec!["Friend".to_string()]);
         assert_eq!(t.record, Some(5));
-        assert_eq!(t.top[0].describe(), "Gifter with 3 subs");
+        assert_eq!((t.top[0].name.as_str(), t.top[0].kind.as_str(), t.top[0].total), ("Gifter", "subscription", 1500));
         assert_eq!(t.expires_ms, 1_795_860_000_000);
     }
 
