@@ -1,6 +1,6 @@
 [package]
 name = "sylva-chat"
-version = "0.6.4"
+version = "0.7.0"
 edition = "2021"
 license = "MIT"
 description = "Sylva Chat: fast native Twitch chat with 7TV, BTTV and FFZ emotes and moderation."
@@ -24,6 +24,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 emojis = "0.6"
 regex = { version = "1", default-features = false, features = ["std", "unicode-perl", "unicode-case", "perf"] }
 unicode-segmentation = "1"
+resvg = { version = "0.45", default-features = false }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

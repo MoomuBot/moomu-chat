@@ -8,11 +8,11 @@ Twitch chat as its own desktop app, in Sylva's look. Fully native Rust: the wind
 - Emotes from Twitch, 7TV, BTTV and FFZ, including animated and zero width ones. Twitch badges come from Helix.
 - Live channel events above chat, from Twitch EventSub: hype trains (regular, Golden Kappa, Treasure, Mythic and shared trains, with level, progress, time left and top contributors), polls, predictions (with lock, winner and refunds), and Shared Chat (which channels are in it, and a tag on messages from the other channels). Whatever is running when the app opens shows straight away.
 - Announcements in their color, raids, subs and gifts as cards in chat, and Hype Chat amounts on paid messages.
-- Pin any message above chat from its hover menu. Twitch has no public API for its own pinned messages, so these pins live in Sylva Chat.
+- Pin any message above chat from its right-click menu. Twitch has no public API for its own pinned messages, so these pins live in Sylva Chat.
 - Sends as you (Helix Send Chat Message), with replies, Tab completion of emotes and names, and Up/Down for what you sent.
-- Moderation: hover a message for reply, pin, copy, delete, a 10 minute timeout and ban (ban asks for a second click). Click a name for timeouts of 1m, 10m, 1h or 1d, ban, unban and their recent messages. Typed commands: `/ban`, `/unban`, `/timeout name [10m] [reason]`, `/untimeout`, `/clear`.
+- Moderation: right-click a message to copy, reply, pin or delete it. Click a name for their card: timeouts from 1s to 1w, ban (it asks once), unban, mod, VIP, shoutout and their recent messages. Typed commands: `/ban`, `/unban`, `/timeout name [10m] [reason]`, `/untimeout`, `/clear`.
 - Built for busy chats: lines arrive in batches every 50 ms, each line is laid out once, only rows on screen are drawn, the list keeps 600 rows, and chat holds still while your pointer moves over it.
-- Keep on top (pin button in the title bar), and the window remembers its size and place.
+- Keep on top, dark, light or system theme, reduced motion, and a Settings window with search. The window remembers its size and place.
 
 ## Sign in
 
@@ -29,6 +29,6 @@ On Linux you need `libxkbcommon-dev libgl1-mesa-dev libwayland-dev libx11-dev li
 
 ## Release
 
-Bump `version` in `Cargo.toml`, then run the Release workflow (or push a tag `v<version>`). It builds installers with [cargo-packager](https://github.com/crabnebula-dev/cargo-packager). With the `TAURI_SIGNING_PRIVATE_KEY` secret set, it signs the update files and publishes `latest.json`, and installed copies show an Update button. The matching public key is `UPDATE_PUBKEY` in `src/backend.rs`.
+Bump `version` in `Cargo.toml`, then run the Release workflow (or push a tag `v<version>`). It builds installers with [cargo-packager](https://github.com/crabnebula-dev/cargo-packager). With the `TAURI_SIGNING_PRIVATE_KEY` secret set, it signs the update files and publishes `latest.json`, and installed copies offer "Restart to update" in a toast and in Settings > About. The matching public key is `UPDATE_PUBKEY` in `src/backend.rs`.
 
-Fonts: Geist (SIL Open Font License, `assets/fonts/LICENSE-Geist.txt`). Icons: Phosphor (MIT, `assets/icons/LICENSE-Phosphor.txt`).
+Fonts: Stack Sans Text, Headline and Notch (SIL Open Font License, `assets/fonts/LICENSE-StackSans.txt`) and Geist Mono (SIL Open Font License, `assets/fonts/LICENSE-Geist.txt`). Icons are the Sylva design guide's own, drawn in `src/icons.rs`.
