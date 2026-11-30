@@ -6,6 +6,7 @@ mod backend;
 mod chat;
 mod emotes;
 mod eventsub;
+mod icons;
 mod images;
 mod irc;
 mod lines;
@@ -20,23 +21,25 @@ mod ui_events;
 use eframe::egui;
 
 fn main() -> eframe::Result {
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .expect("could not start the async runtime");
+    let rt = match tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build() {
+        Ok(rt) => rt,
+        Err(e) => return Err(eframe::Error::AppCreation(Box::new(e))),
+    };
     let handle = rt.handle().clone();
 
-    let icon = image::load_from_memory(include_bytes!("../icons/128x128.png")).expect("icon").to_rgba8();
-    let (w, h) = icon.dimensions();
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("Sylva Chat")
+        .with_app_id("app.sylva.chat")
+        .with_inner_size([420.0, 820.0])
+        .with_min_inner_size([300.0, 640.0])
+        .with_decorations(false);
+    if let Ok(icon) = image::load_from_memory(include_bytes!("../icons/128x128.png")) {
+        let icon = icon.to_rgba8();
+        let (w, h) = icon.dimensions();
+        viewport = viewport.with_icon(egui::IconData { rgba: icon.into_raw(), width: w, height: h });
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Sylva Chat")
-            .with_app_id("app.sylva.chat")
-            .with_inner_size([420.0, 760.0])
-            .with_min_inner_size([300.0, 360.0])
-            .with_decorations(false)
-            .with_icon(egui::IconData { rgba: icon.into_raw(), width: w, height: h }),
+        viewport,
         // Only redraw when something changes: idle chat costs nothing.
         run_and_return: false,
         ..Default::default()

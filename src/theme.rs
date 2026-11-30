@@ -1,121 +1,444 @@
-//! Sylva's look, by hand: the same colors, type, radii and spacing as Sylva Control.
-//! Flat near black, Geist, solid filled surfaces, and sage only on the main action.
+//! Sylva's look for Chat: the design guide's tokens in light and dark, the Stack Sans type
+//! roles, radii, motion timings and the contrast lift for name colours.
+//!
+//! Colours are read through [`p()`] so the whole window can switch theme at runtime.
 
 use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-pub const FRAME: Color32 = Color32::from_rgb(0x05, 0x05, 0x05);
-pub const BG: Color32 = Color32::from_rgb(0x0a, 0x0a, 0x0a);
-pub const SURFACE: Color32 = Color32::from_rgb(0x14, 0x14, 0x13);
-pub const SURFACE_2: Color32 = Color32::from_rgb(0x22, 0x22, 0x21);
-pub const SURFACE_3: Color32 = Color32::from_rgb(0x2b, 0x2b, 0x2a);
-pub const POP: Color32 = Color32::from_rgb(0x1c, 0x1c, 0x1b);
-pub const ROW_HOVER: Color32 = Color32::from_rgb(0x1a, 0x1a, 0x19);
-pub const BTN: Color32 = Color32::from_rgb(0x22, 0x22, 0x21);
-pub const BTN_HOVER: Color32 = Color32::from_rgb(0x2b, 0x2b, 0x2a);
-pub const BTN_IN: Color32 = Color32::from_rgb(0x26, 0x26, 0x25);
-pub const BTN_IN_HOVER: Color32 = Color32::from_rgb(0x30, 0x30, 0x2f);
-pub const TEXT: Color32 = Color32::from_rgb(0xf4, 0xf4, 0xf0);
-pub const TEXT_2: Color32 = Color32::from_rgb(0xc9, 0xc9, 0xc4);
-pub const MUTED: Color32 = Color32::from_rgb(0xa3, 0xa3, 0x9e);
-pub const FAINT: Color32 = Color32::from_rgb(0x8a, 0x8a, 0x84);
-pub const SAGE: Color32 = Color32::from_rgb(0xd6, 0xef, 0xc2);
-pub const SAGE_HOVER: Color32 = Color32::from_rgb(0xe3, 0xf6, 0xd4);
-pub const ON_SAGE: Color32 = Color32::from_rgb(0x11, 0x16, 0x0e);
-pub const TAG_BG: Color32 = Color32::from_rgb(0x1b, 0x22, 0x18);
-pub const HL_HOVER: Color32 = Color32::from_rgb(0x21, 0x2a, 0x1d);
-pub const DANGER: Color32 = Color32::from_rgb(0xf5, 0x94, 0x96);
-pub const DANGER_SOLID: Color32 = Color32::from_rgb(0xc4, 0x36, 0x3b);
+/// Every colour token, for one theme.
+pub struct Palette {
+    pub dark: bool,
+    pub paper: Color32,
+    pub surface: Color32,
+    pub sunk: Color32,
+    pub raised: Color32,
+    pub bar: Color32,
+    pub barh: Color32,
+    pub barp: Color32,
+    pub line: Color32,
+    pub edge: Color32,
+    pub ink: Color32,
+    pub ink2: Color32,
+    pub muted: Color32,
+    pub steel: Color32,
+    pub strip: Color32,
+    pub red: Color32,
+    pub danger: Color32,
+    pub focusbar: Color32,
+    pub side: Color32,
+    pub pane: Color32,
+    pub panel: Color32,
+    pub shade: Color32,
+    pub scrim: Color32,
+    pub mention: Color32,
+    pub mention_hover: Color32,
+    pub selection: Color32,
+}
 
-/// 8px small controls and chips, 12px fields, rows and cards, 20px dialogs and the page panel.
-pub const R_CONTROL: CornerRadius = CornerRadius::same(8);
-pub const R_ITEM: CornerRadius = CornerRadius::same(12);
-pub const R_PANEL: u8 = 20;
+const fn rgb(n: u32) -> Color32 {
+    Color32::from_rgb((n >> 16) as u8, (n >> 8) as u8, n as u8)
+}
 
-pub const TITLEBAR: f32 = 44.0;
+/// Premultiplied, so it can be a const.
+const fn rgba(r: u8, g: u8, b: u8, a: f32) -> Color32 {
+    let k = (a * 255.0) as u32;
+    Color32::from_rgba_premultiplied(((r as u32 * k) / 255) as u8, ((g as u32 * k) / 255) as u8, ((b as u32 * k) / 255) as u8, k as u8)
+}
 
-pub fn regular(size: f32) -> FontId {
+pub const LIGHT: Palette = Palette {
+    dark: false,
+    paper: rgb(0xf3f0e8),
+    surface: rgb(0xf3f0e8),
+    sunk: rgb(0xe9e5db),
+    raised: rgb(0xfaf8f3),
+    bar: rgb(0xe4e0d6),
+    barh: rgb(0xd9d4c8),
+    barp: rgb(0xcec8ba),
+    line: rgb(0xd4cec2),
+    edge: rgb(0x857d72),
+    ink: rgb(0x1a1617),
+    ink2: rgb(0x3d3638),
+    muted: rgb(0x5f585a),
+    steel: rgb(0xc6d0e0),
+    strip: rgb(0xc6d0e0),
+    red: rgb(0x6b1424),
+    danger: rgb(0x6b1424),
+    focusbar: rgb(0xe04100),
+    side: rgb(0xe9e5db),
+    pane: rgb(0xf3f0e8),
+    panel: rgb(0xfaf8f3),
+    shade: rgba(26, 22, 23, 0.16),
+    scrim: rgba(26, 22, 23, 0.32),
+    mention: rgb(0xe9e6eb),
+    mention_hover: rgb(0xe2dfec),
+    selection: rgba(0xff, 0x5c, 0x1a, 0.32),
+};
+
+pub const DARK: Palette = Palette {
+    dark: true,
+    paper: rgb(0x161213),
+    surface: rgb(0x161213),
+    sunk: rgb(0x110e0f),
+    raised: rgb(0x252021),
+    bar: rgb(0x2b2526),
+    barh: rgb(0x383132),
+    barp: rgb(0x453d3e),
+    line: rgb(0x3d3536),
+    edge: rgb(0x8c827b),
+    ink: rgb(0xf3efe6),
+    ink2: rgb(0xd4ccc1),
+    muted: rgb(0xa99f97),
+    steel: rgb(0x283140),
+    strip: rgb(0x6b7588),
+    red: rgb(0x8f1f33),
+    danger: rgb(0xff8577),
+    focusbar: rgb(0xff5c1a),
+    side: rgb(0x1e191a),
+    pane: rgb(0x161213),
+    panel: rgb(0x252021),
+    shade: rgba(0, 0, 0, 0.48),
+    scrim: rgba(8, 6, 6, 0.64),
+    mention: rgb(0x26232f),
+    mention_hover: rgb(0x312e42),
+    selection: rgba(0xff, 0x5c, 0x1a, 0.32),
+};
+
+static IS_DARK: AtomicBool = AtomicBool::new(true);
+
+/// The palette for the theme in use.
+pub fn p() -> &'static Palette {
+    if IS_DARK.load(Ordering::Relaxed) {
+        &DARK
+    } else {
+        &LIGHT
+    }
+}
+
+pub fn is_dark() -> bool {
+    IS_DARK.load(Ordering::Relaxed)
+}
+
+/// The category hues. The same in both themes; only the text colour on paper changes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Hue {
+    Ember,
+    Lilac,
+    Sun,
+    Moss,
+    Blue,
+}
+
+impl Hue {
+    pub const fn bright(self) -> Color32 {
+        match self {
+            Hue::Ember => rgb(0xff5c1a),
+            Hue::Lilac => rgb(0xf0a3fc),
+            Hue::Sun => rgb(0xffcb05),
+            Hue::Moss => rgb(0x86ae26),
+            Hue::Blue => rgb(0x9c9cfe),
+        }
+    }
+    pub const fn deep(self) -> Color32 {
+        match self {
+            Hue::Ember => rgb(0x6b1424),
+            Hue::Lilac => rgb(0x5b1c66),
+            Hue::Sun => rgb(0x3d2f00),
+            Hue::Moss => rgb(0x243402),
+            Hue::Blue => rgb(0x380a8f),
+        }
+    }
+    /// The hue as text on paper: deep in light, bright in dark.
+    pub fn text(self) -> Color32 {
+        if is_dark() {
+            self.bright()
+        } else {
+            self.deep()
+        }
+    }
+}
+
+/// Text on an ember fill.
+pub const ON_EMBER: Color32 = rgb(0x1a1617);
+/// Text on a red fill.
+pub const ON_RED: Color32 = rgb(0xfaf8f3);
+
+// Radius scale: 0 for anything on the window edge, 4 for keys and tags, 8 for floating boxes.
+pub const R_SM: CornerRadius = CornerRadius::same(4);
+pub const R_MD: CornerRadius = CornerRadius::same(8);
+
+pub const TITLEBAR: f32 = 48.0;
+pub const CHANNEL_ROW: f32 = 44.0;
+/// Every key and hit area is at least this big.
+pub const KEY: f32 = 44.0;
+
+// Motion.
+pub const COLOR_TIME: f32 = 0.12;
+pub const TOAST_TIME: f32 = 0.18;
+
+static REDUCE_MOTION: AtomicBool = AtomicBool::new(false);
+
+pub fn set_reduce_motion(on: bool) {
+    REDUCE_MOTION.store(on, Ordering::Relaxed);
+}
+pub fn reduce_motion() -> bool {
+    REDUCE_MOTION.load(Ordering::Relaxed)
+}
+
+/// 0 to 1 for a hover or press, over the colour time; at once under reduced motion.
+pub fn hover_t(ctx: &egui::Context, id: egui::Id, on: bool) -> f32 {
+    ctx.animate_bool_with_time(id, on, if reduce_motion() { 0.0 } else { COLOR_TIME })
+}
+
+pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgba_premultiplied(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()), l(a.a(), b.a()))
+}
+
+// ---- Type ----
+
+fn fam(name: &str) -> FontFamily {
+    FontFamily::Name(name.into())
+}
+
+/// Stack Sans Text 400, the body face.
+pub fn text(size: f32) -> FontId {
     FontId::new(size, FontFamily::Proportional)
 }
-pub fn medium(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("medium".into()))
+/// Stack Sans Text 500.
+pub fn text_m(size: f32) -> FontId {
+    FontId::new(size, fam("text-500"))
 }
-pub fn semibold(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("semibold".into()))
+/// Stack Sans Text 600: names and event titles.
+pub fn text_sb(size: f32) -> FontId {
+    FontId::new(size, fam("text-600"))
 }
-pub fn bold(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("bold".into()))
+/// Stack Sans Headline 400: keys.
+pub fn head(size: f32) -> FontId {
+    FontId::new(size, fam("head-400"))
 }
+/// Stack Sans Headline 500: titles and toasts.
+pub fn head_m(size: f32) -> FontId {
+    FontId::new(size, fam("head-500"))
+}
+/// Stack Sans Notch 600: the wordmark and big numbers only.
+pub fn notch(size: f32) -> FontId {
+    FontId::new(size, fam("notch"))
+}
+/// Geist Mono 400: timestamps, counts, codes.
 pub fn mono(size: f32) -> FontId {
     FontId::new(size, FontFamily::Monospace)
 }
-
-pub fn parse_hex(hex: &str) -> Color32 {
-    u32::from_str_radix(hex.trim_start_matches('#'), 16)
-        .map(|n| Color32::from_rgb((n >> 16) as u8, (n >> 8) as u8, n as u8))
-        .unwrap_or(TEXT)
+/// Geist Mono 500: amounts.
+pub fn mono_m(size: f32) -> FontId {
+    FontId::new(size, fam("mono-500"))
 }
 
-pub fn install(ctx: &egui::Context) {
-    ctx.set_theme(egui::Theme::Dark);
+pub fn parse_hex(hex: &str) -> Color32 {
+    u32::from_str_radix(hex.trim_start_matches('#'), 16).map(rgb).unwrap_or(p().ink)
+}
+
+// ---- Contrast ----
+
+fn channel(c: u8) -> f64 {
+    let c = c as f64 / 255.0;
+    if c <= 0.03928 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn luminance(c: Color32) -> f64 {
+    0.2126 * channel(c.r()) + 0.7152 * channel(c.g()) + 0.0722 * channel(c.b())
+}
+
+pub fn contrast(a: Color32, b: Color32) -> f64 {
+    let (x, y) = (luminance(a), luminance(b));
+    let (hi, lo) = if x > y { (x, y) } else { (y, x) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+fn to_hsl(c: Color32) -> (f64, f64, f64) {
+    let (r, g, b) = (c.r() as f64 / 255.0, c.g() as f64 / 255.0, c.b() as f64 / 255.0);
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let l = (max + min) / 2.0;
+    if (max - min).abs() < f64::EPSILON {
+        return (0.0, 0.0, l);
+    }
+    let d = max - min;
+    let s = if l > 0.5 { d / (2.0 - max - min) } else { d / (max + min) };
+    let h = if max == r {
+        (g - b) / d + if g < b { 6.0 } else { 0.0 }
+    } else if max == g {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    } / 6.0;
+    (h, s, l)
+}
+
+fn from_hsl(h: f64, s: f64, l: f64) -> Color32 {
+    let q = if l < 0.5 { l * (1.0 + s) } else { l + s - l * s };
+    let p = 2.0 * l - q;
+    let ch = |mut t: f64| {
+        if t < 0.0 {
+            t += 1.0;
+        }
+        if t > 1.0 {
+            t -= 1.0;
+        }
+        let v = if t < 1.0 / 6.0 {
+            p + (q - p) * 6.0 * t
+        } else if t < 0.5 {
+            q
+        } else if t < 2.0 / 3.0 {
+            p + (q - p) * (2.0 / 3.0 - t) * 6.0
+        } else {
+            p
+        };
+        (v.clamp(0.0, 1.0) * 255.0).round() as u8
+    };
+    Color32::from_rgb(ch(h + 1.0 / 3.0), ch(h), ch(h - 1.0 / 3.0))
+}
+
+/// A name colour moved in lightness until it reads at 4.5:1 on both paper and bar of the
+/// given palette: dark themes lighten it, light themes darken it.
+pub fn readable_on(c: Color32, pal: &Palette) -> Color32 {
+    let ok = |x: Color32| contrast(x, pal.paper) >= 4.5 && contrast(x, pal.bar) >= 4.5;
+    if ok(c) {
+        return c;
+    }
+    let (h, s, mut l) = to_hsl(c);
+    for _ in 0..100 {
+        l = if pal.dark { (l + 0.01).min(1.0) } else { (l - 0.01).max(0.0) };
+        let x = from_hsl(h, s, l);
+        if ok(x) || l <= 0.0 || l >= 1.0 {
+            return x;
+        }
+    }
+    pal.ink
+}
+
+/// [`readable_on`] for the theme in use.
+pub fn readable(c: Color32) -> Color32 {
+    readable_on(c, p())
+}
+
+// ---- Install ----
+
+/// Loads the fonts. Called once.
+pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     let add = |fonts: &mut FontDefinitions, name: &str, bytes: &'static [u8]| {
         fonts.font_data.insert(name.into(), Arc::new(FontData::from_static(bytes)));
     };
-    add(&mut fonts, "geist", include_bytes!("../assets/fonts/Geist-Regular.ttf"));
-    add(&mut fonts, "geist-medium", include_bytes!("../assets/fonts/Geist-Medium.ttf"));
-    add(&mut fonts, "geist-semibold", include_bytes!("../assets/fonts/Geist-SemiBold.ttf"));
-    add(&mut fonts, "geist-bold", include_bytes!("../assets/fonts/Geist-Bold.ttf"));
-    add(&mut fonts, "geist-mono", include_bytes!("../assets/fonts/GeistMono-Regular.ttf"));
-    // egui's own fonts stay behind Geist for emoji and symbols Geist lacks.
-    let fallbacks = fonts.families[&FontFamily::Proportional].clone();
+    add(&mut fonts, "text-400", include_bytes!("../assets/fonts/StackSansText-Regular.ttf"));
+    add(&mut fonts, "text-500", include_bytes!("../assets/fonts/StackSansText-Medium.ttf"));
+    add(&mut fonts, "text-600", include_bytes!("../assets/fonts/StackSansText-SemiBold.ttf"));
+    add(&mut fonts, "head-400", include_bytes!("../assets/fonts/StackSansHeadline-Regular.ttf"));
+    add(&mut fonts, "head-500", include_bytes!("../assets/fonts/StackSansHeadline-Medium.ttf"));
+    add(&mut fonts, "notch", include_bytes!("../assets/fonts/StackSansNotch-SemiBold.ttf"));
+    add(&mut fonts, "mono-400", include_bytes!("../assets/fonts/GeistMono-Regular.ttf"));
+    add(&mut fonts, "mono-500", include_bytes!("../assets/fonts/GeistMono-Medium.ttf"));
+    // egui's own fonts stay behind ours for emoji and symbols Stack Sans lacks.
+    let fallbacks = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
     let family = |first: &str| {
         let mut v = vec![first.to_string()];
         v.extend(fallbacks.iter().cloned());
         v
     };
-    fonts.families.insert(FontFamily::Proportional, family("geist"));
-    fonts.families.insert(FontFamily::Name("medium".into()), family("geist-medium"));
-    fonts.families.insert(FontFamily::Name("semibold".into()), family("geist-semibold"));
-    fonts.families.insert(FontFamily::Name("bold".into()), family("geist-bold"));
-    let mut mono_family = vec!["geist-mono".to_string()];
-    mono_family.extend(fonts.families[&FontFamily::Monospace].iter().cloned());
-    fonts.families.insert(FontFamily::Monospace, mono_family);
+    fonts.families.insert(FontFamily::Proportional, family("text-400"));
+    for name in ["text-500", "text-600", "head-400", "head-500", "notch"] {
+        fonts.families.insert(fam(name), family(name));
+    }
+    let mono_fallbacks = fonts.families.get(&FontFamily::Monospace).cloned().unwrap_or_default();
+    let mono_family = |first: &str| {
+        let mut v = vec![first.to_string()];
+        v.extend(mono_fallbacks.iter().cloned());
+        v
+    };
+    fonts.families.insert(FontFamily::Monospace, mono_family("mono-400"));
+    fonts.families.insert(fam("mono-500"), mono_family("mono-500"));
     ctx.set_fonts(fonts);
+}
 
+/// Switches the theme and restyles egui's own widgets to match.
+pub fn apply(ctx: &egui::Context, dark: bool) {
+    IS_DARK.store(dark, Ordering::Relaxed);
+    ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
+    let c = p();
     ctx.all_styles_mut(|s| {
         let v = &mut s.visuals;
-        v.panel_fill = FRAME;
-        v.window_fill = POP;
-        v.extreme_bg_color = SURFACE;
-        v.override_text_color = Some(TEXT);
-        v.hyperlink_color = SAGE;
-        v.selection.bg_fill = Color32::from_rgba_unmultiplied(0xd6, 0xef, 0xc2, 90);
-        v.selection.stroke.color = SAGE;
-        v.text_cursor.stroke.color = SAGE;
+        v.dark_mode = dark;
+        v.panel_fill = c.paper;
+        v.window_fill = c.raised;
+        v.extreme_bg_color = c.paper;
+        v.faint_bg_color = c.bar;
+        v.override_text_color = Some(c.ink);
+        v.hyperlink_color = Hue::Blue.text();
+        v.selection.bg_fill = c.selection;
+        v.selection.stroke.color = c.ink;
+        v.text_cursor.stroke.color = c.ink;
+        v.text_cursor.stroke.width = 1.5;
         v.window_stroke.width = 0.0;
-        v.window_corner_radius = CornerRadius::same(R_PANEL);
-        v.menu_corner_radius = R_ITEM;
+        v.window_corner_radius = R_MD;
+        v.menu_corner_radius = R_MD;
+        v.window_shadow = egui::Shadow { offset: [0, 16], blur: 32, spread: 0, color: c.shade };
+        v.popup_shadow = egui::Shadow { offset: [0, 16], blur: 32, spread: 0, color: c.shade };
         for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.noninteractive, &mut v.widgets.open] {
-            w.corner_radius = R_CONTROL;
+            w.corner_radius = R_SM;
             w.bg_stroke.width = 0.0;
-            w.fg_stroke.color = TEXT;
+            w.fg_stroke.color = c.ink;
+            w.expansion = 0.0;
         }
-        v.widgets.inactive.weak_bg_fill = BTN;
-        v.widgets.inactive.bg_fill = BTN;
-        v.widgets.hovered.weak_bg_fill = BTN_HOVER;
-        v.widgets.hovered.bg_fill = BTN_HOVER;
-        v.widgets.active.weak_bg_fill = SURFACE_3;
-        v.widgets.active.bg_fill = SURFACE_3;
+        v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, c.line);
+        v.widgets.inactive.weak_bg_fill = c.bar;
+        v.widgets.inactive.bg_fill = c.bar;
+        v.widgets.hovered.weak_bg_fill = c.barh;
+        v.widgets.hovered.bg_fill = c.barh;
+        v.widgets.active.weak_bg_fill = c.barp;
+        v.widgets.active.bg_fill = c.barp;
+        v.widgets.open.weak_bg_fill = c.barh;
         s.spacing.item_spacing = egui::vec2(8.0, 8.0);
-        s.spacing.button_padding = egui::vec2(12.0, 8.0);
+        s.spacing.button_padding = egui::vec2(16.0, 8.0);
         s.spacing.scroll.bar_width = 4.0;
         s.spacing.scroll.floating = true;
         s.interaction.selectable_labels = false;
-        s.text_styles.insert(egui::TextStyle::Body, regular(14.0));
-        s.text_styles.insert(egui::TextStyle::Button, medium(13.5));
-        s.text_styles.insert(egui::TextStyle::Small, regular(12.0));
+        s.animation_time = COLOR_TIME;
+        s.text_styles.insert(egui::TextStyle::Body, text(14.0));
+        s.text_styles.insert(egui::TextStyle::Button, head(16.0));
+        s.text_styles.insert(egui::TextStyle::Small, text(13.0));
         s.text_styles.insert(egui::TextStyle::Monospace, mono(13.0));
-        s.text_styles.insert(egui::TextStyle::Heading, medium(24.0));
+        s.text_styles.insert(egui::TextStyle::Heading, head_m(24.0));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lifted_names_clear_both_backgrounds() {
+        for hex in [0x0000ff, 0x000000, 0xffffff, 0x8a2be2, 0xffff00, 0x5f9ea0, 0x123456] {
+            for pal in [&LIGHT, &DARK] {
+                let c = readable_on(rgb(hex), pal);
+                assert!(contrast(c, pal.paper) >= 4.5 && contrast(c, pal.bar) >= 4.5, "{hex:06x} dark={}", pal.dark);
+            }
+        }
+    }
+
+    #[test]
+    fn readable_names_stay_as_they_are() {
+        assert_eq!(readable_on(rgb(0xff4a4a), &DARK), rgb(0xff4a4a));
+    }
+
+    #[test]
+    fn hue_text_follows_the_theme() {
+        assert_eq!(Hue::Blue.bright(), rgb(0x9c9cfe));
+        assert_eq!(Hue::Blue.deep(), rgb(0x380a8f));
+    }
 }
