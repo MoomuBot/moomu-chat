@@ -5,7 +5,7 @@ use crate::chat::{self, Session as ChatSession};
 use crate::lines::duration;
 use crate::secrets;
 use crate::twitch::{self, Error, TwitchClient, TwitchTokens};
-use crate::ui_events::{Problem, Profile, Notify, Ui, User};
+use crate::ui_events::{Notify, Problem, Profile, Ui, User};
 use reqwest::Method;
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
@@ -42,7 +42,10 @@ fn client_for(tokens: TwitchTokens, notify: Notify) -> CmdResult<Arc<TwitchClien
             }
         })),
         Some(Box::new(move || {
-            notify(Ui::Problem { kind: Problem::Rejected, text: "Twitch no longer accepts this sign-in. A permission may have been removed or the sign-in expired.".into() });
+            notify(Ui::Problem {
+                kind: Problem::Rejected,
+                text: "Twitch no longer accepts this sign-in. A permission may have been removed or the sign-in expired.".into(),
+            });
         })),
     )
     .map_err(|e| e.to_string())
@@ -103,7 +106,9 @@ impl Backend {
         let mut batch = Vec::new();
         let mut samples: Vec<String> = samples.iter().map(|s| s.to_string()).collect();
         if let Ok(u) = std::env::var("SYLVA_CHAT_DEMO_LINK") {
-            samples.push(format!("@badges=;color=#FF69B4;display-name=Linker;id=a9 :linker!l@l PRIVMSG #haruxee :look at this {u} and this https://example.invalid/x"));
+            samples.push(format!(
+                "@badges=;color=#FF69B4;display-name=Linker;id=a9 :linker!l@l PRIVMSG #haruxee :look at this {u} and this https://example.invalid/x"
+            ));
         }
         for line in samples {
             let line = line.replace("\\u{1}", "\u{1}");
@@ -130,7 +135,8 @@ impl Backend {
                 let mut n: u64 = 0;
                 loop {
                     std::thread::sleep(std::time::Duration::from_millis(250));
-                    let line = format!("@badges=;color=#FF7F50;display-name=Flood;id=f{n} :flood!f@f PRIVMSG #haruxee :message number {n} in a steady stream of chat");
+                    let line =
+                        format!("@badges=;color=#FF7F50;display-name=Flood;id=f{n} :flood!f@f PRIVMSG #haruxee :message number {n} in a steady stream of chat");
                     if let Some(m) = crate::irc::parse(&line) {
                         notify(Ui::Chat(vec![crate::lines::message(&m, false, "haruxee", &HashMap::new(), &HashMap::new())]));
                     }
@@ -142,18 +148,30 @@ impl Backend {
         use serde_json::json;
         let soon = |s: i64| (chrono::Utc::now() + chrono::Duration::seconds(s)).to_rfc3339();
         let demo = [
-            ("channel.shared_chat.begin", json!({"participants": [
+            (
+                "channel.shared_chat.begin",
+                json!({"participants": [
                 {"broadcaster_user_id": "1", "broadcaster_user_name": "Haruxee"},
-                {"broadcaster_user_id": "2", "broadcaster_user_name": "FriendStreamer"}]})),
-            ("channel.hype_train.progress", json!({"id": "t", "type": "golden_kappa", "level": 3, "progress": 1200, "goal": 1800,
+                {"broadcaster_user_id": "2", "broadcaster_user_name": "FriendStreamer"}]}),
+            ),
+            (
+                "channel.hype_train.progress",
+                json!({"id": "t", "type": "golden_kappa", "level": 3, "progress": 1200, "goal": 1800,
                 "expires_at": soon(214), "all_time_high_level": 2,
                 "top_contributions": [{"user_name": "Gifter", "type": "subscription", "total": 2500}, {"user_name": "BitsFan", "type": "bits", "total": 800}],
-                "shared_train_participants": [{"broadcaster_user_id": "1", "broadcaster_user_name": "Haruxee"}, {"broadcaster_user_id": "2", "broadcaster_user_name": "FriendStreamer"}]})),
-            ("channel.prediction.progress", json!({"id": "pr", "title": "Do we beat the boss first try?", "locks_at": soon(95),
+                "shared_train_participants": [{"broadcaster_user_id": "1", "broadcaster_user_name": "Haruxee"}, {"broadcaster_user_id": "2", "broadcaster_user_name": "FriendStreamer"}]}),
+            ),
+            (
+                "channel.prediction.progress",
+                json!({"id": "pr", "title": "Do we beat the boss first try?", "locks_at": soon(95),
                 "outcomes": [{"id": "a", "title": "Yes", "color": "blue", "users": 41, "channel_points": 52000},
-                             {"id": "b", "title": "No way", "color": "pink", "users": 63, "channel_points": 81000}]})),
-            ("channel.poll.progress", json!({"id": "po", "title": "Next game?", "ends_at": soon(42),
-                "choices": [{"title": "Hollow Knight", "votes": 18}, {"title": "Celeste", "votes": 27}, {"title": "Outer Wilds", "votes": 9}]})),
+                             {"id": "b", "title": "No way", "color": "pink", "users": 63, "channel_points": 81000}]}),
+            ),
+            (
+                "channel.poll.progress",
+                json!({"id": "po", "title": "Next game?", "ends_at": soon(42),
+                "choices": [{"title": "Hollow Knight", "votes": 18}, {"title": "Celeste", "votes": 27}, {"title": "Outer Wilds", "votes": 9}]}),
+            ),
         ];
         for (kind, e) in demo {
             if let Some(l) = from_notification(kind, &e, "1") {
@@ -235,9 +253,13 @@ impl Backend {
     /// Reads a chatter's profile for their card: who they are, how many follow them, and since
     /// when they have followed this channel.
     pub async fn load_profile(self: Arc<Self>, login: String) {
-        let (Ok(client), Ok(shared)) = (self.client().await, self.running().await) else { return };
+        let (Ok(client), Ok(shared)) = (self.client().await, self.running().await) else {
+            return;
+        };
         let login = login.trim_start_matches('@').to_lowercase();
-        let Ok(r) = client.helix(Method::GET, "/users", &[("login", login.clone())], None).await else { return };
+        let Ok(r) = client.helix(Method::GET, "/users", &[("login", login.clone())], None).await else {
+            return;
+        };
         let u = &r["data"][0];
         let id = u["id"].as_str().unwrap_or_default().to_string();
         if id.is_empty() {
@@ -246,7 +268,6 @@ impl Backend {
         let day = |v: &serde_json::Value| v.as_str().map(|s| s.chars().take(10).collect::<String>()).filter(|s| !s.is_empty());
         let mut p = Profile {
             login: login.clone(),
-            id: id.clone(),
             name: u["display_name"].as_str().unwrap_or(&login).to_string(),
             avatar: u["profile_image_url"].as_str().unwrap_or_default().to_string(),
             created: day(&u["created_at"]).unwrap_or_default(),
@@ -255,26 +276,63 @@ impl Backend {
         (self.notify)(Ui::Profile(p.clone()));
         let q_total = [("broadcaster_id", id.clone()), ("first", "1".to_string())];
         let q_since = [("broadcaster_id", shared.channel_id.clone()), ("user_id", id.clone())];
-        let (total, since) = tokio::join!(
-            client.helix(Method::GET, "/channels/followers", &q_total, None),
-            client.helix(Method::GET, "/channels/followers", &q_since, None),
-        );
+        let (total, since) =
+            tokio::join!(client.helix(Method::GET, "/channels/followers", &q_total, None), client.helix(Method::GET, "/channels/followers", &q_since, None),);
         p.followers = total.ok().and_then(|v| v["total"].as_u64());
         p.following_since = since.ok().and_then(|v| day(&v["data"][0]["followed_at"]));
         (self.notify)(Ui::Profile(p));
     }
 
-    pub async fn emote_codes(&self) -> Vec<String> {
-        let Ok(shared) = self.running().await else { return Vec::new() };
-        let mut codes: Vec<String> = shared.emotes.read().unwrap().keys().cloned().collect();
-        codes.sort_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
-        codes
+    /// Every emote the picker offers: the channel's and Twitch's global emotes, then 7TV, BTTV
+    /// and FFZ. Twitch emotes that can't be fetched are left out; the rest still show.
+    pub async fn picker_emotes(&self) -> Vec<PickEmote> {
+        let Ok(shared) = self.running().await else {
+            return Vec::new();
+        };
+        let mut out: Vec<PickEmote> = Vec::new();
+        if let Ok(client) = self.client().await {
+            let q = [("broadcaster_id", shared.channel_id.clone())];
+            let (channel, global) =
+                tokio::join!(client.helix(Method::GET, "/chat/emotes", &q, None), client.helix(Method::GET, "/chat/emotes/global", &[], None),);
+            for (r, global) in [(channel, false), (global, true)] {
+                let v = match r {
+                    Ok(v) => v,
+                    Err(e) => {
+                        log::warn!("picker emotes: {e}");
+                        continue;
+                    }
+                };
+                for e in v["data"].as_array().into_iter().flatten() {
+                    let (Some(id), Some(name)) = (e["id"].as_str(), e["name"].as_str()) else {
+                        continue;
+                    };
+                    let mut em = crate::emotes::twitch_emote(id);
+                    em.global = global;
+                    out.push(PickEmote { code: name.to_string(), e: em });
+                }
+            }
+        }
+        let third: Vec<PickEmote> = {
+            let map = shared.emotes.read().unwrap_or_else(|e| e.into_inner());
+            map.iter().filter(|(_, e)| !e.zw).map(|(c, e)| PickEmote { code: c.clone(), e: e.clone() }).collect()
+        };
+        out.extend(third);
+        out.sort_by_cached_key(|a| a.code.to_lowercase());
+        out.dedup_by(|a, b| a.code == b.code && a.e.by == b.e.by);
+        out
     }
+}
+
+/// One emote in the picker.
+#[derive(Clone, Debug)]
+pub struct PickEmote {
+    pub code: String,
+    pub e: crate::emotes::Emote,
 }
 
 async fn user_id(client: &TwitchClient, shared: &chat::Shared, login: &str) -> CmdResult<String> {
     let login = login.trim_start_matches('@').to_lowercase();
-    if let Some((id, _)) = shared.users.lock().unwrap().get(&login) {
+    if let Some((id, _)) = shared.users.lock().unwrap_or_else(|e| e.into_inner()).get(&login) {
         return Ok(id.clone());
     }
     let r = client.helix(Method::GET, "/users", &[("login", login.clone())], None).await.map_err(twitch_err)?;
@@ -294,10 +352,7 @@ async fn ban(client: &TwitchClient, shared: &chat::Shared, login: &str, seconds:
     if !reason.is_empty() {
         data["reason"] = reason.into();
     }
-    client
-        .helix(Method::POST, "/moderation/bans", &mod_query(shared), Some(&serde_json::json!({ "data": data })))
-        .await
-        .map_err(twitch_err)?;
+    client.helix(Method::POST, "/moderation/bans", &mod_query(shared), Some(&serde_json::json!({ "data": data }))).await.map_err(twitch_err)?;
     Ok(())
 }
 
@@ -309,68 +364,63 @@ async fn unban(client: &TwitchClient, shared: &chat::Shared, login: &str) -> Cmd
 }
 
 impl Backend {
-/// Delete a message, time out, ban or unban. Returns text to show when it worked.
-pub async fn moderate(
-    &self,
-    action: &str,
-    login: String,
-    message_id: Option<String>,
-    seconds: Option<u64>,
-) -> CmdResult<Option<String>> {
-    let client = self.client().await?;
-    let shared = self.running().await?;
-    let name = shared.users.lock().unwrap().get(&login).map(|u| u.1.clone()).unwrap_or_else(|| login.clone());
-    match action {
-        "delete" => {
-            let mut q = mod_query(&shared);
-            q.push(("message_id", message_id.ok_or("Which message?")?));
-            client.helix(Method::DELETE, "/moderation/chat", &q, None).await.map_err(twitch_err)?;
-            Ok(None)
+    /// Delete a message, time out, ban or unban. Returns text to show when it worked.
+    pub async fn moderate(&self, action: &str, login: String, message_id: Option<String>, seconds: Option<u64>) -> CmdResult<Option<String>> {
+        let client = self.client().await?;
+        let shared = self.running().await?;
+        let name = shared.users.lock().unwrap_or_else(|e| e.into_inner()).get(&login).map(|u| u.1.clone()).unwrap_or_else(|| login.clone());
+        match action {
+            "delete" => {
+                let mut q = mod_query(&shared);
+                q.push(("message_id", message_id.ok_or("Which message?")?));
+                client.helix(Method::DELETE, "/moderation/chat", &q, None).await.map_err(twitch_err)?;
+                Ok(None)
+            }
+            "timeout" => {
+                let s = seconds.unwrap_or(600).max(1);
+                ban(&client, &shared, &login, s, "").await?;
+                Ok(Some(format!("{name} timed out for {}.", duration(s))))
+            }
+            "ban" => {
+                ban(&client, &shared, &login, 0, "").await?;
+                Ok(Some(format!("{name} is banned.")))
+            }
+            "unban" => {
+                unban(&client, &shared, &login).await?;
+                Ok(Some(format!("{name} can chat again.")))
+            }
+            "vip" | "unvip" | "mod" | "unmod" => {
+                let q = vec![("broadcaster_id", shared.channel_id.clone()), ("user_id", user_id(&client, &shared, &login).await?)];
+                let (path, method) = match action {
+                    "vip" => ("/channels/vips", Method::POST),
+                    "unvip" => ("/channels/vips", Method::DELETE),
+                    "mod" => ("/moderation/moderators", Method::POST),
+                    _ => ("/moderation/moderators", Method::DELETE),
+                };
+                client.helix(method, path, &q, None).await.map_err(twitch_err)?;
+                Ok(Some(match action {
+                    "vip" => format!("{name} is a VIP now."),
+                    "unvip" => format!("{name} is no longer a VIP."),
+                    "mod" => format!("{name} is a moderator now."),
+                    _ => format!("{name} is no longer a moderator."),
+                }))
+            }
+            "shoutout" => {
+                let q = vec![
+                    ("from_broadcaster_id", shared.channel_id.clone()),
+                    ("to_broadcaster_id", user_id(&client, &shared, &login).await?),
+                    ("moderator_id", shared.me_id.clone()),
+                ];
+                client.helix(Method::POST, "/chat/shoutouts", &q, None).await.map_err(twitch_err)?;
+                Ok(Some(format!("Shoutout sent for {name}.")))
+            }
+            _ => Err(format!("unknown action {action}")),
         }
-        "timeout" => {
-            let s = seconds.unwrap_or(600).max(1);
-            ban(&client, &shared, &login, s, "").await?;
-            Ok(Some(format!("{name} timed out for {}.", duration(s))))
-        }
-        "ban" => {
-            ban(&client, &shared, &login, 0, "").await?;
-            Ok(Some(format!("{name} is banned.")))
-        }
-        "unban" => {
-            unban(&client, &shared, &login).await?;
-            Ok(Some(format!("{name} can chat again.")))
-        }
-        "vip" | "unvip" | "mod" | "unmod" => {
-            let q = vec![("broadcaster_id", shared.channel_id.clone()), ("user_id", user_id(&client, &shared, &login).await?)];
-            let (path, method) = match action {
-                "vip" => ("/channels/vips", Method::POST),
-                "unvip" => ("/channels/vips", Method::DELETE),
-                "mod" => ("/moderation/moderators", Method::POST),
-                _ => ("/moderation/moderators", Method::DELETE),
-            };
-            client.helix(method, path, &q, None).await.map_err(twitch_err)?;
-            Ok(Some(match action {
-                "vip" => format!("{name} is a VIP now."),
-                "unvip" => format!("{name} is no longer a VIP."),
-                "mod" => format!("{name} is a moderator now."),
-                _ => format!("{name} is no longer a moderator."),
-            }))
-        }
-        "shoutout" => {
-            let q = vec![
-                ("from_broadcaster_id", shared.channel_id.clone()),
-                ("to_broadcaster_id", user_id(&client, &shared, &login).await?),
-                ("moderator_id", shared.me_id.clone()),
-            ];
-            client.helix(Method::POST, "/chat/shoutouts", &q, None).await.map_err(twitch_err)?;
-            Ok(Some(format!("Shoutout sent for {name}.")))
-        }
-        _ => Err(format!("unknown action {action}")),
     }
 }
-}
 
-const HELP: &str = "Commands: /ban name [reason], /unban name, /timeout name [10m] [reason], /untimeout name, /clear. Start with // to send a message that begins with /.";
+const HELP: &str =
+    "Commands: /ban name [reason], /unban name, /timeout name [10m] [reason], /untimeout name, /clear. Start with // to send a message that begins with /.";
 
 /// "90", "90s", "10m", "1h", "1d" in seconds.
 fn parse_duration(s: &str) -> Option<u64> {
@@ -379,72 +429,75 @@ fn parse_duration(s: &str) -> Option<u64> {
         _ => (s, 's'),
     };
     let n: u64 = n.parse().ok()?;
-    Some(n * match unit {
-        's' => 1,
-        'm' => 60,
-        'h' => 3600,
-        'd' => 86400,
-        _ => return None,
-    })
+    Some(
+        n * match unit {
+            's' => 1,
+            'm' => 60,
+            'h' => 3600,
+            'd' => 86400,
+            _ => return None,
+        },
+    )
 }
 
 /// Sends a message as the streamer, or runs a /command. Returns text to show, if any.
 impl Backend {
-pub async fn send_chat(&self, text: String, reply_to: Option<String>) -> CmdResult<Option<String>> {
-    let client = self.client().await?;
-    let shared = self.running().await?;
-    let text = text.trim();
-    if text.is_empty() {
-        return Ok(None);
+    pub async fn send_chat(&self, text: String, reply_to: Option<String>) -> CmdResult<Option<String>> {
+        let client = self.client().await?;
+        let shared = self.running().await?;
+        let text = text.trim();
+        if text.is_empty() {
+            return Ok(None);
+        }
+        if let Some(cmd) = text.strip_prefix('/').filter(|c| !c.starts_with('/')) {
+            let mut words = cmd.split_whitespace();
+            let name = words.next().unwrap_or("").to_lowercase();
+            let who = words.next();
+            let need = || who.map(|w| w.trim_start_matches('@').to_lowercase()).ok_or_else(|| format!("Add a name: /{name} name"));
+            let rest: Vec<&str> = words.collect();
+            return match name.as_str() {
+                "ban" => {
+                    ban(&client, &shared, &need()?, 0, &rest.join(" ")).await?;
+                    Ok(Some(format!("{} is banned.", who.unwrap_or_default())))
+                }
+                "unban" | "untimeout" => {
+                    unban(&client, &shared, &need()?).await?;
+                    Ok(Some(format!("{} can chat again.", who.unwrap_or_default())))
+                }
+                "timeout" => {
+                    let login = need()?;
+                    let (secs, reason) = match rest.first().and_then(|r| parse_duration(r)) {
+                        Some(s) => (s, rest[1..].join(" ")),
+                        None => (600, rest.join(" ")),
+                    };
+                    ban(&client, &shared, &login, secs, &reason).await?;
+                    Ok(Some(format!("{} timed out for {}.", who.unwrap_or_default(), duration(secs))))
+                }
+                "clear" => {
+                    client.helix(Method::DELETE, "/moderation/chat", &mod_query(&shared), None).await.map_err(twitch_err)?;
+                    Ok(None)
+                }
+                "help" => Ok(Some(HELP.into())),
+                _ => Err(format!("Sylva Chat does not know /{name}. {HELP}")),
+            };
+        }
+        let message = text.strip_prefix('/').unwrap_or(text);
+        let mut body = serde_json::json!({ "broadcaster_id": shared.channel_id, "sender_id": shared.me_id, "message": message });
+        if let Some(id) = reply_to.filter(|r| !r.is_empty()) {
+            body["reply_parent_message_id"] = id.into();
+        }
+        let r = client.helix(Method::POST, "/chat/messages", &[], Some(&body)).await.map_err(twitch_err)?;
+        let sent = &r["data"][0];
+        if sent["is_sent"] == false {
+            return Err(sent["drop_reason"]["message"].as_str().unwrap_or("Twitch did not send that message.").to_string());
+        }
+        Ok(None)
     }
-    if let Some(cmd) = text.strip_prefix('/').filter(|c| !c.starts_with('/')) {
-        let mut words = cmd.split_whitespace();
-        let name = words.next().unwrap_or("").to_lowercase();
-        let who = words.next();
-        let need = || who.map(|w| w.trim_start_matches('@').to_lowercase()).ok_or_else(|| format!("Add a name: /{name} name"));
-        let rest: Vec<&str> = words.collect();
-        return match name.as_str() {
-            "ban" => {
-                ban(&client, &shared, &need()?, 0, &rest.join(" ")).await?;
-                Ok(Some(format!("{} is banned.", who.unwrap_or_default())))
-            }
-            "unban" | "untimeout" => {
-                unban(&client, &shared, &need()?).await?;
-                Ok(Some(format!("{} can chat again.", who.unwrap_or_default())))
-            }
-            "timeout" => {
-                let login = need()?;
-                let (secs, reason) = match rest.first().and_then(|r| parse_duration(r)) {
-                    Some(s) => (s, rest[1..].join(" ")),
-                    None => (600, rest.join(" ")),
-                };
-                ban(&client, &shared, &login, secs, &reason).await?;
-                Ok(Some(format!("{} timed out for {}.", who.unwrap_or_default(), duration(secs))))
-            }
-            "clear" => {
-                client.helix(Method::DELETE, "/moderation/chat", &mod_query(&shared), None).await.map_err(twitch_err)?;
-                Ok(None)
-            }
-            "help" => Ok(Some(HELP.into())),
-            _ => Err(format!("Sylva Chat does not know /{name}. {HELP}")),
-        };
-    }
-    let message = text.strip_prefix('/').unwrap_or(text);
-    let mut body = serde_json::json!({ "broadcaster_id": shared.channel_id, "sender_id": shared.me_id, "message": message });
-    if let Some(id) = reply_to.filter(|r| !r.is_empty()) {
-        body["reply_parent_message_id"] = id.into();
-    }
-    let r = client.helix(Method::POST, "/chat/messages", &[], Some(&body)).await.map_err(twitch_err)?;
-    let sent = &r["data"][0];
-    if sent["is_sent"] == false {
-        return Err(sent["drop_reason"]["message"].as_str().unwrap_or("Twitch did not send that message.").to_string());
-    }
-    Ok(None)
-}
 }
 
 /// Signs the update files; the private half is the SylvaBot secret TAURI_SIGNING_PRIVATE_KEY.
-const UPDATE_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDgwMjM3OURFNEE0MUM0MEMKUldRTXhFRkszbmtqZ09MZUdHS3V6VlRHd1Ivamhod0FpVUFUdVdya2FjNlFrUjRncFhtbWpLODUK";
+const UPDATE_PUBKEY: &str =
+    "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDgwMjM3OURFNEE0MUM0MEMKUldRTXhFRkszbmtqZ09MZUdHS3V6VlRHd1Ivamhod0FpVUFUdVdya2FjNlFrUjRncFhtbWpLODUK";
 const UPDATE_URL: &str = "https://github.com/SylvaBot/sylva-chat/releases/latest/download/latest.json";
 
 fn updater_config() -> cargo_packager_updater::Config {
@@ -471,6 +524,20 @@ impl Backend {
             Ok(Ok(None)) => {}
             Ok(Err(e)) => log::warn!("update check: {e}"),
             Err(e) => log::warn!("update check: {e}"),
+        }
+    }
+
+    /// Installs a waiting update as Sylva Chat closes, without opening it again. Runs on the
+    /// closing thread, so it blocks until the installer is done or fails.
+    pub fn install_on_close(&self) {
+        match cargo_packager_updater::check_update(current_version(), updater_config()) {
+            Ok(Some(update)) => {
+                if let Err(e) = update.download_and_install() {
+                    log::warn!("update on close: {e}");
+                }
+            }
+            Ok(None) => {}
+            Err(e) => log::warn!("update on close: {e}"),
         }
     }
 
@@ -509,4 +576,3 @@ mod tests {
         assert_eq!(super::parse_duration("soon"), None);
     }
 }
-

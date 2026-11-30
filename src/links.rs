@@ -36,18 +36,18 @@ impl Links {
             .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
             .timeout(std::time::Duration::from_secs(8))
             .build()
-            .expect("HTTP client");
+            .unwrap_or_default();
         Self { ctx, http, rt, map: Arc::new(Mutex::new(HashMap::new())) }
     }
 
     /// Where a preview stands, without starting a fetch.
     pub fn peek(&self, url: &str) -> Option<State> {
-        self.map.lock().unwrap().get(url).cloned()
+        self.map.lock().unwrap_or_else(|e| e.into_inner()).get(url).cloned()
     }
 
     /// The preview for a link; starts fetching it the first time it is asked for.
     pub fn get(&self, url: &str) -> State {
-        let mut map = self.map.lock().unwrap();
+        let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(s) = map.get(url) {
             return s.clone();
         }
@@ -63,7 +63,7 @@ impl Links {
                     State::Failed(why)
                 }
             };
-            this.map.lock().unwrap().insert(url, state);
+            this.map.lock().unwrap_or_else(|e| e.into_inner()).insert(url, state);
             this.ctx.request_repaint();
         });
         State::Loading
@@ -122,7 +122,12 @@ async fn fetch_page(http: &reqwest::Client, url: &str) -> Result<Preview, String
     let kind = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_lowercase();
     if kind.starts_with("image/") {
         let name = url.split(['?', '#']).next().unwrap_or(url).rsplit('/').next().unwrap_or("").to_string();
-        return Ok(Preview { site: host(url), title: if name.is_empty() { "Image".into() } else { name }, description: String::new(), image: Some(url.to_string()) });
+        return Ok(Preview {
+            site: host(url),
+            title: if name.is_empty() { "Image".into() } else { name },
+            description: String::new(),
+            image: Some(url.to_string()),
+        });
     }
     if !kind.is_empty() && !kind.contains("html") {
         return Err(format!("Not a web page ({})", kind.split(';').next().unwrap_or("")));

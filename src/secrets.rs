@@ -26,9 +26,7 @@ pub fn load_twitch() -> Result<Option<TwitchTokens>, String> {
 
 pub fn save_twitch(t: &TwitchTokens) -> Result<(), String> {
     let s = serde_json::to_string(t).map_err(|e| e.to_string())?;
-    entry(SERVICE, TWITCH)?
-        .set_password(&s)
-        .map_err(|e| format!("could not save credentials: {e}"))
+    entry(SERVICE, TWITCH)?.set_password(&s).map_err(|e| format!("could not save credentials: {e}"))
 }
 
 pub fn clear_twitch() -> Result<(), String> {

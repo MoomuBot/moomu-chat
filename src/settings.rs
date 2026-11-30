@@ -36,12 +36,18 @@ impl Pattern {
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(default)]
 pub struct Settings {
+    // Window
+    /// 0 dark, 1 light, 2 follow the system (dark when the system doesn't say)
+    pub theme: u8,
+    /// Stops the toast slide and the skeleton pulse.
+    pub reduce_motion: bool,
+    /// Install a downloaded update when Sylva Chat closes.
+    pub auto_update: bool,
     // Messages
     pub timestamps: bool,
     /// 0 h:mm, 1 hh:mm, 2 h:mm AM, 3 h:mm:ss
     pub time_format: u8,
     pub separators: bool,
-    pub alternate_rows: bool,
     pub dim_history: bool,
     pub hide_deleted: bool,
     /// Deleted messages are cut to this many characters; 0 keeps them whole.
@@ -78,6 +84,8 @@ pub struct Settings {
     pub history_limit: u32,
     pub usercard_limit: u32,
     // Highlights
+    /// A blue edge and tint on messages that mention you.
+    pub hl_mention: bool,
     pub hl_first_stream: bool,
     pub hl_first_ever: bool,
     pub hl_suspicious: bool,
@@ -105,10 +113,12 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            theme: 2,
+            reduce_motion: false,
+            auto_update: true,
             timestamps: true,
             time_format: 0,
             separators: false,
-            alternate_rows: false,
             dim_history: true,
             hide_deleted: false,
             deleted_len: 50,
@@ -137,11 +147,12 @@ impl Default for Settings {
             load_history: true,
             history_limit: 800,
             usercard_limit: 1000,
+            hl_mention: true,
             hl_first_stream: true,
             hl_first_ever: true,
             hl_suspicious: true,
             link_previews: true,
-            link_mode: 0,
+            link_mode: 1,
             link_size: 1,
             link_image: true,
             link_description: true,
@@ -191,8 +202,8 @@ impl Settings {
 
     pub fn emote_scale(&self) -> f32 {
         match self.emote_size {
-            0 => 0.8,
-            2 => 1.3,
+            0 => 20.0 / 28.0,
+            2 => 36.0 / 28.0,
             _ => 1.0,
         }
     }

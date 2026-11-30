@@ -2,7 +2,6 @@
 
 use super::*;
 use eframe::egui::text::CCursor;
-use eframe::egui::Galley;
 
 /// A spot in the chat: a row, an item in it, and a character in that item.
 #[derive(Clone, Copy, PartialEq)]
@@ -33,12 +32,24 @@ pub fn item_len(it: &Item) -> usize {
 pub fn point_at(seq: u64, l: &Layout, rrect: Rect, p: Pos2) -> Option<SelPoint> {
     let mut best: Option<(f32, usize, Rect)> = None;
     for (i, it) in l.items.iter().enumerate() {
-        if matches!(it.kind, ItemKind::Preview(_) | ItemKind::Icon(_)) {
+        if matches!(it.kind, ItemKind::Preview(_) | ItemKind::Icon(_) | ItemKind::Tag { .. } | ItemKind::Square { .. } | ItemKind::Rule) {
             continue;
         }
         let r = it.rect.translate(rrect.min.to_vec2());
-        let dy = if p.y < r.top() { r.top() - p.y } else if p.y > r.bottom() { p.y - r.bottom() } else { 0.0 };
-        let dx = if p.x < r.left() { r.left() - p.x } else if p.x > r.right() { p.x - r.right() } else { 0.0 };
+        let dy = if p.y < r.top() {
+            r.top() - p.y
+        } else if p.y > r.bottom() {
+            p.y - r.bottom()
+        } else {
+            0.0
+        };
+        let dx = if p.x < r.left() {
+            r.left() - p.x
+        } else if p.x > r.right() {
+            p.x - r.right()
+        } else {
+            0.0
+        };
         let cost = dy * 1000.0 + dx;
         if best.as_ref().is_none_or(|b| cost < b.0) {
             best = Some((cost, i, r));
@@ -100,7 +111,9 @@ impl App {
     }
 
     pub(super) fn selection_text(&self) -> String {
-        let Some((s, e)) = self.sel_range() else { return String::new() };
+        let Some((s, e)) = self.sel_range() else {
+            return String::new();
+        };
         let mut lines = Vec::new();
         for (ri, row) in self.rows.iter().enumerate().take(e.0 + 1).skip(s.0) {
             let Some(l) = &row.layout else { continue };
@@ -110,7 +123,9 @@ impl App {
             }
             let mut line = String::new();
             for (ii, it) in l.items.iter().enumerate() {
-                let Some((lo, hi)) = span((s, e), ri, ii, item_len(it)) else { continue };
+                let Some((lo, hi)) = span((s, e), ri, ii, item_len(it)) else {
+                    continue;
+                };
                 match &it.kind {
                     ItemKind::Galley(g) => line.extend(g.text().chars().skip(lo).take(hi - lo)),
                     ItemKind::Image { tip: Some(t), .. } if t.by != "Badge" && t.by != "Emoji" => {
@@ -188,17 +203,18 @@ impl App {
             auto = pointer.map(|p| (p, now));
         }
         let mut step = 0.0;
-        if let (Some((origin, _)), Some(p)) = (auto, pointer) {
-            let dy = p.y - origin.y;
+        if let (Some((origin, _)), Some(pt)) = (auto, pointer) {
+            let dy = pt.y - origin.y;
             let v = ((dy.abs() - 10.0).max(0.0) * 9.0).min(2500.0) * dy.signum();
             step -= v * dt;
             ctx.set_cursor_icon(CursorIcon::AllScroll);
             let painter = ctx.layer_painter(egui::LayerId::new(Order::Foreground, Id::unique(("autoscroll-mark", salt))));
-            painter.circle_filled(origin, 15.0, SURFACE_2);
-            painter.circle_stroke(origin, 15.0, Stroke::new(1.0, FAINT));
-            let c = if dy < -10.0 { SAGE } else { FAINT };
+            let pal = p();
+            painter.add(egui::Shape::circle_filled(origin, 16.0, pal.raised));
+            painter.circle_stroke(origin, 16.0, Stroke::new(1.0, pal.edge));
+            let c = if dy < -10.0 { pal.ink } else { pal.muted };
             painter.add(egui::Shape::convex_polygon(vec![origin + vec2(0.0, -9.0), origin + vec2(-5.0, -3.0), origin + vec2(5.0, -3.0)], c, Stroke::NONE));
-            let c = if dy > 10.0 { SAGE } else { FAINT };
+            let c = if dy > 10.0 { pal.ink } else { pal.muted };
             painter.add(egui::Shape::convex_polygon(vec![origin + vec2(0.0, 9.0), origin + vec2(-5.0, 3.0), origin + vec2(5.0, 3.0)], c, Stroke::NONE));
             ctx.request_repaint();
         }

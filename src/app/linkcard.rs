@@ -1,5 +1,6 @@
-//! Link previews: one card layout, drawn under a message or in a hover card.
+//! Link previews: one slim card, drawn under a message or floating over chat on hover.
 
+use super::widgets;
 use super::*;
 use crate::links::{self, Preview, State};
 
@@ -13,41 +14,36 @@ pub struct CardLayout {
     image: Option<(String, Rect)>,
 }
 
-fn wrapped(painter: &egui::Painter, text: &str, font: egui::FontId, color: Color32, width: f32, rows: usize) -> Arc<Galley> {
-    let mut job = LayoutJob::single_section(text.to_string(), fmt(font, color));
-    job.wrap.max_width = width;
-    job.wrap.max_rows = rows;
-    job.wrap.break_anywhere = true;
-    painter.layout_job(job)
-}
-
+/// The slim card: a 56 point picture on the left (or a 96 tall banner when large), one line each of
+/// site, title and description, and an 8 point blue strip on the right edge. At most 320 wide.
 pub fn build_card(painter: &egui::Painter, p: &Preview, s: &crate::settings::Settings, max_w: f32) -> CardLayout {
-    const PAD: f32 = 10.0;
+    let c = theme::p();
     let size = s.link_size.min(2);
-    let w = max_w.min([340.0, 400.0, 440.0][size as usize]).max(160.0);
-    let show_image = s.link_image && size > 0 && p.image.is_some();
+    let w = max_w.clamp(160.0, 320.0);
+    let has_image = s.link_image && size > 0 && p.image.is_some();
+    let banner = size == 2 && has_image;
+    let side = has_image && !banner;
     let show_desc = s.link_description && size > 0 && !p.description.is_empty();
-    let banner = size == 2 && show_image;
-    let side = if show_image && !banner { 64.0 } else { 0.0 };
-    let text_w = w - 2.0 * PAD - if side > 0.0 { side + PAD } else { 0.0 };
-    let site = painter.layout_no_wrap(p.site.clone(), regular(11.5), FAINT);
-    let title = wrapped(painter, &p.title, semibold(13.0), TEXT, text_w, if size == 0 { 1 } else { 2 });
-    let desc = show_desc.then(|| wrapped(painter, &p.description, regular(12.0), MUTED, text_w, if size == 2 { 3 } else { 2 }));
-    let text_h = site.size().y + 2.0 + title.size().y + desc.as_ref().map_or(0.0, |d| 3.0 + d.size().y);
+    let text_x = if side { 8.0 + 56.0 + 8.0 } else { 16.0 };
+    // 16 on the right, then the 8 point strip.
+    let text_w = w - text_x - 16.0 - 8.0;
+    let site = widgets::one_line(painter, p.site.clone(), mono(12.0), c.muted, text_w);
+    let title_text = if p.title.trim().is_empty() { p.site.clone() } else { p.title.clone() };
+    let title = widgets::one_line(painter, title_text, text_m(14.0), c.ink, text_w);
+    let desc = show_desc.then(|| widgets::one_line(painter, p.description.clone(), theme::text(13.0), c.ink2, text_w));
+    let text_h: f32 = 16.0 + 20.0 + if desc.is_some() { 20.0 } else { 0.0 };
+    let mut top = 8.0;
     let mut image = None;
-    let mut top = PAD;
     if banner {
-        let h = ((w - 2.0 * PAD) * 0.5).min(180.0);
-        image = p.image.clone().map(|u| (u, Rect::from_min_size(pos2(PAD, PAD), vec2(w - 2.0 * PAD, h))));
-        top += h + PAD;
+        image = p.image.clone().map(|u| (u, Rect::from_min_size(pos2(0.0, 0.0), vec2(w - 8.0, 96.0))));
+        top = 96.0 + 8.0;
     }
-    let (text_x, content_h) = if side > 0.0 {
-        image = p.image.clone().map(|u| (u, Rect::from_min_size(pos2(PAD, PAD), vec2(side, side))));
-        (PAD + side + PAD, text_h.max(side))
-    } else {
-        (PAD, text_h)
-    };
-    CardLayout { size: vec2(w, top + content_h + PAD), site, title, desc, text_at: pos2(text_x, top), image }
+    let content_h = if side { text_h.max(56.0) } else { text_h };
+    if side {
+        image = p.image.clone().map(|u| (u, Rect::from_min_size(pos2(8.0, top + (content_h - 56.0) / 2.0), vec2(56.0, 56.0))));
+    }
+    let text_y = top + (content_h - text_h) / 2.0;
+    CardLayout { size: vec2(w, top + content_h + 8.0), site, title, desc, text_at: pos2(text_x, text_y), image }
 }
 
 /// Cuts the picture to fill a box without stretching it.
@@ -66,30 +62,36 @@ fn cover_uv(img: egui::Vec2, to: egui::Vec2) -> Rect {
 }
 
 /// Draws a card with its top left at `at`. Returns true while the picture is still loading.
-pub fn paint_card(painter: &egui::Painter, images: &Images, at: Pos2, c: &CardLayout, fill: Color32) -> bool {
+pub fn paint_card(painter: &egui::Painter, images: &Images, at: Pos2, card: &CardLayout) -> bool {
+    let c = theme::p();
     let off = at.to_vec2();
-    painter.rect_filled(Rect::from_min_size(at, c.size), R_ITEM, fill);
+    let rect = Rect::from_min_size(at, card.size);
+    painter.rect_filled(rect, R_MD, c.raised);
+    let strip = Rect::from_min_max(pos2(rect.right() - 8.0, rect.top()), rect.max);
+    painter.rect_filled(strip, CornerRadius { nw: 0, sw: 0, ne: 8, se: 8 }, Hue::Blue.bright());
     let mut loading = false;
-    if let Some((url, r)) = &c.image {
+    if let Some((url, r)) = &card.image {
         let r = r.translate(off);
+        // The banner shares the card's top corners; the side picture takes the small radius.
+        let radius = if r.width() > 56.5 { CornerRadius { nw: 8, ne: 0, sw: 0, se: 0 } } else { R_SM };
         match images.get(url) {
             Some(a) => {
                 let tex = a.frame(0).0;
-                painter.add(egui::epaint::RectShape::filled(r, CornerRadius::same(6), Color32::WHITE).with_texture(tex.id(), cover_uv(a.size, r.size())));
+                painter.add(egui::epaint::RectShape::filled(r, radius, Color32::WHITE).with_texture(tex.id(), cover_uv(a.size, r.size())));
             }
             None => {
-                painter.rect_filled(r, CornerRadius::same(6), SURFACE_3);
+                painter.rect_filled(r, radius, c.sunk);
                 loading = true;
             }
         }
     }
-    let mut y = c.text_at.y;
-    painter.galley(pos2(c.text_at.x, y) + off, c.site.clone(), FAINT);
-    y += c.site.size().y + 2.0;
-    painter.galley(pos2(c.text_at.x, y) + off, c.title.clone(), TEXT);
-    y += c.title.size().y + 3.0;
-    if let Some(d) = &c.desc {
-        painter.galley(pos2(c.text_at.x, y) + off, d.clone(), MUTED);
+    let mut y = card.text_at.y;
+    painter.galley(pos2(card.text_at.x, y + (16.0 - card.site.size().y) / 2.0) + off, card.site.clone(), c.muted);
+    y += 16.0;
+    painter.galley(pos2(card.text_at.x, y + (20.0 - card.title.size().y) / 2.0) + off, card.title.clone(), c.ink);
+    y += 20.0;
+    if let Some(d) = &card.desc {
+        painter.galley(pos2(card.text_at.x, y + (20.0 - d.size().y) / 2.0) + off, d.clone(), c.ink2);
     }
     loading
 }
@@ -137,17 +139,15 @@ impl App {
         let painter = ctx.layer_painter(egui::LayerId::new(Order::Tooltip, Id::unique("link-card")));
         let mut shown = (*s).clone();
         shown.link_size = shown.link_size.max(1);
-        let card = build_card(&painter, &p, &shown, screen.width() - 16.0);
+        let card = build_card(&painter, &p, &shown, 320.0_f32.min(screen.width() - 16.0));
         let mut pos = pos2(r.left(), r.top() - 8.0 - card.size.y);
-        if pos.y < TITLEBAR + 4.0 {
+        if pos.y < TITLEBAR + CHANNEL_ROW + 8.0 {
             pos.y = r.bottom() + 8.0;
         }
         pos.x = pos.x.clamp(screen.left() + 8.0, (screen.right() - card.size.x - 8.0).max(screen.left() + 8.0));
-        painter.add(shadow().as_shape(Rect::from_min_size(pos, card.size), R_ITEM));
-        if paint_card(&painter, &self.images, pos, &card, SURFACE_2) {
+        painter.add(widgets::shadow().as_shape(Rect::from_min_size(pos, card.size), R_MD));
+        if paint_card(&painter, &self.images, pos, &card) {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
     }
 }
-
-use eframe::egui::Galley;
