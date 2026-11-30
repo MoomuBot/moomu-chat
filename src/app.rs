@@ -28,15 +28,16 @@ mod chrome;
 mod composer;
 mod linkcard;
 mod menu;
+mod rooms;
 mod select;
 mod settings_win;
 mod signin;
 mod toasts;
 mod widgets;
 
-use band::LiveState;
+use rooms::{JoinBox, Room, TabMenu};
 use select::{Sel, SelPoint};
-use widgets::{Glyph, Tone};
+use widgets::Tone;
 
 const MAX_ROWS: usize = 600;
 const MAX_HELD: usize = 2000;
@@ -54,13 +55,6 @@ enum ItemKind {
         url: String,
         layers: Vec<(String, egui::Vec2)>,
         tip: Option<Arc<Tip>>,
-    },
-    /// A status tag: hue square with its glyph, then the label on bar.
-    Tag {
-        fill: Color32,
-        ink: Color32,
-        glyph: Glyph,
-        label: Arc<Galley>,
     },
     /// A small line icon, like the reply arrow.
     Icon(&'static str),
@@ -123,18 +117,20 @@ struct Layout {
     width: f32,
     height: f32,
     items: Vec<Item>,
+    /// The highlight that tints the row, if any.
+    tint: Option<Tint>,
     /// Laid out before some emote's size was known; redo once it is.
     provisional: Vec<String>,
 }
 
 impl Layout {
     fn empty(width: f32) -> Self {
-        Self { width, height: 0.0, items: Vec::new(), provisional: Vec::new() }
+        Self { width, height: 0.0, items: Vec::new(), tint: None, provisional: Vec::new() }
     }
 }
 
-/// Why a message stands out, each with its own tag.
-#[derive(Clone, Copy, PartialEq, Default)]
+/// What Twitch or this session found about a chatter that can make their message stand out.
+#[derive(Clone, Copy, PartialEq, Default, Debug)]
 enum Mark {
     #[default]
     None,
@@ -144,28 +140,127 @@ enum Mark {
     Restricted,
 }
 
-impl Mark {
-    fn label(self) -> Option<&'static str> {
+/// Why a message stands out, most important first. The first one tints the row and draws its
+/// edge; every one gets its label on the line above the message, as Twitch does it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Flag {
+    Restricted,
+    Suspicious,
+    ReplyMe,
+    Mention,
+    HypeChat,
+    FirstEver,
+    FirstStream,
+}
+
+impl Flag {
+    fn label(self) -> &'static str {
         match self {
-            Mark::None => None,
-            Mark::FirstStream => Some("First this stream"),
-            Mark::FirstEver => Some("First message ever"),
-            Mark::Suspicious => Some("Suspicious"),
-            Mark::Restricted => Some("Restricted"),
+            Flag::Restricted => "Restricted",
+            Flag::Suspicious => "Suspicious",
+            Flag::ReplyMe => "Replying to you",
+            Flag::Mention => "Mentions you",
+            Flag::HypeChat => "Hype Chat",
+            Flag::FirstEver => "First message",
+            Flag::FirstStream => "First this stream",
         }
     }
 
-    /// The tag's square fill, its ink and its glyph.
-    fn look(self) -> (Color32, Color32, Glyph) {
-        let c = p();
+    fn tint(self) -> Tint {
         match self {
-            Mark::None => (c.barh, c.ink, Glyph::Dot),
-            Mark::FirstStream => (Hue::Blue.bright(), Hue::Blue.deep(), Glyph::Dot),
-            Mark::FirstEver => (Hue::Lilac.bright(), Hue::Lilac.deep(), Glyph::Dot),
-            Mark::Suspicious => (Hue::Sun.bright(), Hue::Sun.deep(), Glyph::Bang),
-            Mark::Restricted => (c.red, ON_RED, Glyph::Bang),
+            Flag::Restricted | Flag::ReplyMe | Flag::Mention => Tint::Red,
+            Flag::Suspicious | Flag::HypeChat => Tint::Sun,
+            Flag::FirstEver => Tint::Lilac,
+            Flag::FirstStream => Tint::Blue,
         }
     }
+
+    /// Someone talking to the person: these light the tab's dot red.
+    fn is_about_you(self) -> bool {
+        matches!(self, Flag::ReplyMe | Flag::Mention)
+    }
+}
+
+/// A highlight's colour: the row's wash, its 2px edge and its label.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Tint {
+    Red,
+    Sun,
+    Lilac,
+    Blue,
+}
+
+/// Twitch's own highlight red, for the edge in the dark theme.
+const TWITCH_RED: Color32 = Color32::from_rgb(0xe1, 0x32, 0x32);
+
+impl Tint {
+    fn hue(self) -> Option<Hue> {
+        match self {
+            Tint::Red => None,
+            Tint::Sun => Some(Hue::Sun),
+            Tint::Lilac => Some(Hue::Lilac),
+            Tint::Blue => Some(Hue::Blue),
+        }
+    }
+
+    /// The label: the hue as text on paper, or danger for red.
+    fn ink(self) -> Color32 {
+        self.hue().map_or(p().danger, Hue::text)
+    }
+
+    /// The 2px edge: the bright hue in dark, the text hue in light, so it holds 3:1 on both.
+    fn edge(self) -> Color32 {
+        match (self.hue(), is_dark()) {
+            (None, true) => TWITCH_RED,
+            (None, false) => p().danger,
+            (Some(h), true) => h.bright(),
+            (Some(h), false) => h.deep(),
+        }
+    }
+
+    /// The row's fill: the bright hue at 16% (24% on hover) over paper, 20% (28%) in light.
+    fn wash(self, hover: bool) -> Color32 {
+        let base = self.hue().map_or(TWITCH_RED, Hue::bright);
+        let a = if is_dark() { 0.16 } else { 0.20 } + if hover { 0.08 } else { 0.0 };
+        base.gamma_multiply(a)
+    }
+}
+
+/// The highlights a row shows under the current settings, most important first.
+fn row_flags(row: &Row, prefs: &crate::settings::Settings) -> Vec<Flag> {
+    let ChatEvent::Msg { login, hl, reply_me, paid, .. } = &row.ev else {
+        return Vec::new();
+    };
+    let quiet = prefs.no_highlight.contains(login.as_str());
+    let mut v = Vec::new();
+    match row.mark {
+        Mark::Restricted => v.push(Flag::Restricted),
+        Mark::Suspicious => v.push(Flag::Suspicious),
+        _ => {}
+    }
+    if !quiet && prefs.hl_mention {
+        if *reply_me {
+            v.push(Flag::ReplyMe);
+        } else if *hl {
+            v.push(Flag::Mention);
+        }
+    }
+    if paid.is_some() {
+        v.push(Flag::HypeChat);
+    }
+    match row.mark {
+        Mark::FirstEver => v.push(Flag::FirstEver),
+        Mark::FirstStream => v.push(Flag::FirstStream),
+        _ => {}
+    }
+    v
+}
+
+/// A highlight label: Headline 500 12/16, capitals, a little letter spacing, in the tint's ink.
+fn flag_label(painter: &egui::Painter, text: &str, color: Color32) -> Arc<Galley> {
+    let mut f = fmt(head_m(12.0), color);
+    f.extra_letter_spacing = 0.6;
+    painter.layout_job(LayoutJob::single_section(text.to_uppercase(), f))
 }
 
 struct Row {
@@ -445,12 +540,6 @@ fn shorten(parts: &[Part], n: usize) -> Vec<Part> {
     out
 }
 
-/// A tag item: the hue square and a Headline 14 label on bar.
-fn tag_item(painter: &egui::Painter, fill: Color32, ink: Color32, glyph: Glyph, label: String) -> (egui::Vec2, ItemKind) {
-    let g = painter.layout_no_wrap(label, head(14.0), p().ink);
-    (vec2(24.0 + g.size().x + 16.0, 24.0), ItemKind::Tag { fill, ink, glyph, label: g })
-}
-
 /// The hue and icon of an activity row's square.
 fn activity_look(kind: &str, accent: Option<&str>) -> (Option<Hue>, &'static str) {
     match kind {
@@ -485,6 +574,47 @@ fn layout_row(row: &Row, width: f32, painter: &egui::Painter, images: &Images, c
         ChatEvent::Msg { login, name, color, badges, parts, action, reply, ts, source, paid, .. } => {
             let mut items: Vec<Item> = Vec::new();
             let mut y = pad_y;
+            // The label line: highlight labels on the right, most important last so it sits at
+            // the edge; where a Shared Chat message came from on the left, muted.
+            let flags = row_flags(row, &prefs);
+            let from = source.as_ref().filter(|_| prefs.shared_badge).map(|src| {
+                let who = cx.shared.iter().find(|s| &s.id == src).map_or_else(|| "Shared Chat".to_string(), |s| s.name.clone());
+                format!("From {who}")
+            });
+            if !flags.is_empty() || from.is_some() {
+                let mut x = right;
+                for f in flags.iter().rev() {
+                    let text = match (f, paid) {
+                        (Flag::HypeChat, Some(amount)) => format!("{} {amount}", f.label()),
+                        _ => f.label().to_string(),
+                    };
+                    let g = flag_label(painter, &text, f.tint().ink());
+                    let lx = x - g.size().x;
+                    if lx < PAD_X {
+                        break;
+                    }
+                    items.push(Item {
+                        rect: Rect::from_min_size(pos2(lx, y + (16.0 - g.size().y) / 2.0), g.size()),
+                        kind: ItemKind::Galley(g),
+                        hit: None,
+                        dim: false,
+                    });
+                    x = lx - 16.0;
+                }
+                if let Some(from) = from {
+                    let room = (x - PAD_X).max(0.0);
+                    if room >= 48.0 {
+                        let g = widgets::one_line(painter, from, theme::text(12.0), c.muted, room);
+                        items.push(Item {
+                            rect: Rect::from_min_size(pos2(PAD_X, y + (16.0 - g.size().y) / 2.0), g.size()),
+                            kind: ItemKind::Galley(g),
+                            hit: None,
+                            dim: false,
+                        });
+                    }
+                }
+                y += 16.0 + 4.0;
+            }
             if let Some(r) = reply.as_ref().filter(|_| prefs.reply_context) {
                 let x = PAD_X + 16.0 + 8.0;
                 let g = widgets::one_line(painter, format!("Replying to @{}: {}", r.name, r.body), theme::text(13.0), c.muted, right - x);
@@ -496,31 +626,6 @@ fn layout_row(row: &Row, width: f32, painter: &egui::Painter, images: &Images, c
                     dim: false,
                 });
                 y += 20.0 + 4.0;
-            }
-            // Tags, 4 apart, wrapping when the window is narrow.
-            let mut tags: Vec<(egui::Vec2, ItemKind)> = Vec::new();
-            if let Some(label) = row.mark.label() {
-                let (fill, ink, glyph) = row.mark.look();
-                tags.push(tag_item(painter, fill, ink, glyph, label.to_string()));
-            }
-            if let Some(src) = source.as_ref().filter(|_| prefs.shared_badge) {
-                let who = cx.shared.iter().find(|s| &s.id == src).map_or_else(|| "Shared Chat".to_string(), |s| s.name.clone());
-                tags.push(tag_item(painter, c.barh, c.ink, Glyph::Arrow, who));
-            }
-            if let Some(amount) = paid {
-                tags.push(tag_item(painter, Hue::Sun.bright(), Hue::Sun.deep(), Glyph::Icon("dollar"), format!("Hype Chat {amount}")));
-            }
-            if !tags.is_empty() {
-                let mut x = PAD_X;
-                for (size, kind) in tags {
-                    if x > PAD_X && x + size.x > right {
-                        x = PAD_X;
-                        y += 24.0 + 4.0;
-                    }
-                    items.push(Item { rect: Rect::from_min_size(pos2(x, y), size), kind, hit: None, dim: false });
-                    x += size.x + 4.0;
-                }
-                y += 24.0 + 4.0;
             }
             let mut flow = Flow::new(painter, images, PAD_X, right, y);
             if prefs.timestamps {
@@ -578,7 +683,8 @@ fn layout_row(row: &Row, width: f32, painter: &egui::Painter, images: &Images, c
                     }
                 }
             }
-            Layout { width, height, items, provisional }
+            let tint = flags.first().map(|f| f.tint());
+            Layout { width, height, items, tint, provisional }
         }
         ChatEvent::Event { head: title, login, name, color, parts, accent, kind, amount, .. } => {
             let (hue, icon) = activity_look(kind, accent.as_deref());
@@ -626,7 +732,7 @@ fn layout_row(row: &Row, width: f32, painter: &egui::Painter, images: &Images, c
                 provisional = prov;
                 text_h = h - 8.0;
             }
-            Layout { width, height: 8.0 + text_h.max(40.0) + 8.0, items, provisional }
+            Layout { width, height: 8.0 + text_h.max(40.0) + 8.0, items, tint: None, provisional }
         }
         ChatEvent::Sys { text } => {
             let mut job = LayoutJob::single_section(text.clone(), fmt(theme::text(13.0), c.muted));
@@ -637,6 +743,7 @@ fn layout_row(row: &Row, width: f32, painter: &egui::Painter, images: &Images, c
                 width,
                 height: g.size().y.max(20.0) + 8.0,
                 items: vec![Item { rect, kind: ItemKind::Galley(g), hit: None, dim: false }],
+                tint: None,
                 provisional: vec![],
             }
         }
@@ -646,7 +753,7 @@ fn layout_row(row: &Row, width: f32, painter: &egui::Painter, images: &Images, c
             let rule = Rect::from_min_max(pos2(label.right() + 8.0, label.center().y - 0.5), pos2(right, label.center().y + 0.5));
             let items =
                 vec![Item { rect: label, kind: ItemKind::Galley(g), hit: None, dim: false }, Item { rect: rule, kind: ItemKind::Rule, hit: None, dim: false }];
-            Layout { width, height: 16.0 + 16.0 + 8.0, items, provisional: vec![] }
+            Layout { width, height: 16.0 + 16.0 + 8.0, items, tint: None, provisional: vec![] }
         }
         _ => Layout::empty(width),
     }
@@ -749,28 +856,19 @@ pub struct App {
     me: Option<User>,
     /// The signed-in account's avatar and name, for Settings > Account.
     me_profile: Option<Profile>,
-    rows: VecDeque<Row>,
-    held: VecDeque<Row>,
+    /// The chats the person is in, in tab order, and the open one.
+    rooms: Vec<Room>,
+    active: usize,
+    /// Stands in for the open room while there are no channels, so nothing has to check.
+    no_room: Room,
+    join_box: JoinBox,
+    tab_menu: Option<TabMenu>,
     seq: u64,
     width: f32,
     pause_until: f64,
-    /// Height of rows dropped from the top since the last paint, so a scrolled-up view stays put.
-    trim_px: std::cell::Cell<f32>,
-    /// Messages that arrived while scrolled up.
-    unseen: usize,
-    at_bottom: bool,
-    jump: bool,
-    loading: bool,
     ctx_menu: Option<menu::CtxMenu>,
     menu_rect: Option<Rect>,
     card: Option<card::Card>,
-    /// Everyone's messages this session, newest last, for the person's card to scroll back through.
-    history: HashMap<String, VecDeque<ChatEvent>>,
-    /// Logins that already chatted this stream, and those Twitch flagged.
-    chatted: HashSet<String>,
-    flagged: HashMap<String, Mark>,
-    /// Name colours by login, for coloured mentions.
-    name_colors: HashMap<String, String>,
     settings_open: Option<settings_win::Section>,
     settings_query: String,
     sel: Option<Sel>,
@@ -787,7 +885,6 @@ pub struct App {
     sent_at: Option<usize>,
     completion: Option<composer::Completion>,
     picker: composer::Picker,
-    picker_emotes: Vec<PickEmote>,
     recent_picks: Vec<String>,
     recent_names: Vec<String>,
     toasts: Vec<toasts::Toast>,
@@ -801,8 +898,6 @@ pub struct App {
     pinned: bool,
     saved_client_id: String,
     focus_composer: bool,
-    pending_emotes: Option<Receiver<Vec<PickEmote>>>,
-    live: LiveState,
     /// The settings and theme the rows were laid out with.
     shown_settings: Option<Arc<crate::settings::Settings>>,
     shown_dark: Option<bool>,
@@ -867,23 +962,17 @@ impl App {
             screen: Screen::Starting,
             me: None,
             me_profile: None,
-            rows: VecDeque::new(),
-            held: VecDeque::new(),
+            rooms: Vec::new(),
+            active: 0,
+            no_room: Room { loading: false, ..Room::new(String::new()) },
+            join_box: JoinBox::default(),
+            tab_menu: None,
             seq: 0,
             width: 0.0,
             pause_until: 0.0,
-            trim_px: std::cell::Cell::new(0.0),
-            unseen: 0,
-            at_bottom: true,
-            jump: false,
-            loading: true,
             ctx_menu: None,
             menu_rect: None,
             card: None,
-            history: HashMap::new(),
-            chatted: HashSet::new(),
-            flagged: HashMap::new(),
-            name_colors: HashMap::new(),
             settings_open: None,
             settings_query: String::new(),
             sel: None,
@@ -898,7 +987,6 @@ impl App {
             sent_at: None,
             completion: None,
             picker: composer::Picker::default(),
-            picker_emotes: Vec::new(),
             recent_picks,
             recent_names: Vec::new(),
             toasts: Vec::new(),
@@ -910,8 +998,6 @@ impl App {
             pinned,
             saved_client_id,
             focus_composer: false,
-            pending_emotes: None,
-            live: LiveState::default(),
             shown_settings: None,
             shown_dark: None,
         }
@@ -955,7 +1041,8 @@ impl App {
         self.problem = None;
         self.retrying = true;
         let b = self.backend.clone();
-        self.spawn(async move { b.reconnect_chat().await });
+        let channels: Vec<String> = self.rooms.iter().map(|r| r.login.clone()).collect();
+        self.spawn(async move { b.reconnect_chat(channels).await });
     }
 
     fn toggle_settings(&mut self) {
@@ -967,7 +1054,7 @@ impl App {
 
     /// Lays everything out again after a theme or setting change.
     fn relayout_all(&mut self) {
-        for r in self.rows.iter_mut().chain(self.held.iter_mut()) {
+        for r in self.rooms.iter_mut().flat_map(|room| room.rows.iter_mut().chain(room.held.iter_mut())) {
             r.layout = None;
         }
         if let Some(c) = &mut self.card {
@@ -1001,15 +1088,46 @@ impl App {
             match ev {
                 Event::SignedIn(user) => {
                     let (b, login) = (self.backend.clone(), user.login.clone());
-                    self.spawn(async move { b.load_profile(login).await });
+                    self.spawn(async move { b.load_profile(String::new(), login).await });
+                    let channels = rooms::saved_channels(&user.login);
                     self.me = Some(user);
                     self.me_profile = None;
                     self.screen = Screen::Chat;
-                    self.rows.clear();
-                    self.held.clear();
-                    self.live = LiveState::default();
-                    self.loading = true;
+                    self.card = None;
+                    self.ctx_menu = None;
+                    self.sel = None;
+                    self.reply = None;
+                    self.rooms = channels.iter().cloned().map(Room::new).collect();
+                    let last = crate::settings::get().active_channel.clone();
+                    self.active = self.room_index(&last).unwrap_or(0);
+                    for ch in channels {
+                        let b = self.backend.clone();
+                        self.spawn(async move { b.join(ch).await });
+                    }
                     self.focus_composer = true;
+                }
+                Event::Joined { channel, id, name } => {
+                    if let Some(i) = self.room_index(&channel) {
+                        let r = &mut self.rooms[i];
+                        r.id = id;
+                        if r.name != name {
+                            r.name = name;
+                        }
+                    }
+                }
+                Event::JoinFailed { channel, why } => {
+                    // A tab that never got into its chat goes; one that did keeps its lines.
+                    if let Some(i) = self.room_index(&channel).filter(|i| self.rooms[*i].id.is_empty()) {
+                        self.leave_channel(i);
+                    }
+                    self.toast(ctx, why, true);
+                }
+                Event::Role { channel, moderator, broadcaster } => {
+                    if let Some(i) = self.room_index(&channel) {
+                        let r = &mut self.rooms[i];
+                        r.moderator = moderator || broadcaster;
+                        r.broadcaster = broadcaster;
+                    }
                 }
                 Event::Problem { kind, text } => {
                     // A lost sign-in outranks a missing permission, which outranks a dropped connection.
@@ -1032,6 +1150,10 @@ impl App {
                 Event::SignedOut { suggested_client_id } => {
                     self.me = None;
                     self.me_profile = None;
+                    self.rooms.clear();
+                    self.active = 0;
+                    self.join_box = JoinBox::default();
+                    self.tab_menu = None;
                     self.problem = None;
                     self.retrying = false;
                     self.card = None;
@@ -1061,22 +1183,24 @@ impl App {
                     }
                     self.toast(ctx, e, true);
                 }
-                Event::ChatReady => {
-                    self.loading = false;
+                Event::ChatReady { channel } => {
                     self.retrying = false;
+                    let Some(i) = self.room_index(&channel) else { continue };
+                    self.rooms[i].loading = false;
                     let b = self.backend.clone();
                     let (tx, rx) = std::sync::mpsc::channel();
                     let c = ctx.clone();
                     self.spawn(async move {
-                        let _ = tx.send(b.picker_emotes().await);
+                        let _ = tx.send(b.picker_emotes(&channel).await);
                         c.request_repaint();
                     });
-                    self.pending_emotes = Some(rx);
+                    self.rooms[i].pending_emotes = Some(rx);
                 }
-                Event::Chat(batch) => {
-                    self.loading = false;
+                Event::Chat { channel, batch } => {
+                    let Some(i) = self.room_index(&channel) else { continue };
+                    self.rooms[i].loading = false;
                     for ev in batch {
-                        self.apply(ev);
+                        self.apply(i, ev);
                     }
                 }
                 Event::Toast { text, bad } => self.toast(ctx, text, bad),
@@ -1094,34 +1218,43 @@ impl App {
                     }
                     self.update = Some(v);
                 }
-                Event::Live(l) => self.live_event(l),
+                Event::Live { channel, live } => {
+                    if let Some(i) = self.room_index(&channel) {
+                        self.live_event(i, live);
+                    }
+                }
                 Event::Profile(p) => {
                     if self.me.as_ref().is_some_and(|m| m.login == p.login) {
                         self.me_profile = Some(p.clone());
                     }
                     if let Some(c) = &mut self.card {
-                        if c.login == p.login {
+                        if c.login == p.login && c.channel == p.channel {
                             c.profile = Some(p);
                         }
                     }
                 }
             }
         }
-        if let Some(rx) = &self.pending_emotes {
-            if let Ok(list) = rx.try_recv() {
-                self.picker_emotes = list;
-                self.pending_emotes = None;
+        for r in &mut self.rooms {
+            if let Some(rx) = &r.pending_emotes {
+                if let Ok(list) = rx.try_recv() {
+                    r.picker_emotes = list;
+                    r.pending_emotes = None;
+                }
             }
         }
     }
 
-    fn apply(&mut self, mut ev: ChatEvent) {
+    /// Adds one change to room `i`'s chat.
+    fn apply(&mut self, i: usize, mut ev: ChatEvent) {
         let prefs = crate::settings::get();
+        let open = i == self.active;
+        let Some(room) = self.rooms.get_mut(i) else { return };
         let mut mark = Mark::None;
         let mut faded = false;
         match &mut ev {
             ChatEvent::StreamStart => {
-                self.chatted.clear();
+                room.chatted.clear();
                 return;
             }
             ChatEvent::Suspicious { login, status } => {
@@ -1131,16 +1264,16 @@ impl App {
                     _ => Mark::None,
                 };
                 if m == Mark::None {
-                    self.flagged.remove(login.as_str());
+                    room.flagged.remove(login.as_str());
                 } else {
-                    self.flagged.insert(login.clone(), m);
+                    room.flagged.insert(login.clone(), m);
                 }
                 // The line this arrives with is already in chat: mark that person's latest.
                 if prefs.hl_suspicious && !prefs.no_highlight.contains(login.as_str()) {
-                    if let Some(r) = self
+                    if let Some(r) = room
                         .rows
                         .iter_mut()
-                        .chain(self.held.iter_mut())
+                        .chain(room.held.iter_mut())
                         .rev()
                         .find(|r| r.login() == Some(login.as_str()) && matches!(r.ev, ChatEvent::Msg { .. }))
                     {
@@ -1173,29 +1306,29 @@ impl App {
                 if !prefs.no_highlight.contains(login.as_str()) {
                     if *first && prefs.hl_first_ever {
                         mark = Mark::FirstEver;
-                    } else if !*old && !*first && prefs.hl_first_stream && !self.chatted.contains(login.as_str()) {
+                    } else if !*old && !*first && prefs.hl_first_stream && !room.chatted.contains(login.as_str()) {
                         mark = Mark::FirstStream;
                     }
                     if prefs.hl_suspicious {
-                        if let Some(m) = self.flagged.get(login.as_str()) {
+                        if let Some(m) = room.flagged.get(login.as_str()) {
                             mark = *m;
                         }
                     }
                 }
-                self.chatted.insert(login.clone());
-                if self.name_colors.len() > 5000 {
-                    self.name_colors.clear();
+                room.chatted.insert(login.clone());
+                if room.name_colors.len() > 5000 {
+                    room.name_colors.clear();
                 }
-                self.name_colors.insert(login.to_lowercase(), color.clone());
+                room.name_colors.insert(login.to_lowercase(), color.clone());
                 // Keep each person's messages for their card.
                 let limit = prefs.usercard_limit.max(1) as usize;
                 let who = login.clone();
-                let h = self.history.entry(who.clone()).or_default();
+                let h = room.history.entry(who.clone()).or_default();
                 h.push_back(ev.clone());
                 while h.len() > limit {
                     h.pop_front();
                 }
-                if let Some(c) = self.card.as_mut().filter(|c| c.login == who) {
+                if let Some(c) = self.card.as_mut().filter(|c| c.login == who && c.channel == room.login) {
                     self.seq += 1;
                     c.rows.push_back(Row::new(self.seq, ev.clone()));
                     if c.rows.len() > limit {
@@ -1206,7 +1339,7 @@ impl App {
             }
             _ => {}
         }
-        let all = self.rows.iter_mut().chain(self.held.iter_mut());
+        let all = room.rows.iter_mut().chain(room.held.iter_mut());
         match &ev {
             ChatEvent::Deleted { id } => {
                 for r in all {
@@ -1235,39 +1368,40 @@ impl App {
                 }
                 return;
             }
-            ChatEvent::Msg { name, .. } => {
-                if let Some(i) = self.recent_names.iter().position(|n| n == name) {
-                    self.recent_names.remove(i);
-                }
-                self.recent_names.push(name.clone());
-                if self.recent_names.len() > 300 {
-                    self.recent_names.remove(0);
+            ChatEvent::Msg { name, old, .. } => {
+                if open {
+                    if let Some(i) = self.recent_names.iter().position(|n| n == name) {
+                        self.recent_names.remove(i);
+                    }
+                    self.recent_names.push(name.clone());
+                    if self.recent_names.len() > 300 {
+                        self.recent_names.remove(0);
+                    }
+                } else if !old {
+                    room.unread += 1;
                 }
             }
             _ => {}
         }
         self.seq += 1;
-        self.held.push_back(Row { mark, faded, ..Row::new(self.seq, ev) });
-        if self.held.len() > MAX_HELD {
-            self.held.pop_front();
+        let row = Row { mark, faded, ..Row::new(self.seq, ev) };
+        if !open && row_flags(&row, &prefs).iter().any(|f| f.is_about_you()) {
+            room.mentioned = true;
+        }
+        room.held.push_back(row);
+        if room.held.len() > MAX_HELD {
+            room.held.pop_front();
         }
     }
 
-    /// Moves waiting lines into the list when chat is following.
+    /// Moves waiting lines into the lists. The open room waits while the pointer moves over chat;
+    /// the others take them at once.
     fn release_held(&mut self, now: f64) {
-        // Only a view that follows the bottom waits; one scrolled up takes new lines below it at once.
-        let paused = self.at_bottom && (now < self.pause_until || self.card.is_some());
-        if paused || self.held.is_empty() {
-            return;
-        }
-        if !self.at_bottom {
-            self.unseen += self.held.len();
-        }
-        self.rows.extend(self.held.drain(..));
-        while self.rows.len() > MAX_ROWS {
-            if let Some(r) = self.rows.pop_front() {
-                self.trim_px.set(self.trim_px.get() + r.layout.as_ref().map_or(0.0, |l| l.height));
-            }
+        let active = self.active;
+        let paused_here = now < self.pause_until;
+        for (i, r) in self.rooms.iter_mut().enumerate() {
+            // Only a view that follows the bottom waits; one scrolled up takes new lines at once.
+            r.release_held(i == active && r.at_bottom && paused_here);
         }
     }
 
@@ -1333,6 +1467,12 @@ impl App {
         let ctx = ui.ctx().clone();
         let c = p();
         let now = ctx.input(|i| i.time);
+        if self.rooms.is_empty() {
+            let notice_h = self.notice(ui, rect);
+            let rest = Rect::from_min_max(pos2(rect.left(), rect.top() + notice_h), rect.max);
+            self.no_channels(ui, rest);
+            return;
+        }
         let notice_h = self.notice(ui, rect);
         let rest = Rect::from_min_max(pos2(rect.left(), rect.top() + notice_h), rect.max);
         let band_h = self.band(ui, rest);
@@ -1347,7 +1487,7 @@ impl App {
                 self.pause_until = now + 1.2;
             }
         }
-        if pointer.is_none_or(|pt| !list_rect.contains(pt)) && self.card.is_none() && self.ctx_menu.is_none() {
+        if pointer.is_none_or(|pt| !list_rect.contains(pt)) && self.ctx_menu.is_none() {
             self.pause_until = self.pause_until.min(now);
         }
         self.release_held(now);
@@ -1356,39 +1496,42 @@ impl App {
         }
 
         // Lay out rows that are new or changed, or all of them when the width changed.
+        // Rows keep the width they were laid out at, so a tab laid out at another width redoes its
+        // rows when it opens.
         let width = list_rect.width();
-        if (width - self.width).abs() > 0.5 {
-            self.width = width;
-            for r in &mut self.rows {
-                r.layout = None;
-            }
-        }
+        self.width = width;
+        let ri = self.active.min(self.rooms.len() - 1);
         {
-            let cx = LayoutCx { colors: &self.name_colors, shared: &self.live.shared };
-            lay_out(&self.images, &mut self.rows, width, &ui.painter_at(list_rect), &cx);
+            let room = &mut self.rooms[ri];
+            let cx = LayoutCx { colors: &room.name_colors, shared: &room.live.shared };
+            lay_out(&self.images, &mut room.rows, width, &ui.painter_at(list_rect), &cx);
         }
-        let jump = std::mem::take(&mut self.jump);
-        let showing = self.rows.iter().any(|r| r.layout.as_ref().is_some_and(|l| l.height > 0.0));
-        let out = self.paint_rows(ui, &self.rows, list_rect, "chat", jump, now);
+        let room = &self.rooms[ri];
+        let jump = room.jump;
+        let showing = room.rows.iter().any(|r| r.layout.as_ref().is_some_and(|l| l.height > 0.0));
+        let salt = format!("chat:{}", room.login);
+        let out = self.paint_rows(ui, &room.rows, list_rect, &salt, jump, now);
+        self.rooms[ri].jump = false;
         self.selection_step(&ctx, &out, list_rect);
-        self.at_bottom = out.at_bottom;
+        self.rooms[ri].at_bottom = out.at_bottom;
         self.take_row_hits(&ctx, out, now, None);
 
         // The list's own states: loading and empty.
-        if !showing && self.held.is_empty() {
-            if self.loading {
+        if !showing && self.rooms[ri].held.is_empty() {
+            if self.rooms[ri].loading {
                 self.skeleton(ui, list_rect, now);
             } else {
                 empty_state(ui, list_rect);
             }
         }
+        let Some(room) = self.rooms.get_mut(ri) else { return };
 
         // The jump key, 16 above the composer.
-        if self.at_bottom {
-            self.unseen = 0;
+        if room.at_bottom {
+            room.unseen = 0;
         }
-        if !self.held.is_empty() || !self.at_bottom {
-            let n = self.held.len() + self.unseen;
+        if !room.held.is_empty() || !room.at_bottom {
+            let n = room.held.len() + room.unseen;
             let text = if n > 0 {
                 format!("{} new message{}", if n > 99 { "99+".into() } else { n.to_string() }, if n == 1 { "" } else { "s" })
             } else {
@@ -1411,17 +1554,16 @@ impl App {
             }
             if resp.clicked() {
                 self.pause_until = 0.0;
-                self.at_bottom = true;
-                self.unseen = 0;
-                self.jump = true;
-                self.card = None;
+                let room = self.room_mut();
+                room.at_bottom = true;
+                room.unseen = 0;
+                room.jump = true;
                 self.release_held(now);
                 ctx.request_repaint();
             }
         }
 
         self.composer(ui, composer_rect);
-        self.person_card(&ctx, rect, now);
         self.message_menu(&ctx);
     }
 
@@ -1491,7 +1633,7 @@ impl App {
         let mut hover_link: Option<(String, Rect)> = None;
         let mut drag_start: Option<SelPoint> = None;
         let mut head_pt: Option<SelPoint> = None;
-        let selectable = salt == "chat";
+        let selectable = salt.starts_with("chat:");
         let sel_range = if selectable { self.sel_range() } else { None };
         let dragging = selectable && self.sel.is_some_and(|s| s.dragging);
         let (mut first_pt, mut last_pt): (Option<SelPoint>, Option<SelPoint>) = (None, None);
@@ -1502,7 +1644,7 @@ impl App {
         let mem_id = Id::unique(("scroll-mem", salt));
         let mut mem: ScrollMem = ctx.data(|d| d.get_temp(mem_id)).unwrap_or(ScrollMem { follow: true, off: 0.0 });
         let max_off = (total - list_rect.height()).max(0.0);
-        let trimmed = if selectable { self.trim_px.take() } else { 0.0 };
+        let trimmed = if selectable { self.room().trim_px.take() } else { 0.0 };
         if trimmed > 0.0 && !mem.follow {
             mem.off = (mem.off - trimmed).max(0.0);
         }
@@ -1565,10 +1707,10 @@ impl App {
                         }
                     }
                     let is_hover = resp.hovered() || menu_seq == Some(row.seq);
-                    let mentions_me = prefs.hl_mention && matches!(row.ev, ChatEvent::Msg { hl: true, .. });
-                    if mentions_me {
-                        ui.painter().rect_filled(rrect, 0.0, if is_hover { c.mention_hover } else { c.mention });
-                        ui.painter().rect_filled(Rect::from_min_size(rrect.min, vec2(4.0, rrect.height())), 0.0, Hue::Blue.text());
+                    if let Some(t) = l.tint {
+                        // Twitch's highlight: the row washed in the hue, a 2px edge on the left.
+                        ui.painter().rect_filled(rrect, 0.0, t.wash(is_hover));
+                        ui.painter().rect_filled(Rect::from_min_size(rrect.min, vec2(2.0, rrect.height())), 0.0, t.edge());
                     } else if is_hover && (row.login().is_some() || matches!(row.ev, ChatEvent::Event { .. })) {
                         ui.painter().rect_filled(rrect, 0.0, c.bar);
                     }
@@ -1600,9 +1742,6 @@ impl App {
                                     let color = g.job.sections.first().map_or(c.ink, |s| s.format.color);
                                     ui.painter().hline(r.x_range(), r.bottom() - 1.0, Stroke::new(1.0, color));
                                 }
-                            }
-                            ItemKind::Tag { fill, ink, glyph, label } => {
-                                widgets::tag_galley(ui.painter(), r.min, *fill, *ink, *glyph, label.clone());
                             }
                             ItemKind::Icon(name) => icons::paint(ui.painter(), name, r.center(), r.height(), c.muted),
                             ItemKind::Square { fill, ink, icon } => {
@@ -1811,6 +1950,7 @@ impl eframe::App for App {
             }
         }
         self.settings_window(&ctx);
+        self.card_window(&ctx);
         let now = ctx.input(|i| i.time);
         self.link_hover_tick(&ctx, now);
         self.toasts(&ctx, TITLEBAR + 8.0);
@@ -1953,13 +2093,39 @@ mod tests {
             parts: vec![Part::Text { v: text.into() }],
             action: false,
             hl,
+            reply_me: false,
             first: true,
-            reply: Some(crate::lines::Reply { name: "Bo".into(), body: "hello there".into() }),
+            reply: Some(crate::lines::Reply { name: "Bo".into(), login: "bo".into(), body: "hello there".into() }),
             ts: 0,
             old: false,
             source: Some("123".into()),
             paid: Some("$5.00".into()),
         }
+    }
+
+    #[test]
+    fn highlights_put_the_most_important_first() {
+        let mut prefs = crate::settings::Settings { hl_mention: true, ..Default::default() };
+        let mut row = Row::new(1, msg("hey @me", true));
+        row.mark = Mark::FirstEver;
+        // A mention outranks a Hype Chat and a first message; all three get labels.
+        assert_eq!(row_flags(&row, &prefs), vec![Flag::Mention, Flag::HypeChat, Flag::FirstEver]);
+        assert_eq!(row_flags(&row, &prefs)[0].tint(), Tint::Red);
+        // Restricted always comes first, and shows even for someone whose highlights are off.
+        row.mark = Mark::Restricted;
+        prefs.no_highlight.insert("ana".into());
+        assert_eq!(row_flags(&row, &prefs), vec![Flag::Restricted, Flag::HypeChat]);
+        // A reply to you says so instead of "Mentions you".
+        prefs.no_highlight.clear();
+        row.mark = Mark::None;
+        if let ChatEvent::Msg { reply_me, .. } = &mut row.ev {
+            *reply_me = true;
+        }
+        assert_eq!(row_flags(&row, &prefs)[0], Flag::ReplyMe);
+        assert!(Flag::ReplyMe.is_about_you() && Flag::Mention.is_about_you() && !Flag::FirstEver.is_about_you());
+        // Turned off, mentions don't highlight.
+        prefs.hl_mention = false;
+        assert_eq!(row_flags(&row, &prefs), vec![Flag::HypeChat]);
     }
 
     /// Every kind of row lays out in both themes, at a phone-narrow width and a wide one, with
@@ -2001,6 +2167,9 @@ mod tests {
                         row.mark = Mark::FirstEver;
                         let l = layout_row(&row, width, ui.painter(), &images, &cx);
                         assert!(l.height >= 20.0, "row {i} at {width} is {} tall", l.height);
+                        if i == 0 {
+                            assert!(l.tint.is_some(), "the mention row is tinted");
+                        }
                         for it in &l.items {
                             assert!(it.rect.right() <= width - PAD_X + 0.5, "row {i} item ends at {} in {width}", it.rect.right());
                         }

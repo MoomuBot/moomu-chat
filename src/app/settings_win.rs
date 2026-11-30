@@ -337,6 +337,9 @@ fn general(ui: &mut egui::Ui, s: &mut Settings, q: &str) {
             hl_first_ever: keep.hl_first_ever,
             hl_suspicious: keep.hl_suspicious,
             auto_update: keep.auto_update,
+            channels: keep.channels,
+            active_channel: keep.active_channel,
+            unread_dots: keep.unread_dots,
             ..d
         };
     }
@@ -501,21 +504,27 @@ fn ignores(ui: &mut egui::Ui, s: &mut Settings, q: &str) {
     }
 }
 
+/// A highlight as chat draws it: the washed row, its 2px edge and its label.
+fn flag_preview(ui: &mut egui::Ui, flag: Flag) {
+    let t = flag.tint();
+    let g = flag_label(ui.painter(), flag.label(), t.ink());
+    let (r, _) = ui.allocate_exact_size(vec2(2.0 + 8.0 + g.size().x + 8.0, 24.0), Sense::hover());
+    ui.painter().rect_filled(r, 0.0, t.wash(false));
+    ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(2.0, r.height())), 0.0, t.edge());
+    ui.painter().galley(pos2(r.left() + 2.0 + 8.0, r.center().y - g.size().y / 2.0), g, t.ink());
+}
+
 fn highlights(ui: &mut egui::Ui, s: &mut Settings, q: &str) {
-    let c = p();
     let mut g = Group::new("Stand out in chat", q);
     g.row(ui, "Messages that mention you", None, |ui| {
         let (r, _) = ui.allocate_exact_size(vec2(48.0, KEY), Sense::hover());
         if widgets::switch(ui, r, Id::unique("hl-mention"), s.hl_mention).clicked() {
             s.hl_mention = !s.hl_mention;
         }
-        // The preview: the mention fill with its blue edge.
-        let (pr, _) = ui.allocate_exact_size(vec2(40.0, 24.0), Sense::hover());
-        ui.painter().rect_filled(pr, R_SM, c.mention);
-        ui.painter().rect_filled(Rect::from_min_size(pr.min, vec2(4.0, pr.height())), CornerRadius { nw: 4, sw: 4, ne: 0, se: 0 }, Hue::Blue.text());
+        flag_preview(ui, Flag::Mention);
     });
-    for (mark, label, which) in
-        [(Mark::FirstStream, "First message this stream", 0u8), (Mark::FirstEver, "First message ever", 1), (Mark::Suspicious, "Suspicious or restricted", 2)]
+    for (flag, label, which) in
+        [(Flag::FirstStream, "First message this stream", 0u8), (Flag::FirstEver, "First message ever", 1), (Flag::Suspicious, "Suspicious or restricted", 2)]
     {
         let on = match which {
             0 => &mut s.hl_first_stream,
@@ -527,16 +536,12 @@ fn highlights(ui: &mut egui::Ui, s: &mut Settings, q: &str) {
             if widgets::switch(ui, r, Id::unique(("hl", which)), *on).clicked() {
                 *on = !*on;
             }
-            let (fill, ink, glyph) = mark.look();
-            let short = mark.label().unwrap_or_default();
-            let tag = ui.painter().layout_no_wrap(short.to_string(), head(14.0), c.ink);
-            let (tr, _) = ui.allocate_exact_size(vec2(24.0 + tag.size().x + 16.0, 24.0), Sense::hover());
-            widgets::tag_galley(ui.painter(), tr.min, fill, ink, glyph, tag);
+            flag_preview(ui, flag);
         });
     }
     g.end(ui);
     if q.is_empty() {
-        note(ui, "Restricted people show in red, monitored ones in sun. Turn highlights off for one person from their card.");
+        note(ui, "Highlighted messages get a tinted row, an edge and a label, as on Twitch. Restricted people show in red, monitored ones in sun. Turn highlights off for one person from their card.");
     }
     if q.is_empty() && reset(ui, "highlights") {
         let d = Settings::default();

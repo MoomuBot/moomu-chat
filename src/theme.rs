@@ -31,9 +31,6 @@ pub struct Palette {
     pub pane: Color32,
     pub panel: Color32,
     pub shade: Color32,
-    pub scrim: Color32,
-    pub mention: Color32,
-    pub mention_hover: Color32,
     pub selection: Color32,
 }
 
@@ -70,9 +67,6 @@ pub const LIGHT: Palette = Palette {
     pane: rgb(0xf3f0e8),
     panel: rgb(0xfaf8f3),
     shade: rgba(26, 22, 23, 0.16),
-    scrim: rgba(26, 22, 23, 0.32),
-    mention: rgb(0xe9e6eb),
-    mention_hover: rgb(0xe2dfec),
     selection: rgba(0xff, 0x5c, 0x1a, 0.32),
 };
 
@@ -99,9 +93,6 @@ pub const DARK: Palette = Palette {
     pane: rgb(0x161213),
     panel: rgb(0x252021),
     shade: rgba(0, 0, 0, 0.48),
-    scrim: rgba(8, 6, 6, 0.64),
-    mention: rgb(0x26232f),
-    mention_hover: rgb(0x312e42),
     selection: rgba(0xff, 0x5c, 0x1a, 0.32),
 };
 

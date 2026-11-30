@@ -78,10 +78,12 @@ fn group_name(g: emojis::Group) -> &'static str {
 impl App {
     /// The picker's groups for the open tab, or for a search across everything.
     fn picker_sections(&self) -> Vec<(String, Vec<Cell>)> {
-        let channel = self.me.as_ref().map_or("The channel".to_string(), |m| m.login.clone());
+        let room = self.room();
+        let channel = if room.name.is_empty() { room.login.clone() } else { room.name.clone() };
         let q = self.picker.query.trim().to_lowercase();
         let by = |service: &str, global: bool| -> Vec<Cell> {
-            self.picker_emotes
+            self.room()
+                .picker_emotes
                 .iter()
                 .filter(|e| e.e.by == service && e.e.global == global && (q.is_empty() || e.code.to_lowercase().contains(&q)))
                 .map(|e| emote_cell(e, &channel))
@@ -111,7 +113,7 @@ impl App {
                     .iter()
                     .filter_map(|code| match emojis::get(code) {
                         Some(e) => emoji_cell(e),
-                        None => self.picker_emotes.iter().find(|e| &e.code == code).map(|e| emote_cell(e, &channel)),
+                        None => self.room().picker_emotes.iter().find(|e| &e.code == code).map(|e| emote_cell(e, &channel)),
                     })
                     .collect();
                 push("Used lately".into(), cells);
@@ -336,8 +338,8 @@ impl App {
             self.sent_at = None;
             self.composer.clear();
             let reply = self.reply.take().map(|r| r.0);
-            let b = self.backend.clone();
-            self.act(async move { b.send_chat(text, reply).await });
+            let (b, ch) = (self.backend.clone(), self.room().login.clone());
+            self.act(async move { b.send_chat(ch, text, reply).await });
         }
     }
 
@@ -566,7 +568,7 @@ impl App {
             let mut options: Vec<String> = Vec::new();
             let prefs = crate::settings::get();
             if !at && prefs.emote_complete {
-                options.extend(self.picker_emotes.iter().map(|e| &e.code).filter(|c| c.to_lowercase().starts_with(&q)).take(40).cloned());
+                options.extend(self.room().picker_emotes.iter().map(|e| &e.code).filter(|c| c.to_lowercase().starts_with(&q)).take(40).cloned());
             }
             if prefs.name_complete {
                 options.extend(self.recent_names.iter().rev().filter(|n| n.to_lowercase().starts_with(&q)).take(20).map(|n| {
@@ -606,7 +608,7 @@ impl App {
         let choice = comp.options[comp.i].clone();
         let (start, after) = (comp.start, comp.after.clone());
         // A name at the very start of a message gets a comma, like "name, ".
-        let is_emote = self.picker_emotes.iter().any(|e| e.code == choice);
+        let is_emote = self.room().picker_emotes.iter().any(|e| e.code == choice);
         let comma = crate::settings::get().mention_comma && start == 0 && !choice.starts_with('@') && !is_emote;
         let pick = if comma { format!("{choice}, ") } else { format!("{choice} ") };
         let head = self.composer.get(..start).unwrap_or_default().to_string();

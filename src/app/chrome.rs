@@ -1,6 +1,6 @@
 //! The title bar (leaf, wordmark, window keys) and the channel row under it.
 
-use super::widgets::{self, Glyph, Tone};
+use super::widgets::{self, Tone};
 use super::*;
 
 impl App {
@@ -58,10 +58,9 @@ impl App {
         }
     }
 
-    /// The channel tag and Shared tag on the left; Keep on top and Settings on the right.
+    /// The chat tabs on the left; Keep on top and Settings on the right.
     pub(super) fn channel_row(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let ctx = ui.ctx().clone();
-        let c = p();
         let painter = ui.painter().clone();
         let cy = rect.center().y;
         // Keys from the right, 8 in from the edge.
@@ -90,41 +89,8 @@ impl App {
             let level = if self.pinned { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal };
             ctx.send_viewport_cmd(ViewportCommand::WindowLevel(level));
         }
-        let Some(me) = &self.me else { return };
-        let (hue, glyph) = match self.problem.as_ref().map(|p| p.0) {
-            _ if self.retrying => (Hue::Lilac, Glyph::Dot),
-            Some(Problem::Offline) | Some(Problem::Rejected) => (Hue::Sun, Glyph::Bang),
-            _ => (Hue::Blue, Glyph::Dot),
-        };
-        // The tag shortens so the keys always keep their 112 points.
-        let room = (pin.left() - 8.0 - (rect.left() + 16.0) - 24.0 - 16.0).max(24.0);
-        let name = widgets::one_line(&painter, me.login.clone(), head(14.0), c.ink, room);
-        let mut x = rect.left() + 16.0;
-        x += draw_tag_galley(&painter, pos2(x, cy - 12.0), hue, glyph, name);
-        if !self.live.shared.is_empty() {
-            let w = widgets::tag_width(&painter, "Shared");
-            if x + 8.0 + w < pin.left() - 8.0 {
-                widgets::tag(&painter, pos2(x + 8.0, cy - 12.0), None, Glyph::Arrow, "Shared");
-            }
+        if self.me.is_some() {
+            self.channel_tabs(ui, rect, pin.left());
         }
     }
-}
-
-/// A tag whose label is already laid out (so it can be cut to fit).
-fn draw_tag_galley(painter: &egui::Painter, at: Pos2, hue: Hue, glyph: Glyph, label: Arc<Galley>) -> f32 {
-    let c = p();
-    let sq = Rect::from_min_size(at, vec2(24.0, 24.0));
-    painter.rect_filled(sq, CornerRadius { nw: 4, sw: 4, ne: 0, se: 0 }, hue.bright());
-    match glyph {
-        Glyph::Bang => {
-            painter.text(sq.center(), Align2::CENTER_CENTER, "!", head_m(16.0), hue.deep());
-        }
-        _ => {
-            painter.circle_filled(sq.center(), 4.0, hue.deep());
-        }
-    }
-    let lab = Rect::from_min_size(pos2(sq.right(), at.y), vec2(label.size().x + 16.0, 24.0));
-    painter.rect_filled(lab, CornerRadius { nw: 0, sw: 0, ne: 4, se: 4 }, c.bar);
-    painter.galley(pos2(lab.left() + 8.0, lab.center().y - label.size().y / 2.0), label, c.ink);
-    24.0 + lab.width()
 }

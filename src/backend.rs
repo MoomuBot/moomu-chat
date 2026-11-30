@@ -7,6 +7,8 @@ use crate::secrets;
 use crate::twitch::{self, Error, TwitchClient, TwitchTokens};
 use crate::ui_events::{Notify, Problem, Profile, Ui, User};
 use reqwest::Method;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
@@ -20,7 +22,9 @@ pub struct Backend {
     notify: Notify,
     twitch: RwLock<Option<Arc<TwitchClient>>>,
     login: Mutex<Option<CancellationToken>>,
-    chat: Mutex<Option<ChatSession>>,
+    /// One chat per channel, by login.
+    chats: Mutex<HashMap<String, ChatSession>>,
+    demo: AtomicBool,
 }
 
 fn twitch_err(e: Error) -> String {
@@ -53,7 +57,7 @@ fn client_for(tokens: TwitchTokens, notify: Notify) -> CmdResult<Arc<TwitchClien
 
 impl Backend {
     pub fn new(notify: Notify) -> Arc<Self> {
-        Arc::new(Self { notify, twitch: RwLock::new(None), login: Mutex::new(None), chat: Mutex::new(None) })
+        Arc::new(Self { notify, twitch: RwLock::new(None), login: Mutex::new(None), chats: Mutex::new(HashMap::new()), demo: AtomicBool::new(false) })
     }
 
     pub fn toast(&self, text: impl Into<String>, bad: bool) {
@@ -64,8 +68,52 @@ impl Backend {
         self.twitch.read().await.clone().ok_or_else(|| "Sign in to Twitch first.".to_string())
     }
 
-    async fn running(&self) -> CmdResult<Arc<chat::Shared>> {
-        self.chat.lock().await.as_ref().map(|s| s.shared.clone()).ok_or_else(|| "Chat is not running.".to_string())
+    async fn running(&self, channel: &str) -> CmdResult<Arc<chat::Shared>> {
+        self.chats.lock().await.get(channel).map(|s| s.shared.clone()).ok_or_else(|| "Join a channel first.".to_string())
+    }
+
+    /// Joins a channel's chat: finds its id, then reads it. The window hears Joined, or
+    /// JoinFailed with the reason. Joining one already open does nothing.
+    pub async fn join(&self, channel: String) {
+        let Some(login) = crate::settings::channel_login(&channel) else {
+            return (self.notify)(Ui::JoinFailed { channel, why: "That isn't a Twitch channel name.".into() });
+        };
+        if self.demo.load(Ordering::Relaxed) {
+            return self.demo_join(&login);
+        }
+        if self.chats.lock().await.contains_key(&login) {
+            return;
+        }
+        let client = match self.client().await {
+            Ok(c) => c,
+            Err(why) => return (self.notify)(Ui::JoinFailed { channel: login, why }),
+        };
+        let found = client.helix(Method::GET, "/users", &[("login", login.clone())], None).await;
+        let (id, name) = match found {
+            Ok(v) => match (v["data"][0]["id"].as_str(), v["data"][0]["display_name"].as_str()) {
+                (Some(id), name) if !id.is_empty() => (id.to_string(), name.filter(|n| !n.is_empty()).unwrap_or(&login).to_string()),
+                _ => return (self.notify)(Ui::JoinFailed { channel: login.clone(), why: format!("There's no Twitch channel called {login}.") }),
+            },
+            Err(e) => return (self.notify)(Ui::JoinFailed { channel: login, why: twitch_err(e) }),
+        };
+        let t = client.tokens().await;
+        let mut chats = self.chats.lock().await;
+        if chats.contains_key(&login) {
+            return;
+        }
+        let own = id == t.user_id;
+        let target = chat::Target { me_login: t.login, me_id: t.user_id, channel_login: login.clone(), channel_id: id.clone() };
+        chats.insert(login.clone(), chat::start(self.notify.clone(), client, target));
+        drop(chats);
+        (self.notify)(Ui::Joined { channel: login.clone(), id, name });
+        if own {
+            (self.notify)(Ui::Role { channel: login, moderator: true, broadcaster: true });
+        }
+    }
+
+    /// Leaves a channel's chat.
+    pub async fn leave(&self, channel: &str) {
+        self.chats.lock().await.remove(channel);
     }
 
     /// On launch: use the saved sign-in, or show the sign-in screen.
@@ -90,16 +138,37 @@ impl Backend {
 
     /// Sample chat for checking the look without signing in (SYLVA_CHAT_DEMO=1).
     fn demo(&self) {
-        use crate::{irc, lines};
-        use std::collections::HashMap;
+        self.demo.store(true, Ordering::Relaxed);
         (self.notify)(Ui::SignedIn(User { login: "haruxee".into(), user_id: "1".into() }));
-        (self.notify)(Ui::ChatReady);
+    }
+
+    /// Sample chat for a demo channel: the full set in the person's own, a few lines elsewhere.
+    fn demo_join(&self, channel: &str) {
+        use crate::{irc, lines};
+        let own = channel == "haruxee";
+        let chat = |batch: Vec<lines::ChatEvent>| (self.notify)(Ui::Chat { channel: channel.to_string(), batch });
+        (self.notify)(Ui::Joined { channel: channel.into(), id: if own { "1".into() } else { format!("demo-{channel}") }, name: channel.into() });
+        (self.notify)(Ui::Role { channel: channel.into(), moderator: own, broadcaster: own });
+        (self.notify)(Ui::ChatReady { channel: channel.into() });
+        if !own {
+            let lines = [
+                format!("@badges=;color=#5B8CFF;display-name=Regular;id={channel}-1 :regular!r@r PRIVMSG #{channel} :good morning chat"),
+                format!("@badges=;color=#FF7F50;display-name=Fan;id={channel}-2 :fan!f@f PRIVMSG #{channel} :@haruxee you're here too"),
+                format!(
+                    "@badges=;color=#9ACD32;display-name=NewFace;first-msg=1;id={channel}-3 :newface!n@n PRIVMSG #{channel} :first time catching a stream live"
+                ),
+            ];
+            chat(lines.iter().filter_map(|l| irc::parse(l)).map(|m| lines::message(&m, false, "haruxee", &HashMap::new(), &HashMap::new())).collect());
+            return;
+        }
         let samples = [
             "@badges=broadcaster/1;color=#0000FF;display-name=Haruxee;emotes=25:6-10;id=a1;tmi-sent-ts=1700000000000 :haruxee!h@h PRIVMSG #haruxee :hello Kappa welcome in",
             "@badges=;color=;display-name=viewer1;first-msg=1;id=a2;reply-parent-display-name=Haruxee;reply-parent-user-login=haruxee;reply-parent-msg-body=hello\\sKappa :viewer1!v@v PRIVMSG #haruxee :@haruxee nice stream, check twitch.tv/haruxee",
             "@badges=;color=#123456;display-name=Lurker;id=a3 :lurker!l@l PRIVMSG #haruxee :\u{1}ACTION waves 👋🏽 love this ❤️\u{1}",
             "@badges=;color=#FF7F50;display-name=LongTalker;id=a4 :longtalker!l@l PRIVMSG #haruxee :this is a much longer message that should wrap onto a second line so we can see how wrapping looks in a narrow window",
             "@badges=;color=#9ACD32;display-name=FriendViewer;id=a6;room-id=1;source-room-id=2 :friendviewer!f@f PRIVMSG #haruxee :hi from the other side",
+            "@badges=;color=#FF4A4A;display-name=Hypeman;id=a8 :hypeman!h@h PRIVMSG #haruxee :@haruxee that clip was insane",
+            "@badges=;color=#DAA520;display-name=Supporter;id=a10;pinned-chat-paid-amount=500;pinned-chat-paid-exponent=2;pinned-chat-paid-currency=USD :supporter!s@s PRIVMSG #haruxee :keep it up!",
             "@display-name=Haruxee;login=haruxee;msg-id=announcement;msg-param-color=BLUE;id=a7;color=#0000FF :tmi.twitch.tv USERNOTICE #haruxee :Giveaway at 100 followers",
             "@display-name=Gifter;login=gifter;system-msg=Gifter\\ssubscribed\\sfor\\s3\\smonths!;id=a5;color=#FF0000 :tmi.twitch.tv USERNOTICE #haruxee :love it here",
         ];
@@ -128,9 +197,10 @@ impl Backend {
         if std::env::var_os("SYLVA_CHAT_DEMO_PROBLEM").is_some() {
             (self.notify)(Ui::Problem { kind: Problem::Scopes, text: "Some permissions are missing, so hype trains, polls, predictions, redemptions and suspicious users will not show. Reconnect to let Twitch allow them.".into() });
         }
-        (self.notify)(Ui::Chat(batch));
+        chat(batch);
         if std::env::var_os("SYLVA_CHAT_DEMO_FLOOD").is_some() {
             let notify = self.notify.clone();
+            let channel = channel.to_string();
             std::thread::spawn(move || {
                 let mut n: u64 = 0;
                 loop {
@@ -138,7 +208,10 @@ impl Backend {
                     let line =
                         format!("@badges=;color=#FF7F50;display-name=Flood;id=f{n} :flood!f@f PRIVMSG #haruxee :message number {n} in a steady stream of chat");
                     if let Some(m) = crate::irc::parse(&line) {
-                        notify(Ui::Chat(vec![crate::lines::message(&m, false, "haruxee", &HashMap::new(), &HashMap::new())]));
+                        notify(Ui::Chat {
+                            channel: channel.clone(),
+                            batch: vec![crate::lines::message(&m, false, "haruxee", &HashMap::new(), &HashMap::new())],
+                        });
                     }
                     n += 1;
                 }
@@ -175,16 +248,16 @@ impl Backend {
         ];
         for (kind, e) in demo {
             if let Some(l) = from_notification(kind, &e, "1") {
-                (self.notify)(Ui::Live(l));
+                (self.notify)(Ui::Live { channel: channel.to_string(), live: l });
             }
         }
     }
 
+    /// Signed in: the window then joins the channels it keeps.
     async fn start_chat(&self) {
         let Ok(c) = self.client().await else { return };
         let t = c.tokens().await;
-        let session = chat::start(self.notify.clone(), c, t.login.clone(), t.user_id.clone());
-        *self.chat.lock().await = Some(session);
+        self.chats.lock().await.clear();
         (self.notify)(Ui::SignedIn(User { login: t.login, user_id: t.user_id }));
     }
 
@@ -228,10 +301,15 @@ impl Backend {
         }
     }
 
-    /// Starts chat again with the same sign-in, after a dropped connection.
-    pub async fn reconnect_chat(&self) {
-        *self.chat.lock().await = None;
-        self.start_chat().await;
+    /// Starts every chat again with the same sign-in, after a dropped connection.
+    pub async fn reconnect_chat(&self, channels: Vec<String>) {
+        if self.demo.load(Ordering::Relaxed) {
+            return;
+        }
+        self.chats.lock().await.clear();
+        for ch in channels {
+            self.join(ch).await;
+        }
     }
 
     pub async fn cancel_sign_in(&self) {
@@ -241,7 +319,7 @@ impl Backend {
     }
 
     pub async fn sign_out(&self) {
-        *self.chat.lock().await = None;
+        self.chats.lock().await.clear();
         *self.twitch.write().await = None;
         if let Err(e) = secrets::clear_twitch() {
             self.toast(e, true);
@@ -252,10 +330,11 @@ impl Backend {
     /// Emote codes for Tab completion, shortest first.
     /// Reads a chatter's profile for their card: who they are, how many follow them, and since
     /// when they have followed this channel.
-    pub async fn load_profile(self: Arc<Self>, login: String) {
-        let (Ok(client), Ok(shared)) = (self.client().await, self.running().await) else {
+    pub async fn load_profile(self: Arc<Self>, channel: String, login: String) {
+        let Ok(client) = self.client().await else {
             return;
         };
+        let shared = self.running(&channel).await.ok();
         let login = login.trim_start_matches('@').to_lowercase();
         let Ok(r) = client.helix(Method::GET, "/users", &[("login", login.clone())], None).await else {
             return;
@@ -274,19 +353,23 @@ impl Backend {
             ..Profile::default()
         };
         (self.notify)(Ui::Profile(p.clone()));
+        p.channel = channel;
         let q_total = [("broadcaster_id", id.clone()), ("first", "1".to_string())];
-        let q_since = [("broadcaster_id", shared.channel_id.clone()), ("user_id", id.clone())];
-        let (total, since) =
-            tokio::join!(client.helix(Method::GET, "/channels/followers", &q_total, None), client.helix(Method::GET, "/channels/followers", &q_since, None),);
+        let total = client.helix(Method::GET, "/channels/followers", &q_total, None).await;
         p.followers = total.ok().and_then(|v| v["total"].as_u64());
-        p.following_since = since.ok().and_then(|v| day(&v["data"][0]["followed_at"]));
+        // Who follows a channel is for its broadcaster and moderators to see.
+        if let Some(shared) = shared.filter(|s| s.can_moderate()) {
+            let q_since = [("broadcaster_id", shared.channel_id.clone()), ("user_id", id.clone())];
+            let since = client.helix(Method::GET, "/channels/followers", &q_since, None).await;
+            p.following_since = Some(since.ok().and_then(|v| day(&v["data"][0]["followed_at"])).unwrap_or_default());
+        }
         (self.notify)(Ui::Profile(p));
     }
 
     /// Every emote the picker offers: the channel's and Twitch's global emotes, then 7TV, BTTV
     /// and FFZ. Twitch emotes that can't be fetched are left out; the rest still show.
-    pub async fn picker_emotes(&self) -> Vec<PickEmote> {
-        let Ok(shared) = self.running().await else {
+    pub async fn picker_emotes(&self, channel: &str) -> Vec<PickEmote> {
+        let Ok(shared) = self.running(channel).await else {
             return Vec::new();
         };
         let mut out: Vec<PickEmote> = Vec::new();
@@ -365,9 +448,16 @@ async fn unban(client: &TwitchClient, shared: &chat::Shared, login: &str) -> Cmd
 
 impl Backend {
     /// Delete a message, time out, ban or unban. Returns text to show when it worked.
-    pub async fn moderate(&self, action: &str, login: String, message_id: Option<String>, seconds: Option<u64>) -> CmdResult<Option<String>> {
+    pub async fn moderate(&self, channel: &str, action: &str, login: String, message_id: Option<String>, seconds: Option<u64>) -> CmdResult<Option<String>> {
         let client = self.client().await?;
-        let shared = self.running().await?;
+        let shared = self.running(channel).await?;
+        let broadcaster_only = matches!(action, "vip" | "unvip" | "mod" | "unmod");
+        if broadcaster_only && !shared.is_own() {
+            return Err("Only the broadcaster can change moderators and VIPs.".into());
+        }
+        if !shared.can_moderate() {
+            return Err(format!("You aren't a moderator in {}'s chat.", shared.channel_login));
+        }
         let name = shared.users.lock().unwrap_or_else(|e| e.into_inner()).get(&login).map(|u| u.1.clone()).unwrap_or_else(|| login.clone());
         match action {
             "delete" => {
@@ -442,9 +532,12 @@ fn parse_duration(s: &str) -> Option<u64> {
 
 /// Sends a message as the streamer, or runs a /command. Returns text to show, if any.
 impl Backend {
-    pub async fn send_chat(&self, text: String, reply_to: Option<String>) -> CmdResult<Option<String>> {
+    pub async fn send_chat(&self, channel: String, text: String, reply_to: Option<String>) -> CmdResult<Option<String>> {
+        if self.demo.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
         let client = self.client().await?;
-        let shared = self.running().await?;
+        let shared = self.running(&channel).await?;
         let text = text.trim();
         if text.is_empty() {
             return Ok(None);
@@ -452,6 +545,9 @@ impl Backend {
         if let Some(cmd) = text.strip_prefix('/').filter(|c| !c.starts_with('/')) {
             let mut words = cmd.split_whitespace();
             let name = words.next().unwrap_or("").to_lowercase();
+            if matches!(name.as_str(), "ban" | "unban" | "untimeout" | "timeout" | "clear") && !shared.can_moderate() {
+                return Err(format!("You aren't a moderator in {}'s chat.", shared.channel_login));
+            }
             let who = words.next();
             let need = || who.map(|w| w.trim_start_matches('@').to_lowercase()).ok_or_else(|| format!("Add a name: /{name} name"));
             let rest: Vec<&str> = words.collect();

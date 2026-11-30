@@ -229,7 +229,7 @@ async fn current(notify: &Notify, client: &TwitchClient, shared: &Shared) {
         pred.ok().and_then(|v| live::prediction_from_helix(&v)),
     ];
     for l in found.into_iter().flatten() {
-        notify(Ui::Live(l));
+        notify(Ui::Live { channel: shared.channel_login.clone(), live: l });
     }
     // Helix lists Shared Chat channels by id only; look up their names.
     let ids: Vec<String> = chat
@@ -267,5 +267,5 @@ fn publish(notify: &Notify, shared: &Shared, l: Live) {
             rooms.insert(p.id.clone(), p.name.clone());
         }
     }
-    notify(Ui::Live(l));
+    notify(Ui::Live { channel: shared.channel_login.clone(), live: l });
 }
