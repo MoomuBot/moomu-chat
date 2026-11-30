@@ -1,0 +1,885 @@
+//! The Settings window: a floating window of its own with a sidebar of sections, a search that
+//! finds rows across all of them, and panels of rows with their controls on one right edge.
+
+use super::widgets::{self, Glyph, Tone};
+use super::*;
+use crate::settings::{Pattern, Settings};
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Section {
+    General,
+    Links,
+    Ignores,
+    Highlights,
+    Account,
+    About,
+}
+
+const SECTIONS: [Section; 6] = [Section::General, Section::Links, Section::Ignores, Section::Highlights, Section::Account, Section::About];
+
+impl Section {
+    fn title(self) -> &'static str {
+        match self {
+            Section::General => "General",
+            Section::Links => "Links",
+            Section::Ignores => "Ignores",
+            Section::Highlights => "Highlights",
+            Section::Account => "Account",
+            Section::About => "About",
+        }
+    }
+    fn icon(self) -> &'static str {
+        match self {
+            Section::General => "sliders",
+            Section::Links => "link",
+            Section::Ignores => "ban",
+            Section::Highlights => "spark",
+            Section::Account => "user",
+            Section::About => "info",
+        }
+    }
+    fn lede(self) -> &'static str {
+        match self {
+            Section::General => "How chat looks and behaves on this computer.",
+            Section::Links => "Previews of the pages people link in chat.",
+            Section::Ignores => "People and words you don't want to see.",
+            Section::Highlights => "Messages that stand out, each with its own tag.",
+            Section::Account => "The Twitch account Sylva Chat uses.",
+            Section::About => "Your version of Sylva Chat and its updates.",
+        }
+    }
+}
+
+const SIDEBAR: f32 = 200.0;
+const COLUMN: f32 = 520.0;
+
+/// Rows of one group: the label at 24 above and 8 below, then a panel of rows. Rows that don't
+/// match the search are left out, and a group with none left shows nothing.
+struct Group<'a> {
+    title: &'a str,
+    q: &'a str,
+    bg: Option<(egui::layers::ShapeIdx, f32)>,
+}
+
+impl<'a> Group<'a> {
+    fn new(title: &'a str, q: &'a str) -> Self {
+        Self { title, q, bg: None }
+    }
+
+    fn matches(&self, label: &str, desc: Option<&str>) -> bool {
+        if self.q.is_empty() {
+            return true;
+        }
+        let q = self.q.to_lowercase();
+        label.to_lowercase().contains(&q) || desc.is_some_and(|d| d.to_lowercase().contains(&q)) || self.title.to_lowercase().contains(&q)
+    }
+
+    /// Starts a row: draws the group label and panel the first time, or a hairline between rows.
+    fn begin(&mut self, ui: &mut egui::Ui) {
+        let c = p();
+        match self.bg {
+            None => {
+                ui.add_space(24.0);
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 16.0), Sense::hover());
+                ui.painter().text(pos2(r.left() + 16.0, r.center().y), Align2::LEFT_CENTER, self.title, theme::text(12.0), c.muted);
+                ui.add_space(8.0);
+                let idx = ui.painter().add(egui::Shape::Noop);
+                self.bg = Some((idx, ui.cursor().top()));
+            }
+            Some(_) => {
+                let y = ui.cursor().top();
+                let x = ui.max_rect().x_range();
+                ui.painter().hline((x.min + 16.0)..=x.max, y, Stroke::new(1.0, c.line));
+            }
+        }
+    }
+
+    /// A row with a label, an optional description and a control on the right.
+    fn row(&mut self, ui: &mut egui::Ui, label: &str, desc: Option<&str>, control: impl FnOnce(&mut egui::Ui)) {
+        if !self.matches(label, desc) {
+            return;
+        }
+        self.begin(ui);
+        let c = p();
+        let w = ui.available_width();
+        let h = if desc.is_some() { 8.0 + 20.0 + 40.0 + 8.0 } else { KEY };
+        // Lay the control out first so the label knows how wide it may be.
+        let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+        let ctrl = rect.shrink2(vec2(16.0, 0.0));
+        let used = ui
+            .scope_builder(
+                UiBuilder::new()
+                    .max_rect(Rect::from_min_max(
+                        pos2(ctrl.left(), rect.top() + (rect.height() - KEY) / 2.0),
+                        pos2(ctrl.right(), rect.top() + (rect.height() + KEY) / 2.0),
+                    ))
+                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    control(ui);
+                    ui.min_rect().width()
+                },
+            )
+            .inner;
+        let text_w = (ctrl.width() - used - 16.0).max(80.0);
+        let painter = ui.painter();
+        match desc {
+            None => {
+                let g = widgets::wrapped(painter, label, theme::text(14.0), c.ink, text_w, 2);
+                painter.galley(pos2(ctrl.left(), rect.center().y - g.size().y / 2.0), g, c.ink);
+            }
+            Some(d) => {
+                let g = widgets::one_line(painter, label, theme::text(14.0), c.ink, text_w);
+                painter.galley(pos2(ctrl.left(), rect.top() + 8.0), g, c.ink);
+                let dg = widgets::wrapped(painter, d, theme::text(13.0), c.muted, text_w, 2);
+                painter.galley(pos2(ctrl.left(), rect.top() + 8.0 + 20.0), dg, c.muted);
+            }
+        }
+    }
+
+    fn switch(&mut self, ui: &mut egui::Ui, label: &str, desc: Option<&str>, on: &mut bool) {
+        let id = Id::unique(("set-switch", label));
+        self.row(ui, label, desc, |ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(48.0, KEY), Sense::hover());
+            if widgets::switch(ui, r, id, *on).clicked() {
+                *on = !*on;
+            }
+        });
+    }
+
+    /// Segmented for two or three choices, a dropdown for four or more.
+    fn choice(&mut self, ui: &mut egui::Ui, label: &str, choices: &[&str], value: &mut u8) {
+        let id = Id::unique(("set-choice", label));
+        self.row(ui, label, None, |ui| {
+            if choices.len() <= 3 {
+                widgets::segmented(ui, id, choices, value);
+            } else {
+                widgets::dropdown(ui, id, choices, value);
+            }
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn stepper(&mut self, ui: &mut egui::Ui, label: &str, desc: Option<&str>, value: &mut u32, min: u32, max: u32, step: u32, unit: &str) {
+        let id = Id::unique(("set-step", label));
+        self.row(ui, label, desc, |ui| {
+            widgets::stepper(ui, id, value, min, max, step, unit);
+        });
+    }
+
+    /// A row of free content in the panel, like the list of blocked people.
+    fn custom(&mut self, ui: &mut egui::Ui, label: &str, content: impl FnOnce(&mut egui::Ui)) {
+        if !self.matches(label, None) {
+            return;
+        }
+        self.begin(ui);
+        let w = ui.available_width();
+        ui.scope_builder(
+            UiBuilder::new().max_rect(Rect::from_min_size(ui.cursor().min, vec2(w, f32::INFINITY))).layout(egui::Layout::top_down(egui::Align::Min)),
+            |ui| {
+                egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 8)).show(ui, |ui| {
+                    ui.set_width(w - 32.0);
+                    content(ui);
+                });
+            },
+        );
+    }
+
+    /// Fills the panel behind the rows that were drawn.
+    fn end(self, ui: &mut egui::Ui) {
+        if let Some((idx, top)) = self.bg {
+            let r = Rect::from_min_max(pos2(ui.max_rect().left(), top), pos2(ui.max_rect().right(), ui.cursor().top()));
+            ui.painter().set(idx, egui::epaint::RectShape::filled(r, R_MD, p().panel));
+        }
+    }
+}
+
+/// A one-line field with a key after it, for adding to a list. Returns the text when added.
+fn add_field(ui: &mut egui::Ui, id: Id, hint: &str, key: &str) -> Option<String> {
+    let w = ui.available_width();
+    let mut text: String = ui.ctx().data(|d| d.get_temp(id)).unwrap_or_default();
+    let kw = widgets::key_width(ui, key, None);
+    let (r, _) = ui.allocate_exact_size(vec2(w, KEY), Sense::hover());
+    let field = widgets::field_at(ui, Rect::from_min_size(r.min, vec2(w - kw - 8.0, KEY)), id.with("f"), &mut text, hint, theme::text(16.0), true, false);
+    let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+    let clicked =
+        widgets::key_at(ui, Rect::from_min_size(pos2(r.right() - kw, r.top()), vec2(kw, KEY)), id.with("k"), key, None, Tone::Plain, !text.trim().is_empty())
+            .clicked();
+    let out = if (enter || clicked) && !text.trim().is_empty() { Some(std::mem::take(&mut text).trim().to_string()) } else { None };
+    if out.is_some() && enter {
+        field.request_focus();
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(id, text));
+    out
+}
+
+/// A list of names, each with a quiet key to take it off. Returns the one taken off.
+fn name_list(ui: &mut egui::Ui, items: &[String], key: &str, empty: &str) -> Option<String> {
+    let c = p();
+    let w = ui.available_width();
+    if items.is_empty() {
+        let (r, _) = ui.allocate_exact_size(vec2(w, KEY), Sense::hover());
+        ui.painter().text(pos2(r.left(), r.center().y), Align2::LEFT_CENTER, empty, theme::text(14.0), c.muted);
+        return None;
+    }
+    let mut out = None;
+    let kw = widgets::key_width(ui, key, None);
+    for (i, b) in items.iter().enumerate() {
+        let (r, _) = ui.allocate_exact_size(vec2(w, KEY), Sense::hover());
+        if i > 0 {
+            ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, c.line));
+        }
+        let g = widgets::one_line(ui.painter(), b.clone(), mono(13.0), c.ink, w - kw - 16.0);
+        ui.painter().galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g, c.ink);
+        if widgets::key_at(
+            ui,
+            Rect::from_min_size(pos2(r.right() - kw, r.top()), vec2(kw, KEY)),
+            Id::unique(("list-key", key, b)),
+            key,
+            None,
+            Tone::Quiet,
+            true,
+        )
+        .clicked()
+        {
+            out = Some(b.clone());
+        }
+    }
+    out
+}
+
+fn note(ui: &mut egui::Ui, text: &str) {
+    let w = ui.available_width();
+    let g = widgets::wrapped(ui.painter(), text, theme::text(13.0), p().muted, w - 32.0, 4);
+    ui.add_space(8.0);
+    let (r, _) = ui.allocate_exact_size(vec2(w, g.size().y), Sense::hover());
+    ui.painter().galley(pos2(r.left() + 16.0, r.top()), g, p().muted);
+}
+
+/// A quiet "Reset to defaults" at the end of a section. Returns true when pressed.
+fn reset(ui: &mut egui::Ui, id: &str) -> bool {
+    ui.add_space(24.0);
+    let kw = widgets::key_width(ui, "Reset to defaults", None);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), KEY), Sense::hover());
+    widgets::key_at(ui, Rect::from_min_size(r.min, vec2(kw, KEY)), Id::unique(("reset", id)), "Reset to defaults", None, Tone::Quiet, true).clicked()
+}
+
+fn general(ui: &mut egui::Ui, s: &mut Settings, q: &str) {
+    let mut g = Group::new("Window", q);
+    g.choice(ui, "Theme", &["Dark", "Light", "System"], &mut s.theme);
+    g.switch(ui, "Reduce motion", Some("Toasts appear without sliding and loading rows don't pulse."), &mut s.reduce_motion);
+    g.end(ui);
+
+    let mut g = Group::new("Messages", q);
+    g.switch(ui, "Show timestamps", None, &mut s.timestamps);
+    g.choice(ui, "Timestamp format", &["h:mm", "hh:mm", "h:mm AM", "h:mm:ss"], &mut s.time_format);
+    g.switch(ui, "Separate messages with lines", None, &mut s.separators);
+    g.switch(ui, "Dim message history", None, &mut s.dim_history);
+    g.switch(ui, "Show the message a reply answers", None, &mut s.reply_context);
+    g.switch(ui, "Hide deleted messages", None, &mut s.hide_deleted);
+    g.stepper(ui, "Deleted messages shown up to", Some("0 shows the whole message."), &mut s.deleted_len, 0, 500, 10, "chars");
+    g.switch(ui, "Show the Shared Chat tag", None, &mut s.shared_badge);
+    g.end(ui);
+
+    let mut g = Group::new("Mentions and completion", q);
+    g.switch(ui, "Bold @usernames", None, &mut s.bold_mentions);
+    g.switch(ui, "Color @usernames", None, &mut s.color_mentions);
+    g.switch(ui, "Complete usernames with Tab", None, &mut s.name_complete);
+    g.switch(ui, "Add a comma after a name at the start", None, &mut s.mention_comma);
+    g.switch(ui, "Complete emotes with Tab", None, &mut s.emote_complete);
+    g.end(ui);
+
+    let mut g = Group::new("Emotes and emoji", q);
+    g.switch(ui, "Show emotes", None, &mut s.emotes);
+    g.switch(ui, "Animate emotes", None, &mut s.animate);
+    g.switch(ui, "Animate only when the window is focused", None, &mut s.animate_focused_only);
+    g.switch(ui, "Space between emotes", None, &mut s.emote_gap);
+    g.choice(ui, "Emote size", &["Small", "Default", "Large"], &mut s.emote_size);
+    g.switch(ui, "Enlarge emotes, emoji and badges on hover", None, &mut s.hover_cards);
+    g.switch(ui, "Show emoji as color pictures", None, &mut s.twemoji);
+    g.end(ui);
+
+    let mut g = Group::new("Visible badges", q);
+    g.switch(ui, "Authority", Some("Broadcaster, moderator, VIP and staff."), &mut s.badge_authority);
+    g.switch(ui, "Predictions", None, &mut s.badge_prediction);
+    g.switch(ui, "Subscriber", None, &mut s.badge_subscriber);
+    g.switch(ui, "Vanity", Some("Bits, Turbo, Prime and others."), &mut s.badge_vanity);
+    g.end(ui);
+
+    let mut g = Group::new("Chat", q);
+    g.choice(ui, "Scroll speed", &["0.5x", "0.75x", "1x", "1.5x", "2x", "3x"], &mut s.scroll_speed);
+    g.choice(ui, "Scroll smoothness", &["Off", "Light", "Smooth", "Very smooth"], &mut s.scroll_smooth);
+    g.switch(ui, "Pause while the pointer moves over chat", None, &mut s.pause_on_hover);
+    g.switch(ui, "Show message length while typing", None, &mut s.show_length);
+    g.switch(ui, "Load message history on connect", None, &mut s.load_history);
+    g.stepper(ui, "Messages to load on connect", Some("Applies the next time chat opens."), &mut s.history_limit, 50, 800, 50, "msgs");
+    g.stepper(ui, "Messages kept per person", Some("For their card. Applies the next time chat opens."), &mut s.usercard_limit, 50, 5000, 50, "msgs");
+    g.end(ui);
+
+    if q.is_empty() && reset(ui, "general") {
+        let d = Settings::default();
+        let keep = s.clone();
+        *s = Settings {
+            link_previews: keep.link_previews,
+            link_mode: keep.link_mode,
+            link_size: keep.link_size,
+            link_image: keep.link_image,
+            link_description: keep.link_description,
+            link_sites_only: keep.link_sites_only,
+            link_sites: keep.link_sites,
+            blocked: keep.blocked,
+            patterns: keep.patterns,
+            show_blocked: keep.show_blocked,
+            notes: keep.notes,
+            no_highlight: keep.no_highlight,
+            hl_mention: keep.hl_mention,
+            hl_first_stream: keep.hl_first_stream,
+            hl_first_ever: keep.hl_first_ever,
+            hl_suspicious: keep.hl_suspicious,
+            auto_update: keep.auto_update,
+            ..d
+        };
+    }
+}
+
+fn links(ui: &mut egui::Ui, s: &mut Settings, q: &str) {
+    let mut g = Group::new("Link previews", q);
+    g.switch(ui, "Show link previews", Some("Pages are fetched by this computer, never by Sylva."), &mut s.link_previews);
+    if s.link_previews {
+        g.choice(ui, "Where", &["On hover", "Under the message"], &mut s.link_mode);
+        g.choice(ui, "Size", &["Small", "Default", "Large"], &mut s.link_size);
+        g.switch(ui, "Show the picture", None, &mut s.link_image);
+        g.switch(ui, "Show the description", None, &mut s.link_description);
+    }
+    g.end(ui);
+
+    let mut g = Group::new("Sites", q);
+    let mut only = s.link_sites_only as u8;
+    g.choice(ui, "Preview", &["All except the list", "Only the list"], &mut only);
+    s.link_sites_only = only == 1;
+    let mut add = None;
+    let mut remove = None;
+    let sites = s.link_sites.clone();
+    g.custom(ui, "Sites list", |ui| {
+        add = add_field(ui, Id::unique("site-add"), "Add a site, like example.com", "Add");
+        ui.add_space(8.0);
+        remove = name_list(ui, &sites, "Remove", "The list is empty.");
+    });
+    g.end(ui);
+    if q.is_empty() {
+        note(ui, "A site also covers its subdomains, so youtube.com covers m.youtube.com.");
+    }
+    if let Some(a) = add {
+        let site = crate::links::host(&a);
+        if !site.is_empty() && !s.link_sites.contains(&site) {
+            s.link_sites.push(site);
+        }
+    }
+    if let Some(r) = remove {
+        s.link_sites.retain(|x| *x != r);
+    }
+
+    if q.is_empty() && reset(ui, "links") {
+        let d = Settings::default();
+        s.link_previews = d.link_previews;
+        s.link_mode = d.link_mode;
+        s.link_size = d.link_size;
+        s.link_image = d.link_image;
+        s.link_description = d.link_description;
+        s.link_sites_only = d.link_sites_only;
+    }
+}
+
+fn ignores(ui: &mut egui::Ui, s: &mut Settings, q: &str) {
+    let mut g = Group::new("Blocked people", q);
+    g.switch(ui, "Show blocked people's messages", Some("They show faded instead of hidden."), &mut s.show_blocked);
+    let mut add = None;
+    let mut remove = None;
+    let blocked = s.blocked.clone();
+    g.custom(ui, "Blocked list block unblock", |ui| {
+        add = add_field(ui, Id::unique("block-add"), "Add someone to block", "Block");
+        ui.add_space(8.0);
+        remove = name_list(ui, &blocked, "Unblock", "No one is blocked.");
+    });
+    g.end(ui);
+    if let Some(a) = add {
+        s.block(&a);
+    }
+    if let Some(r) = remove {
+        s.unblock(&r);
+    }
+    if q.is_empty() {
+        note(ui, "/block name and /unblock name in the chat box work too, and so does the switch on someone's card.");
+    }
+
+    let mut g = Group::new("Ignored messages", q);
+    let mut del: Option<usize> = None;
+    let mut swap: Option<(usize, usize)> = None;
+    let n = s.patterns.len();
+    let mut new_pattern = false;
+    g.custom(ui, "Patterns pattern regular expression replacement", |ui| {
+        let c = p();
+        let w = ui.available_width();
+        for (i, pat) in s.patterns.iter_mut().enumerate() {
+            if i > 0 {
+                ui.add_space(8.0);
+                let (r, _) = ui.allocate_exact_size(vec2(w, 1.0), Sense::hover());
+                ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, c.line));
+                ui.add_space(8.0);
+            }
+            let invalid = pat.regex && !pat.pattern.is_empty() && pat.compile().is_none();
+            let (r, _) = ui.allocate_exact_size(vec2(w, KEY), Sense::hover());
+            widgets::field_at(
+                ui,
+                r,
+                Id::unique(("pat", i)),
+                &mut pat.pattern,
+                "Pattern",
+                if pat.regex { mono(16.0) } else { theme::text(16.0) },
+                true,
+                invalid,
+            );
+            if invalid {
+                let (r, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
+                ui.painter().text(pos2(r.left(), r.center().y), Align2::LEFT_CENTER, "This isn't a valid regular expression.", theme::text(13.0), c.danger);
+            }
+            for (label, on) in [("Regular expression", &mut pat.regex), ("Case sensitive", &mut pat.case_sensitive), ("Hide the whole message", &mut pat.block)]
+            {
+                let (r, _) = ui.allocate_exact_size(vec2(w, KEY), Sense::hover());
+                ui.painter().text(pos2(r.left(), r.center().y), Align2::LEFT_CENTER, label, theme::text(14.0), c.ink);
+                if widgets::switch(ui, Rect::from_min_size(pos2(r.right() - 48.0, r.top()), vec2(48.0, KEY)), Id::unique(("pat-sw", i, label)), *on).clicked() {
+                    *on = !*on;
+                }
+            }
+            if !pat.block {
+                let (r, _) = ui.allocate_exact_size(vec2(w, KEY), Sense::hover());
+                widgets::field_at(ui, r, Id::unique(("rep", i)), &mut pat.replacement, "Replacement", theme::text(16.0), true, false);
+            }
+            ui.add_space(8.0);
+            let (r, _) = ui.allocate_exact_size(vec2(w, KEY), Sense::hover());
+            let mut x = r.left();
+            for (label, act, show) in [("Move up", 0u8, i > 0), ("Move down", 1, i + 1 < n), ("Remove", 2, true)] {
+                if !show {
+                    continue;
+                }
+                let kw = widgets::key_width(ui, label, None);
+                let tone = if act == 2 { Tone::QuietDanger } else { Tone::Plain };
+                if widgets::key_at(ui, Rect::from_min_size(pos2(x, r.top()), vec2(kw, KEY)), Id::unique(("pat-key", i, act)), label, None, tone, true).clicked()
+                {
+                    match act {
+                        0 => swap = Some((i, i - 1)),
+                        1 => swap = Some((i, i + 1)),
+                        _ => del = Some(i),
+                    }
+                }
+                x += kw + 8.0;
+            }
+        }
+        if n > 0 {
+            ui.add_space(16.0);
+        }
+        let kw = widgets::key_width(ui, "Add a pattern", Some("plus"));
+        let (r, _) = ui.allocate_exact_size(vec2(w, KEY), Sense::hover());
+        if widgets::key_at(ui, Rect::from_min_size(r.min, vec2(kw, KEY)), Id::unique("pat-add"), "Add a pattern", Some("plus"), Tone::Plain, true).clicked() {
+            new_pattern = true;
+        }
+    });
+    g.end(ui);
+    if q.is_empty() {
+        note(ui, "Hide messages that match a pattern, or swap the matching words. Patterns run top to bottom.");
+    }
+    if new_pattern {
+        s.patterns.push(Pattern::default());
+    }
+    if let Some((a, b)) = swap {
+        s.patterns.swap(a, b);
+    }
+    if let Some(i) = del {
+        if i < s.patterns.len() {
+            s.patterns.remove(i);
+        }
+    }
+}
+
+fn highlights(ui: &mut egui::Ui, s: &mut Settings, q: &str) {
+    let c = p();
+    let mut g = Group::new("Stand out in chat", q);
+    g.row(ui, "Messages that mention you", None, |ui| {
+        let (r, _) = ui.allocate_exact_size(vec2(48.0, KEY), Sense::hover());
+        if widgets::switch(ui, r, Id::unique("hl-mention"), s.hl_mention).clicked() {
+            s.hl_mention = !s.hl_mention;
+        }
+        // The preview: the mention fill with its blue edge.
+        let (pr, _) = ui.allocate_exact_size(vec2(40.0, 24.0), Sense::hover());
+        ui.painter().rect_filled(pr, R_SM, c.mention);
+        ui.painter().rect_filled(Rect::from_min_size(pr.min, vec2(4.0, pr.height())), CornerRadius { nw: 4, sw: 4, ne: 0, se: 0 }, Hue::Blue.text());
+    });
+    for (mark, label, which) in
+        [(Mark::FirstStream, "First message this stream", 0u8), (Mark::FirstEver, "First message ever", 1), (Mark::Suspicious, "Suspicious or restricted", 2)]
+    {
+        let on = match which {
+            0 => &mut s.hl_first_stream,
+            1 => &mut s.hl_first_ever,
+            _ => &mut s.hl_suspicious,
+        };
+        g.row(ui, label, None, |ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(48.0, KEY), Sense::hover());
+            if widgets::switch(ui, r, Id::unique(("hl", which)), *on).clicked() {
+                *on = !*on;
+            }
+            let (fill, ink, glyph) = mark.look();
+            let short = mark.label().unwrap_or_default();
+            let tag = ui.painter().layout_no_wrap(short.to_string(), head(14.0), c.ink);
+            let (tr, _) = ui.allocate_exact_size(vec2(24.0 + tag.size().x + 16.0, 24.0), Sense::hover());
+            widgets::tag_galley(ui.painter(), tr.min, fill, ink, glyph, tag);
+        });
+    }
+    g.end(ui);
+    if q.is_empty() {
+        note(ui, "Restricted people show in red, monitored ones in sun. Turn highlights off for one person from their card.");
+    }
+    if q.is_empty() && reset(ui, "highlights") {
+        let d = Settings::default();
+        s.hl_mention = d.hl_mention;
+        s.hl_first_stream = d.hl_first_stream;
+        s.hl_first_ever = d.hl_first_ever;
+        s.hl_suspicious = d.hl_suspicious;
+    }
+}
+
+/// What the Account and About sections ask the app to do.
+enum WinAsk {
+    Reconnect,
+    SignOut,
+    Restart,
+    Check,
+}
+
+impl App {
+    fn account(&self, ui: &mut egui::Ui, q: &str, asks: &mut Vec<WinAsk>) {
+        let c = p();
+        let mut g = Group::new("Twitch", q);
+        let name = self.me_profile.as_ref().map(|p| p.name.clone()).or_else(|| self.me.as_ref().map(|m| m.login.clone()));
+        let (tag_hue, tag_label) = match (&self.me, &self.problem, self.retrying) {
+            (None, ..) => (None, "Signed out"),
+            (_, _, true) => (Some(Hue::Lilac), "Reconnecting"),
+            (_, Some((Problem::Rejected, _)), _) => (Some(Hue::Sun), "Signed out by Twitch"),
+            (_, Some((Problem::Scopes, _)), _) => (Some(Hue::Lilac), "Needs permissions"),
+            (_, Some((Problem::Offline, _)), _) => (Some(Hue::Sun), "Can't reach Twitch"),
+            _ => (Some(Hue::Moss), "Connected"),
+        };
+        let avatar = self.me_profile.as_ref().filter(|p| !p.avatar.is_empty()).and_then(|p| self.images.get(&p.avatar));
+        g.custom(ui, "Account signed in name", |ui| {
+            let w = ui.available_width();
+            let (r, _) = ui.allocate_exact_size(vec2(w, 56.0), Sense::hover());
+            let av = Rect::from_min_size(pos2(r.left(), r.center().y - 16.0), vec2(32.0, 32.0));
+            match &avatar {
+                Some(a) => {
+                    ui.put(av, egui::Image::new((a.frame(0).0.id(), av.size())).corner_radius(16));
+                }
+                None => {
+                    ui.painter().circle_filled(av.center(), 16.0, c.bar);
+                    icons::paint(ui.painter(), "user", av.center(), 16.0, c.ink2);
+                }
+            }
+            let tw = widgets::tag_width(ui.painter(), tag_label);
+            let text_w = (w - 32.0 - 16.0 - tw - 16.0).max(40.0);
+            let n = widgets::one_line(ui.painter(), name.clone().unwrap_or_else(|| "Not signed in".into()), text_m(14.0), c.ink, text_w);
+            ui.painter().galley(pos2(av.right() + 16.0, r.top() + 8.0), n, c.ink);
+            let sub = widgets::one_line(
+                ui.painter(),
+                if self.me.is_some() { "Signed in on this computer" } else { "Sign in from the main window" },
+                theme::text(13.0),
+                c.muted,
+                text_w,
+            );
+            ui.painter().galley(pos2(av.right() + 16.0, r.top() + 28.0), sub, c.muted);
+            widgets::tag(ui.painter(), pos2(r.right() - tw, r.center().y - 12.0), tag_hue, Glyph::Dot, tag_label);
+        });
+        let client = if self.saved_client_id.is_empty() { "None yet".to_string() } else { self.saved_client_id.clone() };
+        g.row(ui, "Client ID", None, |ui| {
+            let g = widgets::one_line(ui.painter(), client.clone(), mono(13.0), c.ink2, 260.0);
+            let (r, _) = ui.allocate_exact_size(vec2(g.size().x, KEY), Sense::hover());
+            ui.painter().galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g, c.ink2);
+        });
+        g.end(ui);
+        if self.me.is_some() && q.is_empty() {
+            ui.add_space(24.0);
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), KEY), Sense::hover());
+            let a = widgets::key_width(ui, "Reconnect account", Some("refresh"));
+            if widgets::key_at(
+                ui,
+                Rect::from_min_size(r.min, vec2(a, KEY)),
+                Id::unique("acc-reconnect"),
+                "Reconnect account",
+                Some("refresh"),
+                Tone::Plain,
+                true,
+            )
+            .clicked()
+            {
+                asks.push(WinAsk::Reconnect);
+            }
+            let b = widgets::key_width(ui, "Sign out", Some("logout"));
+            if widgets::key_at(
+                ui,
+                Rect::from_min_size(pos2(r.left() + a + 8.0, r.top()), vec2(b, KEY)),
+                Id::unique("acc-signout"),
+                "Sign out",
+                Some("logout"),
+                Tone::QuietDanger,
+                true,
+            )
+            .clicked()
+            {
+                asks.push(WinAsk::SignOut);
+            }
+            note(ui, "Reconnect account signs you out and straight back in, so Twitch asks for every permission again.");
+        }
+    }
+
+    fn about(&self, ui: &mut egui::Ui, s: &mut Settings, q: &str, now: f64, asks: &mut Vec<WinAsk>) {
+        let c = p();
+        let mut g = Group::new("Sylva Chat", q);
+        g.row(ui, "Version", None, |ui| {
+            let g = ui.painter().layout_no_wrap(env!("CARGO_PKG_VERSION").to_string(), mono(13.0), c.muted);
+            let (r, _) = ui.allocate_exact_size(vec2(g.size().x, KEY), Sense::hover());
+            ui.painter().galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g, c.muted);
+        });
+        match &self.update {
+            Some(v) => {
+                let title = format!("Sylva Chat {v} is ready");
+                let updating = self.updating;
+                g.row(ui, &title, Some("It restarts in a few seconds and opens your chat where it was."), |ui| {
+                    let label = if updating { "Updating\u{2026}" } else { "Restart to update" };
+                    let kw = widgets::key_width(ui, label, Some("dl"));
+                    let (r, _) = ui.allocate_exact_size(vec2(kw, KEY), Sense::hover());
+                    if widgets::key_at(ui, r, Id::unique("about-restart"), label, Some("dl"), Tone::Primary, !updating).clicked() {
+                        asks.push(WinAsk::Restart);
+                    }
+                });
+            }
+            None => {
+                let checked = match self.checked_at {
+                    Some(t) if now - t < 60.0 => "Checked just now".to_string(),
+                    Some(t) if now - t < 3600.0 => {
+                        format!("Checked {} min ago", ((now - t) / 60.0) as u32)
+                    }
+                    _ => "Checks by itself every few hours".to_string(),
+                };
+                g.row(ui, "Up to date", Some(&checked), |ui| {
+                    let kw = widgets::key_width(ui, "Check now", None);
+                    let (r, _) = ui.allocate_exact_size(vec2(kw, KEY), Sense::hover());
+                    if widgets::key_at(ui, r, Id::unique("about-check"), "Check now", None, Tone::Quiet, true).clicked() {
+                        asks.push(WinAsk::Check);
+                    }
+                });
+            }
+        }
+        g.switch(ui, "Update when Sylva Chat closes", Some("A downloaded update installs as you close the window."), &mut s.auto_update);
+        g.end(ui);
+    }
+
+    /// The Settings window, as its own native window where the system allows it.
+    pub(super) fn settings_window(&mut self, ctx: &egui::Context) {
+        if self.settings_open.is_none() {
+            return;
+        }
+        let builder = egui::ViewportBuilder::default()
+            .with_title("Sylva Settings")
+            .with_inner_size([760.0, 520.0])
+            .with_min_inner_size([480.0, 400.0])
+            .with_decorations(false)
+            .with_resizable(true);
+        let id = egui::ViewportId::from_hash_of("sylva-settings");
+        ctx.show_viewport_immediate(id, builder, |ui, class| self.settings_ui(ui, class));
+    }
+
+    fn settings_ui(&mut self, ui: &mut egui::Ui, class: egui::ViewportClass) {
+        let ctx = ui.ctx().clone();
+        let c = p();
+        let Some(mut section) = self.settings_open else {
+            return;
+        };
+        let full = if class == egui::ViewportClass::EmbeddedWindow { ui.max_rect() } else { ctx.content_rect() };
+        let embedded = class == egui::ViewportClass::EmbeddedWindow;
+        let now = ctx.input(|i| i.time);
+        ui.painter().rect_filled(full, 0.0, c.side);
+        let mut close = ctx.input(|i| i.viewport().close_requested());
+        if close && !embedded {
+            // Closing the window just hides Settings; the app keeps running.
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        }
+
+        // Title bar: leaf, wordmark, "Settings", close. It drags the window.
+        let bar = Rect::from_min_size(full.min, vec2(full.width(), TITLEBAR));
+        let drag = ui.interact(bar, Id::unique("settings-titlebar"), Sense::click_and_drag());
+        if !embedded && drag.drag_started_by(egui::PointerButton::Primary) {
+            ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+        }
+        let cy = bar.center().y;
+        let mut x = bar.left() + 16.0;
+        icons::paint_leaf(ui.painter(), Rect::from_min_size(pos2(x, cy - 11.0), vec2(15.0, 22.0)));
+        x += 15.0 + 8.0;
+        let word = ui.painter().layout_no_wrap("Sylva".into(), notch(19.0), c.ink);
+        ui.painter().galley(pos2(x, cy - word.size().y / 2.0), word.clone(), c.ink);
+        x += word.size().x + 8.0;
+        let app = ui.painter().layout_no_wrap("Settings".into(), head(14.0), c.muted);
+        ui.painter().galley(pos2(x, cy - word.size().y / 2.0 + (word.size().y - app.size().y) * 0.62), app, c.muted);
+        let xr = Rect::from_min_size(pos2(bar.right() - KEY - 2.0, bar.top() + (bar.height() - KEY) / 2.0), vec2(KEY, KEY));
+        if widgets::icon_key(ui, xr, Id::unique("settings-close"), "win-close", 16.0, "Close", Tone::Quiet).clicked() {
+            close = true;
+        }
+
+        let body = Rect::from_min_max(pos2(full.left(), bar.bottom()), full.max);
+        let narrow = body.width() < 640.0;
+        let mut asks: Vec<WinAsk> = Vec::new();
+        let mut query = std::mem::take(&mut self.settings_query);
+        // Sidebar, or a wrapping row of pills on top when narrow.
+        let nav_rect =
+            if narrow { Rect::from_min_max(body.min, pos2(body.right(), body.top())) } else { Rect::from_min_size(body.min, vec2(SIDEBAR, body.height())) };
+        let mut nav_bottom = body.top();
+        ui.scope_builder(
+            UiBuilder::new().max_rect(if narrow {
+                Rect::from_min_max(body.min + vec2(16.0, 8.0), pos2(body.right() - 16.0, body.bottom()))
+            } else {
+                nav_rect.shrink2(vec2(8.0, 8.0))
+            }),
+            |ui| {
+                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                let w = ui.available_width();
+                let (fr, _) = ui.allocate_exact_size(vec2(if narrow { w.min(320.0) } else { w }, KEY), Sense::hover());
+                let field = Rect::from_center_size(fr.center(), vec2(fr.width(), 32.0));
+                widgets::field_at(ui, field, Id::unique("settings-search"), &mut query, "Search settings", theme::text(14.0), true, false);
+                icons::paint(ui.painter(), "search", pos2(field.right() - 16.0, field.center().y), 16.0, c.muted);
+                ui.add_space(8.0);
+                let mut pill = |ui: &mut egui::Ui, s: Section, r: Rect| {
+                    let on = s == section && query.is_empty();
+                    let id = Id::unique(("nav", s.title()));
+                    let resp = ui.interact(r, id, Sense::click());
+                    let pr = Rect::from_center_size(r.center(), vec2(r.width(), 32.0));
+                    let t = hover_t(ui.ctx(), id.with("h"), resp.hovered());
+                    let fill = if on {
+                        Hue::Ember.bright()
+                    } else if resp.is_pointer_button_down_on() {
+                        c.barp
+                    } else {
+                        mix(Color32::TRANSPARENT, c.bar, t)
+                    };
+                    ui.painter().rect_filled(pr, R_SM, fill);
+                    let ink = if on { ON_EMBER } else { c.ink };
+                    icons::paint(ui.painter(), s.icon(), pos2(pr.left() + 12.0 + 8.0, pr.center().y), 16.0, if on { ON_EMBER } else { c.ink2 });
+                    ui.painter().text(pos2(pr.left() + 12.0 + 16.0 + 8.0, pr.center().y), Align2::LEFT_CENTER, s.title(), theme::text(14.0), ink);
+                    widgets::focus_ring(ui, pr, &resp, R_SM);
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if resp.clicked() {
+                        section = s;
+                        query.clear();
+                    }
+                };
+                if narrow {
+                    let mut x = ui.cursor().left();
+                    let left = x;
+                    let mut y = ui.cursor().top();
+                    for s in SECTIONS {
+                        let tw = ui.painter().layout_no_wrap(s.title().into(), theme::text(14.0), c.ink).size().x + 12.0 + 16.0 + 8.0 + 12.0;
+                        if x > left && x + tw > left + w {
+                            x = left;
+                            y += KEY;
+                        }
+                        pill(ui, s, Rect::from_min_size(pos2(x, y), vec2(tw, KEY)));
+                        x += tw + 4.0;
+                    }
+                    nav_bottom = y + KEY + 8.0;
+                } else {
+                    for s in SECTIONS {
+                        let (r, _) = ui.allocate_exact_size(vec2(w, KEY), Sense::hover());
+                        pill(ui, s, r);
+                    }
+                }
+            },
+        );
+
+        // The content on pane fill, top-left radius 8.
+        let pane = if narrow {
+            Rect::from_min_max(pos2(body.left(), nav_bottom), body.max)
+        } else {
+            Rect::from_min_max(pos2(body.left() + SIDEBAR, body.top()), body.max)
+        };
+        ui.painter().rect_filled(pane, CornerRadius { nw: if narrow { 0 } else { 8 }, ne: 0, sw: 0, se: 0 }, c.pane);
+        let mut draft = crate::settings::get().as_ref().clone();
+        ui.scope_builder(UiBuilder::new().max_rect(pane), |ui| {
+            egui::ScrollArea::vertical().id_salt(("settings-scroll", section.title(), query.is_empty())).auto_shrink([false, false]).show(ui, |ui| {
+                let w = (pane.width() - 64.0).clamp(200.0, COLUMN);
+                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                egui::Frame::new().inner_margin(egui::Margin { left: 32, right: 32, top: 24, bottom: 32 }).show(ui, |ui| {
+                    ui.set_width(w);
+                    let (title, lede) = if query.is_empty() {
+                        (section.title().to_string(), section.lede().to_string())
+                    } else {
+                        (format!("Results for \u{201c}{}\u{201d}", query.trim()), "Rows from every section that match.".to_string())
+                    };
+                    let g = widgets::one_line(ui.painter(), title, head(24.0), c.ink, w);
+                    let (r, _) = ui.allocate_exact_size(vec2(w, 32.0), Sense::hover());
+                    ui.painter().galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g, c.ink);
+                    let g = widgets::wrapped(ui.painter(), lede, theme::text(13.0), c.muted, w, 2);
+                    let (r, _) = ui.allocate_exact_size(vec2(w, g.size().y.max(20.0)), Sense::hover());
+                    ui.painter().galley(r.min, g, c.muted);
+                    let q = query.trim().to_string();
+                    let start = ui.cursor().top();
+                    let show = |s: Section| q.is_empty() && s == section || !q.is_empty();
+                    if show(Section::General) {
+                        general(ui, &mut draft, &q);
+                    }
+                    if show(Section::Links) {
+                        links(ui, &mut draft, &q);
+                    }
+                    if show(Section::Ignores) {
+                        ignores(ui, &mut draft, &q);
+                    }
+                    if show(Section::Highlights) {
+                        highlights(ui, &mut draft, &q);
+                    }
+                    if show(Section::Account) {
+                        self.account(ui, &q, &mut asks);
+                    }
+                    if show(Section::About) {
+                        self.about(ui, &mut draft, &q, now, &mut asks);
+                    }
+                    if !q.is_empty() && ui.cursor().top() <= start + 1.0 {
+                        ui.add_space(24.0);
+                        let (r, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
+                        ui.painter().text(pos2(r.left(), r.center().y), Align2::LEFT_CENTER, "No settings match.", theme::text(14.0), c.muted);
+                    }
+                });
+            });
+        });
+        self.settings_query = query;
+        self.settings_open = Some(section);
+        if draft != *crate::settings::get() {
+            crate::settings::set(draft);
+            ctx.request_repaint();
+        }
+        for a in asks {
+            match a {
+                WinAsk::Reconnect => self.reconnect_account(),
+                WinAsk::SignOut => self.sign_out(),
+                WinAsk::Restart => self.restart_to_update(),
+                WinAsk::Check => {
+                    self.checked_at = Some(now);
+                    let b = self.backend.clone();
+                    self.spawn(async move { b.check_for_update().await });
+                }
+            }
+        }
+        if !embedded {
+            self.edges(&ctx);
+        }
+        let esc = ctx.input(|i| i.key_pressed(Key::Escape)) && ctx.memory(|m| m.focused().is_none());
+        if close || esc {
+            self.settings_open = None;
+        }
+    }
+}

@@ -1,55 +1,80 @@
-//! The window: title bar, sign-in, the chat list, the composer, the chatter card and toasts.
+//! The window: title bar, channel row, sign-in, notices, the live band, the chat list, the
+//! composer, the person's card, the context menu, toasts and the Settings window.
 //!
 //! The chat list lays each line out once (words, emotes, badges placed by hand so emotes sit
-//! inline) and keeps that until the window width changes. Only rows on screen are painted.
-//! While the pointer moves over chat, or chat is scrolled up, new lines wait below so nothing
-//! slides out from under the mouse.
+//! inline) and keeps that until the width, the theme or a setting changes. Only rows on screen
+//! are painted. While the pointer moves over chat, new lines wait below so nothing slides out
+//! from under the mouse.
 
-use crate::backend::Backend;
-use crate::images::{Icons, Images};
+use crate::backend::{Backend, PickEmote};
+use crate::icons;
+use crate::images::Images;
 use crate::lines::{ChatEvent, Part};
 use crate::theme::{self, *};
 use crate::twitch::DeviceCode;
 use crate::ui_events::{Problem, Profile, Ui as Event, User};
-use eframe::egui::{
-    self, pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Galley, Id, Key, Modifiers, Order, Pos2, Rect, Response,
-    Sense, Stroke, TextureId, UiBuilder, ViewportCommand,
-};
 use eframe::egui::text::{LayoutJob, TextFormat};
-use crate::live::{HypeTrain, Live, Participant, Poll, Prediction, TrainKind};
+use eframe::egui::{
+    self, pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Galley, Id, Key, Modifiers, Order, Pos2, Rect, Response, Sense, Stroke, UiBuilder,
+    ViewportCommand,
+};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 
+mod band;
+mod card;
+mod chrome;
+mod composer;
 mod linkcard;
-mod prefs;
+mod menu;
 mod select;
+mod settings_win;
+mod signin;
+mod toasts;
+mod widgets;
+
+use band::LiveState;
 use select::{Sel, SelPoint};
-use prefs::PrefsTab;
+use widgets::{Glyph, Tone};
 
 const MAX_ROWS: usize = 600;
 const MAX_HELD: usize = 2000;
 const PAD_X: f32 = 16.0;
-const LINE_H: f32 = 22.0;
+const LINE_H: f32 = 20.0;
 const EMOTE_H: f32 = 28.0;
-const BADGE: f32 = 18.0;
-const TEXT_SIZE: f32 = 13.5;
-const COMPOSER_H: f32 = 64.0;
+const BADGE: f32 = 20.0;
+const TEXT_SIZE: f32 = 14.0;
 
 // ---------- Layout of one line ----------
 
 enum ItemKind {
     Galley(Arc<Galley>),
-    Image { url: String, layers: Vec<(String, egui::Vec2)>, tip: Option<Arc<Tip>> },
-    Chip(Arc<Galley>),
-    /// A label with its own color: why a message stands out.
-    Tag(Arc<Galley>, Color32),
+    Image {
+        url: String,
+        layers: Vec<(String, egui::Vec2)>,
+        tip: Option<Arc<Tip>>,
+    },
+    /// A status tag: hue square with its glyph, then the label on bar.
+    Tag {
+        fill: Color32,
+        ink: Color32,
+        glyph: Glyph,
+        label: Arc<Galley>,
+    },
+    /// A small line icon, like the reply arrow.
     Icon(&'static str),
+    /// An activity row's 40 point square with its icon.
+    Square {
+        fill: Color32,
+        ink: Color32,
+        icon: &'static str,
+    },
+    /// The day divider's hairline.
+    Rule,
     Preview(Arc<linkcard::CardLayout>),
 }
 
-/// What clicking an item does.
-#[derive(Clone)]
 /// What the hover card shows for an emote, emoji or badge.
 struct Tip {
     name: String,
@@ -80,6 +105,7 @@ fn emoji(g: &str) -> Option<(String, String)> {
     Some((format!("{TWEMOJI}/{}.png", hex.join("-")), e.name().to_string()))
 }
 
+/// What clicking an item does.
 #[derive(Clone)]
 enum Hit {
     Name(String),
@@ -99,11 +125,15 @@ struct Layout {
     items: Vec<Item>,
     /// Laid out before some emote's size was known; redo once it is.
     provisional: Vec<String>,
-    /// The event card's background, relative to the row.
-    card: Option<Rect>,
 }
 
-/// Why a message stands out, each with its own color and label.
+impl Layout {
+    fn empty(width: f32) -> Self {
+        Self { width, height: 0.0, items: Vec::new(), provisional: Vec::new() }
+    }
+}
+
+/// Why a message stands out, each with its own tag.
 #[derive(Clone, Copy, PartialEq, Default)]
 enum Mark {
     #[default]
@@ -124,13 +154,16 @@ impl Mark {
             Mark::Restricted => Some("Restricted"),
         }
     }
-    fn color(self) -> Color32 {
+
+    /// The tag's square fill, its ink and its glyph.
+    fn look(self) -> (Color32, Color32, Glyph) {
+        let c = p();
         match self {
-            Mark::None => TEXT,
-            Mark::FirstStream => Color32::from_rgb(0x6c, 0xa8, 0xf0),
-            Mark::FirstEver => Color32::from_rgb(0xe6, 0xb4, 0x4c),
-            Mark::Suspicious => Color32::from_rgb(0xea, 0x8a, 0x4a),
-            Mark::Restricted => Color32::from_rgb(0xf5, 0x6a, 0x6e),
+            Mark::None => (c.barh, c.ink, Glyph::Dot),
+            Mark::FirstStream => (Hue::Blue.bright(), Hue::Blue.deep(), Glyph::Dot),
+            Mark::FirstEver => (Hue::Lilac.bright(), Hue::Lilac.deep(), Glyph::Dot),
+            Mark::Suspicious => (Hue::Sun.bright(), Hue::Sun.deep(), Glyph::Bang),
+            Mark::Restricted => (c.red, ON_RED, Glyph::Bang),
         }
     }
 }
@@ -146,6 +179,9 @@ struct Row {
 }
 
 impl Row {
+    fn new(seq: u64, ev: ChatEvent) -> Self {
+        Self { seq, ev, gone: false, layout: None, mark: Mark::None, faded: false }
+    }
     fn login(&self) -> Option<&str> {
         match &self.ev {
             ChatEvent::Msg { login, .. } => Some(login),
@@ -162,7 +198,9 @@ impl Row {
     /// "name: text" with emotes as their codes, for copying.
     fn plain(&self) -> String {
         match &self.ev {
-            ChatEvent::Msg { name, parts, .. } | ChatEvent::Event { name, parts, .. } => format!("{name}: {}", plain(parts)),
+            ChatEvent::Msg { name, parts, .. } => format!("{name}: {}", plain(parts)),
+            ChatEvent::Event { head, parts, .. } if parts.is_empty() => head.clone(),
+            ChatEvent::Event { head, parts, .. } => format!("{head}: {}", plain(parts)),
             ChatEvent::Sys { text } | ChatEvent::Divider { text } => text.clone(),
             _ => String::new(),
         }
@@ -192,6 +230,13 @@ fn clock(ms: u64) -> String {
     crate::settings::get().time_text(t)
 }
 
+/// What a row's layout needs to know beyond the row: people's name colours, for mentions, and
+/// who is in Shared Chat, for the tag.
+struct LayoutCx<'a> {
+    colors: &'a HashMap<String, String>,
+    shared: &'a [crate::live::Participant],
+}
+
 /// Lays out words, emotes and badges in lines that wrap at `right`.
 struct Flow<'a> {
     painter: &'a egui::Painter,
@@ -211,8 +256,14 @@ impl<'a> Flow<'a> {
         Self { painter, images, left, right, x: left, y, line: Vec::new(), items: Vec::new(), provisional: Vec::new(), dim: false }
     }
 
+    /// Ends the line. Lines are 20 tall: emotes reach past it (the spec's negative margins), so a
+    /// line of emotes is as tall as a line of words.
     fn break_line(&mut self) {
-        let h = self.line.iter().map(|i| i.rect.height() - 6.0).fold(LINE_H, f32::max);
+        let h = self
+            .line
+            .iter()
+            .map(|i| if matches!(i.kind, ItemKind::Image { .. }) { i.rect.height().min(LINE_H) } else { i.rect.height() })
+            .fold(LINE_H, f32::max);
         for mut it in self.line.drain(..) {
             let dy = self.y + (h - it.rect.height()) / 2.0 - it.rect.top();
             it.rect = it.rect.translate(vec2(0.0, dy));
@@ -233,11 +284,9 @@ impl<'a> Flow<'a> {
 
     fn galley(&mut self, g: Arc<Galley>, hit: Option<Hit>) {
         let size = g.size();
-        if size.x > self.right - self.left {
+        if size.x > self.right - self.left && self.x > self.left {
             // A word longer than the whole line: wrap it on its own.
-            if self.x > self.left {
-                self.break_line();
-            }
+            self.break_line();
         }
         self.place(size, ItemKind::Galley(g), hit, 0.0);
     }
@@ -245,18 +294,18 @@ impl<'a> Flow<'a> {
     fn text(&mut self, text: &str, format: TextFormat, hit: Option<Hit>) {
         // One galley per word (with its trailing space) so lines can wrap between words.
         let width = self.right - self.left;
+        let twemoji = crate::settings::get().twemoji;
         for word in text.split_inclusive(' ') {
-            // Emoji show as pictures, so every system shows them in color.
+            // Emoji show as pictures, so every system shows them in colour.
             let mut run = String::new();
             for g in unicode_segmentation::UnicodeSegmentation::graphemes(word, true) {
-                match emoji(g).filter(|_| crate::settings::get().twemoji) {
+                match emoji(g).filter(|_| twemoji) {
                     Some((url, name)) => {
                         if !run.is_empty() {
                             self.word(std::mem::take(&mut run), &format, width, hit.clone());
                         }
-                        let size = (format.font_id.size * 1.45).round();
                         let tip = Some(Arc::new(Tip { name, by: "Emoji".into(), big: url.clone() }));
-                        self.place(vec2(size, size), ItemKind::Image { url, layers: Vec::new(), tip }, hit.clone(), 1.0);
+                        self.place(vec2(20.0, 20.0), ItemKind::Image { url, layers: Vec::new(), tip }, hit.clone(), 1.0);
                     }
                     None => run.push_str(g),
                 }
@@ -269,7 +318,7 @@ impl<'a> Flow<'a> {
 
     fn word(&mut self, word: String, format: &TextFormat, width: f32, hit: Option<Hit>) {
         let mut job = LayoutJob::single_section(word, format.clone());
-        job.wrap.max_width = width;
+        job.wrap.max_width = width.max(1.0);
         job.wrap.break_anywhere = true;
         let g = self.painter.layout_job(job);
         self.galley(g, hit);
@@ -282,11 +331,12 @@ impl<'a> Flow<'a> {
 
     fn emote_size(&mut self, url: &str, w: u32, h: u32) -> egui::Vec2 {
         let eh = EMOTE_H * crate::settings::get().emote_scale();
+        let max_w = (self.right - self.left).max(eh);
         if w > 0 && h > 0 {
-            return vec2(eh * w as f32 / h as f32, eh);
+            return vec2((eh * w as f32 / h as f32).min(max_w), eh);
         }
         match self.images.get(url) {
-            Some(a) if a.size.y > 0.0 => vec2(eh * a.size.x / a.size.y, eh),
+            Some(a) if a.size.y > 0.0 => vec2((eh * a.size.x / a.size.y).min(max_w), eh),
             _ => {
                 self.provisional.push(url.to_string());
                 vec2(eh, eh)
@@ -306,26 +356,36 @@ fn fmt(font: egui::FontId, color: Color32) -> TextFormat {
     TextFormat { font_id: font, color, ..Default::default() }
 }
 
-fn layout_parts(flow: &mut Flow, parts: &[Part], color: Color32, gone: bool) {
+/// A name colour that reads on the paper of the theme in use.
+fn name_color(hex: &str) -> Color32 {
+    theme::readable(theme::parse_hex(hex))
+}
+
+fn layout_parts(flow: &mut Flow, parts: &[Part], color: Color32, gone: bool, cx: &LayoutCx) {
+    let c = p();
     let prefs = crate::settings::get();
-    let text_color = if gone { FAINT } else { color };
+    let text_color = if gone { c.muted } else { color };
     let strike = |mut f: TextFormat| {
         if gone {
-            f.strikethrough = Stroke::new(1.0, FAINT);
+            f.strikethrough = Stroke::new(1.0, c.muted);
         }
         f
     };
-    for p in parts {
-        match p {
-            Part::Text { v } => flow.text(v, strike(fmt(regular(TEXT_SIZE), text_color)), None),
+    for part in parts {
+        match part {
+            Part::Text { v } => flow.text(v, strike(fmt(theme::text(TEXT_SIZE), text_color)), None),
             Part::Mention { v, login } => {
-                let font = if prefs.bold_mentions { semibold(TEXT_SIZE) } else { regular(TEXT_SIZE) };
-                let c = if prefs.color_mentions && !gone { SAGE } else { text_color };
-                flow.text(v, strike(fmt(font, c)), Some(Hit::Name(login.clone())))
+                let font = if prefs.bold_mentions { text_sb(TEXT_SIZE) } else { theme::text(TEXT_SIZE) };
+                let col = match cx.colors.get(&login.to_lowercase()) {
+                    Some(hex) if prefs.color_mentions && !gone => name_color(hex),
+                    _ => text_color,
+                };
+                flow.text(v, strike(fmt(font, col)), Some(Hit::Name(login.clone())))
             }
             Part::Link { v, url } => {
-                let mut f = fmt(regular(TEXT_SIZE), if gone { FAINT } else { SAGE });
-                f.underline = Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xd6, 0xef, 0xc2, 100));
+                let blue = Hue::Blue.text();
+                let mut f = fmt(theme::text(TEXT_SIZE), if gone { c.muted } else { blue });
+                f.underline = Stroke::new(1.0, if gone { c.muted } else { blue.gamma_multiply(0.6) });
                 flow.text(v, strike(f), Some(Hit::Link(url.clone())));
             }
             Part::Emote { code, e, layers } => {
@@ -336,18 +396,14 @@ fn layout_parts(flow: &mut Flow, parts: &[Part], color: Color32, gone: bool) {
                         all.push_str(&l.code);
                     }
                     all.push(' ');
-                    flow.text(&all, strike(fmt(regular(TEXT_SIZE), text_color)), None);
+                    flow.text(&all, strike(fmt(theme::text(TEXT_SIZE), text_color)), None);
                     continue;
                 }
-                let tip = if prefs.hover_cards { Some(Arc::new(Tip { name: code.clone(), by: e.by.to_string(), big: big_url(&e.src, &e.srcset) })) } else { None };
+                let tip = prefs.hover_cards.then(|| Arc::new(Tip { name: code.clone(), by: e.by.to_string(), big: big_url(&e.src, &e.srcset) }));
                 let layers = layers.iter().map(|l| (l.e.src.clone(), vec2(l.e.w as f32, l.e.h as f32))).collect();
                 flow.dim = gone;
-                flow.emote(&e.src, e.w, e.h, layers, 0.0, tip);
+                flow.emote(&e.src, e.w, e.h, layers, if prefs.emote_gap { 4.0 } else { 0.0 }, tip);
                 flow.dim = false;
-                // Keep a normal space after an emote.
-                if prefs.emote_gap {
-                    flow.x += 4.0;
-                }
             }
         }
     }
@@ -389,51 +445,109 @@ fn shorten(parts: &[Part], n: usize) -> Vec<Part> {
     out
 }
 
-fn layout_row(row: &Row, width: f32, painter: &egui::Painter, images: &Images) -> Layout {
+/// A tag item: the hue square and a Headline 14 label on bar.
+fn tag_item(painter: &egui::Painter, fill: Color32, ink: Color32, glyph: Glyph, label: String) -> (egui::Vec2, ItemKind) {
+    let g = painter.layout_no_wrap(label, head(14.0), p().ink);
+    (vec2(24.0 + g.size().x + 16.0, 24.0), ItemKind::Tag { fill, ink, glyph, label: g })
+}
+
+/// The hue and icon of an activity row's square.
+fn activity_look(kind: &str, accent: Option<&str>) -> (Option<Hue>, &'static str) {
+    match kind {
+        "sub" => (Some(Hue::Lilac), "sstar"),
+        "gift" => (Some(Hue::Lilac), "sstar"),
+        "prime" => (Some(Hue::Lilac), "crown"),
+        "bits" => (Some(Hue::Sun), "gem"),
+        "raid" => (Some(Hue::Blue), "raid"),
+        "redemption" => (Some(Hue::Moss), "spark"),
+        "announcement" => (
+            Some(match accent {
+                Some("moss") => Hue::Moss,
+                Some("sun") => Hue::Sun,
+                Some("lilac") => Hue::Lilac,
+                _ => Hue::Blue,
+            }),
+            "mega",
+        ),
+        _ => (None, "info"),
+    }
+}
+
+fn layout_row(row: &Row, width: f32, painter: &egui::Painter, images: &Images, cx: &LayoutCx) -> Layout {
+    let c = p();
     let right = width - PAD_X;
     let prefs = crate::settings::get();
     if row.gone && prefs.hide_deleted && matches!(row.ev, ChatEvent::Msg { .. }) {
-        return Layout { width, height: 0.0, items: vec![], provisional: vec![], card: None };
+        return Layout::empty(width);
     }
+    let pad_y = if prefs.separators { 8.0 } else { 4.0 };
     match &row.ev {
-        ChatEvent::Msg { login, name, color, badges, parts, action, first, reply, ts, source, paid, .. } => {
-            let mut flow = Flow::new(painter, images, PAD_X, right, 3.0);
+        ChatEvent::Msg { login, name, color, badges, parts, action, reply, ts, source, paid, .. } => {
+            let mut items: Vec<Item> = Vec::new();
+            let mut y = pad_y;
             if let Some(r) = reply.as_ref().filter(|_| prefs.reply_context) {
-                let mut job = LayoutJob::single_section(format!("Replying to @{}: {}", r.name, r.body), fmt(regular(12.0), FAINT));
-                job.wrap.max_width = right - PAD_X - 22.0;
-                job.wrap.max_rows = 1;
-                job.wrap.break_anywhere = true;
-                let g = painter.layout_job(job);
-                flow.items.push(Item { rect: Rect::from_min_size(pos2(PAD_X + 2.0, flow.y + 3.0), vec2(12.0, 12.0)), kind: ItemKind::Icon("reply"), hit: None, dim: false });
-                flow.items.push(Item { rect: Rect::from_min_size(pos2(PAD_X + 22.0, flow.y), g.size()), kind: ItemKind::Galley(g), hit: None, dim: false });
-                flow.y += 18.0;
+                let x = PAD_X + 16.0 + 8.0;
+                let g = widgets::one_line(painter, format!("Replying to @{}: {}", r.name, r.body), theme::text(13.0), c.muted, right - x);
+                items.push(Item { rect: Rect::from_min_size(pos2(PAD_X, y + 2.0), vec2(16.0, 16.0)), kind: ItemKind::Icon("reply"), hit: None, dim: false });
+                items.push(Item {
+                    rect: Rect::from_min_size(pos2(x, y + (20.0 - g.size().y) / 2.0), g.size()),
+                    kind: ItemKind::Galley(g),
+                    hit: None,
+                    dim: false,
+                });
+                y += 20.0 + 4.0;
             }
-            if prefs.timestamps {
-                let ts = painter.layout_no_wrap(clock(*ts), mono(11.0), FAINT);
-                flow.place(ts.size(), ItemKind::Galley(ts), None, 6.0);
-            }
+            // Tags, 4 apart, wrapping when the window is narrow.
+            let mut tags: Vec<(egui::Vec2, ItemKind)> = Vec::new();
             if let Some(label) = row.mark.label() {
-                let g = painter.layout_no_wrap(label.to_string(), medium(11.0), row.mark.color());
-                flow.place(g.size() + vec2(12.0, 18.0 - g.size().y), ItemKind::Tag(g, row.mark.color()), None, 6.0);
+                let (fill, ink, glyph) = row.mark.look();
+                tags.push(tag_item(painter, fill, ink, glyph, label.to_string()));
             }
-            let chips = [(*first && row.mark == Mark::None).then(|| "First message".to_string()), source.clone().filter(|_| prefs.shared_badge), paid.as_ref().map(|p| format!("Hype Chat {p}"))];
-            for c in chips.into_iter().flatten() {
-                let g = painter.layout_no_wrap(c, medium(11.0), TEXT_2);
-                flow.place(g.size() + vec2(12.0, 18.0 - g.size().y), ItemKind::Chip(g), None, 6.0);
+            if let Some(src) = source.as_ref().filter(|_| prefs.shared_badge) {
+                let who = cx.shared.iter().find(|s| &s.id == src).map_or_else(|| "Shared Chat".to_string(), |s| s.name.clone());
+                tags.push(tag_item(painter, c.barh, c.ink, Glyph::Arrow, who));
+            }
+            if let Some(amount) = paid {
+                tags.push(tag_item(painter, Hue::Sun.bright(), Hue::Sun.deep(), Glyph::Icon("dollar"), format!("Hype Chat {amount}")));
+            }
+            if !tags.is_empty() {
+                let mut x = PAD_X;
+                for (size, kind) in tags {
+                    if x > PAD_X && x + size.x > right {
+                        x = PAD_X;
+                        y += 24.0 + 4.0;
+                    }
+                    items.push(Item { rect: Rect::from_min_size(pos2(x, y), size), kind, hit: None, dim: false });
+                    x += size.x + 4.0;
+                }
+                y += 24.0 + 4.0;
+            }
+            let mut flow = Flow::new(painter, images, PAD_X, right, y);
+            if prefs.timestamps {
+                let g = painter.layout_no_wrap(clock(*ts), mono(13.0), c.muted);
+                flow.place(g.size(), ItemKind::Galley(g), None, 8.0);
             }
             for b in badges.iter().filter(|b| badge_visible(&prefs, &b.title)) {
-                flow.place(vec2(BADGE, BADGE), ItemKind::Image { url: b.src.clone(), layers: Vec::new(), tip: Some(Arc::new(Tip { name: b.title.clone(), by: "Badge".into(), big: big_url(&b.src, &b.srcset) })) }, None, 4.0);
+                let tip = Some(Arc::new(Tip { name: b.title.clone(), by: "Badge".into(), big: big_url(&b.src, &b.srcset) }));
+                flow.place(vec2(BADGE, BADGE), ItemKind::Image { url: b.src.clone(), layers: Vec::new(), tip }, None, 4.0);
             }
-            let name_color = theme::parse_hex(color);
-            let g = painter.layout_no_wrap(name.clone(), bold(TEXT_SIZE), name_color);
+            let ncolor = name_color(color);
+            let g = painter.layout_no_wrap(name.clone(), text_sb(TEXT_SIZE), ncolor);
             flow.place(g.size(), ItemKind::Galley(g), Some(Hit::Name(login.clone())), 0.0);
-            if !*action {
-                let g = painter.layout_no_wrap(": ".into(), regular(TEXT_SIZE), TEXT);
-                flow.place(g.size(), ItemKind::Galley(g), None, 0.0);
+            if *action {
+                flow.x += 4.0;
             } else {
-                flow.x += 5.0;
+                let g = painter.layout_no_wrap(": ".into(), theme::text(TEXT_SIZE), c.ink);
+                flow.place(g.size(), ItemKind::Galley(g), None, 0.0);
             }
-            let body_color = if *action { name_color } else if (row_is_old(&row.ev) && prefs.dim_history) || row.faded { TEXT_2 } else { TEXT };
+            let old = matches!(row.ev, ChatEvent::Msg { old: true, .. });
+            let body = if *action {
+                ncolor
+            } else if (old && prefs.dim_history) || row.faded {
+                c.ink2
+            } else {
+                c.ink
+            };
             let cut;
             let shown: &[Part] = if row.gone && prefs.deleted_len > 0 {
                 cut = shorten(parts, prefs.deleted_len as usize);
@@ -441,65 +555,101 @@ fn layout_row(row: &Row, width: f32, painter: &egui::Painter, images: &Images) -
             } else {
                 parts
             };
-            layout_parts(&mut flow, shown, body_color, row.gone);
-            let (mut items, h, mut provisional) = flow.finish();
-            let mut height = h + 3.0;
+            layout_parts(&mut flow, shown, body, row.gone, cx);
+            let (more, h, mut provisional) = flow.finish();
+            items.extend(more);
+            let mut height = h + pad_y;
             if prefs.link_previews && prefs.link_mode == 1 && !row.gone {
                 if let Some((url, st)) = linkcard::first_link(images, &prefs, parts) {
                     match st {
-                        crate::links::State::Ready(p) => {
-                            let c = linkcard::build_card(painter, &p, &prefs, width - 2.0 * PAD_X);
-                            items.push(Item { rect: Rect::from_min_size(pos2(PAD_X, h + 2.0), c.size), kind: ItemKind::Preview(Arc::new(c)), hit: Some(Hit::Link(url)), dim: false });
-                            height = h + 2.0 + items.last().map_or(0.0, |i| i.rect.height()) + 6.0;
+                        crate::links::State::Ready(pv) => {
+                            let card = linkcard::build_card(painter, &pv, &prefs, width - 2.0 * PAD_X);
+                            let rect = Rect::from_min_size(pos2(PAD_X, h + 4.0), card.size);
+                            items.push(Item { rect, kind: ItemKind::Preview(Arc::new(card)), hit: Some(Hit::Link(url)), dim: false });
+                            height = rect.bottom() + pad_y;
                         }
                         crate::links::State::Loading => provisional.push(format!("link:{url}")),
                         crate::links::State::Failed(why) => {
-                            let g = painter.layout(format!("No preview: {why}"), regular(11.5), FAINT, width - 2.0 * PAD_X);
-                            items.push(Item { rect: Rect::from_min_size(pos2(PAD_X, h + 1.0), g.size()), kind: ItemKind::Galley(g.clone()), hit: None, dim: false });
-                            height = h + 1.0 + g.size().y + 4.0;
+                            let g = widgets::one_line(painter, format!("No preview: {why}"), theme::text(13.0), c.muted, width - 2.0 * PAD_X);
+                            let rect = Rect::from_min_size(pos2(PAD_X, h + 4.0), g.size());
+                            items.push(Item { rect, kind: ItemKind::Galley(g), hit: None, dim: false });
+                            height = rect.bottom() + pad_y;
                         }
                     }
                 }
             }
-            Layout { width, height, items, provisional, card: None }
+            Layout { width, height, items, provisional }
         }
-        ChatEvent::Event { head, login, name, color, badges, parts, accent, .. } => {
-            let (l, r) = (8.0 + 10.0, width - 8.0 - 10.0);
-            let mut flow = Flow::new(painter, images, l, r, 4.0 + 8.0);
-            let head_color = accent.as_deref().map_or(TEXT, theme::parse_hex);
-            let g = painter.layout(head.clone(), semibold(13.0), head_color, r - l);
-            flow.items.push(Item { rect: Rect::from_min_size(pos2(l, flow.y), g.size()), kind: ItemKind::Galley(g.clone()), hit: None, dim: false });
-            flow.y += g.size().y.max(20.0) + 2.0;
-            if !parts.is_empty() {
-                for b in badges {
-                    flow.place(vec2(BADGE, BADGE), ItemKind::Image { url: b.src.clone(), layers: Vec::new(), tip: Some(Arc::new(Tip { name: b.title.clone(), by: "Badge".into(), big: big_url(&b.src, &b.srcset) })) }, None, 4.0);
-                }
-                let g = painter.layout_no_wrap(name.clone(), bold(TEXT_SIZE), theme::parse_hex(color));
-                flow.place(g.size(), ItemKind::Galley(g), Some(Hit::Name(login.clone())), 0.0);
-                let g = painter.layout_no_wrap(": ".into(), regular(TEXT_SIZE), TEXT);
-                flow.place(g.size(), ItemKind::Galley(g), None, 0.0);
-                layout_parts(&mut flow, parts, TEXT, row.gone);
+        ChatEvent::Event { head: title, login, name, color, parts, accent, kind, amount, .. } => {
+            let (hue, icon) = activity_look(kind, accent.as_deref());
+            let (fill, ink) = hue.map_or((c.bar, c.ink2), |h| (h.bright(), h.deep()));
+            let mut items =
+                vec![Item { rect: Rect::from_min_size(pos2(PAD_X, 8.0), vec2(40.0, 40.0)), kind: ItemKind::Square { fill, ink, icon }, hit: None, dim: false }];
+            let x = PAD_X + 40.0 + 16.0;
+            let mut r = right;
+            if let Some(a) = amount {
+                let g = painter.layout_no_wrap(a.clone(), mono_m(14.0), c.ink);
+                r = right - g.size().x - 8.0;
+                items.push(Item {
+                    rect: Rect::from_min_size(pos2(right - g.size().x, 8.0 + (20.0 - g.size().y) / 2.0), g.size()),
+                    kind: ItemKind::Galley(g),
+                    hit: None,
+                    dim: false,
+                });
             }
-            let (items, h, provisional) = flow.finish();
-            let card = Rect::from_min_max(pos2(8.0, 4.0), pos2(width - 8.0, h + 8.0));
-            Layout { width, height: h + 8.0 + 4.0, items, provisional, card: Some(card) }
+            let mut job = LayoutJob::single_section(title.clone(), fmt(text_sb(TEXT_SIZE), c.ink));
+            job.wrap.max_width = (r - x).max(1.0);
+            job.wrap.break_anywhere = true;
+            let g = painter.layout_job(job);
+            let th = (g.size().y).max(20.0);
+            // The title names the person; a click on it opens their card.
+            let hit = (!login.is_empty()).then(|| Hit::Name(login.clone()));
+            items.push(Item {
+                rect: Rect::from_min_size(pos2(x, 8.0 + (20.0 - g.size().y.min(20.0)) / 2.0), g.size()),
+                kind: ItemKind::Galley(g),
+                hit,
+                dim: false,
+            });
+            let mut text_h = th;
+            let mut provisional = Vec::new();
+            if !parts.is_empty() {
+                let mut flow = Flow::new(painter, images, x, r, 8.0 + th);
+                if !name.is_empty() && !title.contains(name.as_str()) {
+                    let g = painter.layout_no_wrap(name.clone(), text_sb(TEXT_SIZE), name_color(color));
+                    flow.place(g.size(), ItemKind::Galley(g), Some(Hit::Name(login.clone())), 0.0);
+                    let g = painter.layout_no_wrap(": ".into(), theme::text(TEXT_SIZE), c.ink);
+                    flow.place(g.size(), ItemKind::Galley(g), None, 0.0);
+                }
+                layout_parts(&mut flow, parts, c.ink, row.gone, cx);
+                let (more, h, prov) = flow.finish();
+                items.extend(more);
+                provisional = prov;
+                text_h = h - 8.0;
+            }
+            Layout { width, height: 8.0 + text_h.max(40.0) + 8.0, items, provisional }
         }
         ChatEvent::Sys { text } => {
-            let g = painter.layout(text.clone(), regular(12.5), MUTED, width - 2.0 * PAD_X);
-            let h = g.size().y + 6.0;
-            Layout { width, height: h, items: vec![Item { rect: Rect::from_min_size(pos2(PAD_X, 3.0), g.size()), kind: ItemKind::Galley(g), hit: None, dim: false }], provisional: vec![], card: None }
+            let mut job = LayoutJob::single_section(text.clone(), fmt(theme::text(13.0), c.muted));
+            job.wrap.max_width = (width - 2.0 * PAD_X).max(1.0);
+            let g = painter.layout_job(job);
+            let rect = Rect::from_min_size(pos2(PAD_X, 4.0), g.size());
+            Layout {
+                width,
+                height: g.size().y.max(20.0) + 8.0,
+                items: vec![Item { rect, kind: ItemKind::Galley(g), hit: None, dim: false }],
+                provisional: vec![],
+            }
         }
         ChatEvent::Divider { text } => {
-            let g = painter.layout_no_wrap(text.clone(), regular(12.0), FAINT);
-            let x = (width - g.size().x) / 2.0;
-            Layout { width, height: 34.0, items: vec![Item { rect: Rect::from_min_size(pos2(x, 9.0), g.size()), kind: ItemKind::Galley(g), hit: None, dim: false }], provisional: vec![], card: None }
+            let g = painter.layout_no_wrap(text.clone(), text_m(12.0), c.muted);
+            let label = Rect::from_min_size(pos2(PAD_X, 16.0), g.size());
+            let rule = Rect::from_min_max(pos2(label.right() + 8.0, label.center().y - 0.5), pos2(right, label.center().y + 0.5));
+            let items =
+                vec![Item { rect: label, kind: ItemKind::Galley(g), hit: None, dim: false }, Item { rect: rule, kind: ItemKind::Rule, hit: None, dim: false }];
+            Layout { width, height: 16.0 + 16.0 + 8.0, items, provisional: vec![] }
         }
-        _ => Layout { width, height: 0.0, items: vec![], provisional: vec![], card: None },
+        _ => Layout::empty(width),
     }
-}
-
-fn row_is_old(ev: &ChatEvent) -> bool {
-    matches!(ev, ChatEvent::Msg { old: true, .. })
 }
 
 // ---------- The app ----------
@@ -524,14 +674,14 @@ struct RowsOut {
 }
 
 /// Lays out the rows that are new or changed.
-fn lay_out(images: &Images, rows: &mut VecDeque<Row>, width: f32, painter: &egui::Painter) {
+fn lay_out(images: &Images, rows: &mut VecDeque<Row>, width: f32, painter: &egui::Painter, cx: &LayoutCx) {
     for r in rows {
         if let Some(l) = &r.layout {
             if l.width == width && (l.provisional.is_empty() || !l.provisional.iter().any(|u| images.ready(u))) {
                 continue;
             }
         }
-        r.layout = Some(layout_row(r, width, painter, images));
+        r.layout = Some(layout_row(r, width, painter, images, cx));
     }
 }
 
@@ -544,7 +694,7 @@ struct ScrollMem {
 
 /// Scrolling down to within this many points of the bottom picks following back up, so a scroll
 /// that lands a little short while a burst of messages comes in still counts as back at live chat.
-const FOLLOW_SLOP: f32 = LINE_H;
+const FOLLOW_SLOP: f32 = 22.0;
 
 impl ScrollMem {
     /// Applies this frame's scrolling, `step` points up (negative is down), to a list that can
@@ -590,53 +740,15 @@ fn app_scrolled(ui: &mut egui::Ui) {
     k.decay_time = 0.0;
 }
 
-struct Toast {
-    text: String,
-    bad: bool,
-    until: f64,
-}
-
-struct Card {
-    login: String,
-    at: Pos2,
-    ban_armed_until: f64,
-    /// This person's messages, newest last, drawn like the main chat.
-    rows: VecDeque<Row>,
-    profile: Option<Profile>,
-    notes_open: bool,
-    jump: bool,
-    width: f32,
-}
-
-/// The right-click menu on a message.
-struct CtxMenu {
-    seq: u64,
-    at: Pos2,
-    open: MenuOpen,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum MenuOpen {
-    None,
-    Moderate,
-    Pin,
-}
-
-struct Completion {
-    start: usize,
-    after: String,
-    options: Vec<String>,
-    i: usize,
-}
-
 pub struct App {
     rt: tokio::runtime::Handle,
     backend: Arc<Backend>,
     rx: Receiver<Event>,
     images: Images,
-    icons: Icons,
     screen: Screen,
     me: Option<User>,
+    /// The signed-in account's avatar and name, for Settings > Account.
+    me_profile: Option<Profile>,
     rows: VecDeque<Row>,
     held: VecDeque<Row>,
     seq: u64,
@@ -649,20 +761,23 @@ pub struct App {
     at_bottom: bool,
     jump: bool,
     loading: bool,
-    ctx_menu: Option<CtxMenu>,
+    ctx_menu: Option<menu::CtxMenu>,
     menu_rect: Option<Rect>,
-    card: Option<Card>,
-    /// Everyone's messages this session, newest last, for the user card to scroll back through.
+    card: Option<card::Card>,
+    /// Everyone's messages this session, newest last, for the person's card to scroll back through.
     history: HashMap<String, VecDeque<ChatEvent>>,
     /// Logins that already chatted this stream, and those Twitch flagged.
     chatted: HashSet<String>,
     flagged: HashMap<String, Mark>,
-    prefs_open: Option<PrefsTab>,
-    prefs_draft: crate::settings::Settings,
-    /// The link under the pointer this frame, and the one a hover card is waiting on (with since when).
+    /// Name colours by login, for coloured mentions.
+    name_colors: HashMap<String, String>,
+    settings_open: Option<settings_win::Section>,
+    settings_query: String,
     sel: Option<Sel>,
-    /// What is wrong with the Twitch account or connection, shown as a banner with ways out.
+    /// What is wrong with the Twitch account or connection, shown as a notice with ways out.
     problem: Option<(Problem, String)>,
+    /// Reconnect chat was pressed and chat is not back yet.
+    retrying: bool,
     reconnecting: bool,
     link_seen: Option<(String, Rect)>,
     link_hover: Option<(String, f64)>,
@@ -670,116 +785,45 @@ pub struct App {
     reply: Option<(String, String)>,
     sent: Vec<String>,
     sent_at: Option<usize>,
-    completion: Option<Completion>,
-    emote_codes: Vec<String>,
+    completion: Option<composer::Completion>,
+    picker: composer::Picker,
+    picker_emotes: Vec<PickEmote>,
+    recent_picks: Vec<String>,
     recent_names: Vec<String>,
-    toasts: Vec<Toast>,
+    toasts: Vec<toasts::Toast>,
+    toast_seq: u64,
     update: Option<String>,
+    /// The version the update toast was shown for, so it shows once.
+    update_toasted: Option<String>,
     updating: bool,
+    /// When the person last pressed Check now, in egui seconds.
+    checked_at: Option<f64>,
     pinned: bool,
-    menu: bool,
     saved_client_id: String,
     focus_composer: bool,
-    pending_codes: Option<std::sync::mpsc::Receiver<Vec<String>>>,
+    pending_emotes: Option<Receiver<Vec<PickEmote>>>,
     live: LiveState,
-}
-
-/// Hype train, poll, prediction, Shared Chat and the pinned message, shown above chat.
-#[derive(Default)]
-struct LiveState {
-    /// Each with the time (ms since 1970) it stops showing.
-    train: Option<(HypeTrain, u64)>,
-    poll: Option<(Poll, u64)>,
-    prediction: Option<(Prediction, u64)>,
-    shared: Vec<Participant>,
-    pin: Option<Pin>,
-    dismissed: HashSet<String>,
-    /// Folded by hand, and cards the person folded or opened by hand.
-    collapsed: HashSet<String>,
-    touched: HashSet<String>,
-}
-
-struct Pin {
-    name: String,
-    color: Color32,
-    text: String,
-    /// Ms since 1970 when it comes down by itself; None stays until unpinned.
-    until: Option<u64>,
-}
-
-fn wall_ms() -> u64 {
-    chrono::Utc::now().timestamp_millis().max(0) as u64
-}
-
-/// "4:05" for time left; "0:00" once it has passed.
-fn left(until_ms: u64, now_ms: u64) -> String {
-    let s = until_ms.saturating_sub(now_ms).div_ceil(1000);
-    format!("{}:{:02}", s / 60, s % 60)
-}
-
-fn num(n: u64) -> String {
-    match n {
-        0..=9_999 => n.to_string(),
-        10_000..=999_999 => format!("{:.1}K", n as f64 / 1000.0).replace(".0K", "K"),
-        _ => format!("{:.1}M", n as f64 / 1_000_000.0).replace(".0M", "M"),
-    }
-}
-
-fn plural(n: u64, one: &str, many: &str) -> String {
-    format!("{} {}", num(n), if n == 1 { one } else { many })
-}
-
-struct CardSpec {
-    key: String,
-    title: String,
-    title_color: Color32,
-    /// Time left, top right.
-    right: String,
-    body: Vec<Block>,
-    dismiss: &'static str,
-}
-
-impl CardSpec {
-    fn new(key: &str, title: String, title_color: Color32) -> Self {
-        Self { key: key.to_string(), title, title_color, right: String::new(), body: Vec::new(), dismiss: "Hide" }
-    }
-}
-
-enum Block {
-    Line(String, Color32),
-    Job(LayoutJob),
-    Progress { frac: f32, fill: Color32 },
-    Choice { title: String, value: String, frac: f32, fill: Color32, lead: bool },
-}
-
-fn join_names(names: &[&str]) -> String {
-    match names {
-        [] => String::new(),
-        [a] => a.to_string(),
-        [a, b] => format!("{a} and {b}"),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    }
-}
-
-const BLUE: Color32 = Color32::from_rgb(0x8f, 0xb8, 0xff);
-const PINK: Color32 = Color32::from_rgb(0xf5, 0xa3, 0xc7);
-
-fn train_tint(k: TrainKind) -> Color32 {
-    match k {
-        TrainKind::Regular => TEXT_2,
-        TrainKind::GoldenKappa => Color32::from_rgb(0xf2, 0xc9, 0x4c),
-        TrainKind::Treasure => Color32::from_rgb(0xf5, 0xb3, 0x6b),
-        TrainKind::Mythic => Color32::from_rgb(0x8f, 0xdc, 0xf0),
-    }
+    /// The settings and theme the rows were laid out with.
+    shown_settings: Option<Arc<crate::settings::Settings>>,
+    shown_dark: Option<bool>,
 }
 
 const PINNED_KEY: &str = "pinned";
 const SETTINGS_KEY: &str = "settings";
 const CLIENT_KEY: &str = "client-id";
+const RECENT_KEY: &str = "recent-emotes";
+
+/// Whether the window draws dark: the setting, or the system's when it follows the system.
+fn wants_dark(ctx: &egui::Context, theme_setting: u8) -> bool {
+    match theme_setting {
+        0 => true,
+        1 => false,
+        _ => ctx.system_theme().is_none_or(|t| t == egui::Theme::Dark),
+    }
+}
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, rt: tokio::runtime::Handle) -> Self {
-        theme::install(&cc.egui_ctx);
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = cc.egui_ctx.clone();
         let notify: crate::ui_events::Notify = Arc::new(move |e| {
@@ -792,6 +836,15 @@ impl App {
             crate::settings::load(&json);
         }
         let saved_client_id = cc.storage.and_then(|s| s.get_string(CLIENT_KEY)).unwrap_or_default();
+        let recent_picks = cc
+            .storage
+            .and_then(|s| s.get_string(RECENT_KEY))
+            .map(|s| s.lines().filter(|l| !l.is_empty()).take(24).map(str::to_string).collect())
+            .unwrap_or_default();
+        theme::install_fonts(&cc.egui_ctx);
+        let prefs = crate::settings::get();
+        theme::set_reduce_motion(prefs.reduce_motion);
+        theme::apply(&cc.egui_ctx, wants_dark(&cc.egui_ctx, prefs.theme));
         if pinned {
             cc.egui_ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
         }
@@ -808,12 +861,12 @@ impl App {
         }
         Self {
             images: Images::new(cc.egui_ctx.clone(), rt.clone()),
-            icons: Icons::load(&cc.egui_ctx),
             rt,
             backend,
             rx,
             screen: Screen::Starting,
             me: None,
+            me_profile: None,
             rows: VecDeque::new(),
             held: VecDeque::new(),
             seq: 0,
@@ -830,10 +883,12 @@ impl App {
             history: HashMap::new(),
             chatted: HashSet::new(),
             flagged: HashMap::new(),
-            prefs_open: None,
-            prefs_draft: crate::settings::get().as_ref().clone(),
+            name_colors: HashMap::new(),
+            settings_open: None,
+            settings_query: String::new(),
             sel: None,
             problem: None,
+            retrying: false,
             reconnecting: false,
             link_seen: None,
             link_hover: None,
@@ -842,25 +897,23 @@ impl App {
             sent: Vec::new(),
             sent_at: None,
             completion: None,
-            emote_codes: Vec::new(),
+            picker: composer::Picker::default(),
+            picker_emotes: Vec::new(),
+            recent_picks,
             recent_names: Vec::new(),
             toasts: Vec::new(),
+            toast_seq: 0,
             update: None,
+            update_toasted: None,
             updating: false,
+            checked_at: None,
             pinned,
-            menu: false,
             saved_client_id,
             focus_composer: false,
-            pending_codes: None,
+            pending_emotes: None,
             live: LiveState::default(),
-        }
-    }
-
-    fn toast(&mut self, ctx: &egui::Context, text: impl Into<String>, bad: bool) {
-        let now = ctx.input(|i| i.time);
-        self.toasts.push(Toast { text: text.into(), bad, until: now + if bad { 5.0 } else { 2.6 } });
-        if self.toasts.len() > 4 {
-            self.toasts.remove(0);
+            shown_settings: None,
+            shown_dark: None,
         }
     }
 
@@ -883,11 +936,74 @@ impl App {
         });
     }
 
+    fn sign_out(&mut self) {
+        self.problem = None;
+        self.retrying = false;
+        let b = self.backend.clone();
+        self.spawn(async move { b.sign_out().await });
+    }
+
+    /// Signs out and straight back in, so Twitch asks for every permission again.
+    fn reconnect_account(&mut self) {
+        self.reconnecting = true;
+        self.problem = None;
+        let b = self.backend.clone();
+        self.spawn(async move { b.sign_out().await });
+    }
+
+    fn reconnect_chat(&mut self) {
+        self.problem = None;
+        self.retrying = true;
+        let b = self.backend.clone();
+        self.spawn(async move { b.reconnect_chat().await });
+    }
+
+    fn toggle_settings(&mut self) {
+        self.settings_open = match self.settings_open {
+            Some(_) => None,
+            None => Some(settings_win::Section::General),
+        };
+    }
+
+    /// Lays everything out again after a theme or setting change.
+    fn relayout_all(&mut self) {
+        for r in self.rows.iter_mut().chain(self.held.iter_mut()) {
+            r.layout = None;
+        }
+        if let Some(c) = &mut self.card {
+            for r in &mut c.rows {
+                r.layout = None;
+            }
+        }
+    }
+
+    /// Follows the theme setting (and the system theme) and redoes layouts when settings change.
+    fn sync_settings(&mut self, ctx: &egui::Context) {
+        let s = crate::settings::get();
+        let dark = wants_dark(ctx, s.theme);
+        let changed = self.shown_settings.as_ref().is_none_or(|old| !Arc::ptr_eq(old, &s));
+        if self.shown_dark != Some(dark) {
+            theme::apply(ctx, dark);
+            self.shown_dark = Some(dark);
+            self.relayout_all();
+        }
+        if changed {
+            theme::set_reduce_motion(s.reduce_motion);
+            if self.shown_settings.is_some() {
+                self.relayout_all();
+            }
+            self.shown_settings = Some(s);
+        }
+    }
+
     fn drain_events(&mut self, ctx: &egui::Context) {
         while let Ok(ev) = self.rx.try_recv() {
             match ev {
                 Event::SignedIn(user) => {
+                    let (b, login) = (self.backend.clone(), user.login.clone());
+                    self.spawn(async move { b.load_profile(login).await });
                     self.me = Some(user);
+                    self.me_profile = None;
                     self.screen = Screen::Chat;
                     self.rows.clear();
                     self.held.clear();
@@ -902,18 +1018,25 @@ impl App {
                         Problem::Scopes => 2,
                         Problem::Offline => 1,
                     };
+                    self.retrying = false;
                     if self.problem.as_ref().is_none_or(|(k, _)| rank(kind) >= rank(*k)) {
                         self.problem = Some((kind, text));
                     }
                 }
                 Event::ProblemGone => {
+                    self.retrying = false;
                     if self.problem.as_ref().is_some_and(|(k, _)| *k == Problem::Offline) {
                         self.problem = None;
                     }
                 }
                 Event::SignedOut { suggested_client_id } => {
                     self.me = None;
+                    self.me_profile = None;
                     self.problem = None;
+                    self.retrying = false;
+                    self.card = None;
+                    self.ctx_menu = None;
+                    self.picker.open = false;
                     let suggested = suggested_client_id.unwrap_or_default();
                     let client_id = if self.saved_client_id.is_empty() { suggested.clone() } else { self.saved_client_id.clone() };
                     let prefilled = self.saved_client_id.is_empty() && !suggested.is_empty();
@@ -940,14 +1063,15 @@ impl App {
                 }
                 Event::ChatReady => {
                     self.loading = false;
+                    self.retrying = false;
                     let b = self.backend.clone();
                     let (tx, rx) = std::sync::mpsc::channel();
                     let c = ctx.clone();
                     self.spawn(async move {
-                        let _ = tx.send(b.emote_codes().await);
+                        let _ = tx.send(b.picker_emotes().await);
                         c.request_repaint();
                     });
-                    self.pending_codes = Some(rx);
+                    self.pending_emotes = Some(rx);
                 }
                 Event::Chat(batch) => {
                     self.loading = false;
@@ -956,9 +1080,25 @@ impl App {
                     }
                 }
                 Event::Toast { text, bad } => self.toast(ctx, text, bad),
-                Event::UpdateReady(v) => self.update = Some(v),
+                Event::UpdateReady(v) => {
+                    if self.update_toasted.as_deref() != Some(v.as_str()) {
+                        self.update_toasted = Some(v.clone());
+                        self.push_toast(
+                            ctx,
+                            format!("Sylva Chat {v} is ready"),
+                            Some("dl"),
+                            Some(Hue::Moss),
+                            false,
+                            Some(("Restart to update", toasts::ToastAction::RestartToUpdate)),
+                        );
+                    }
+                    self.update = Some(v);
+                }
                 Event::Live(l) => self.live_event(l),
                 Event::Profile(p) => {
+                    if self.me.as_ref().is_some_and(|m| m.login == p.login) {
+                        self.me_profile = Some(p.clone());
+                    }
                     if let Some(c) = &mut self.card {
                         if c.login == p.login {
                             c.profile = Some(p);
@@ -967,10 +1107,10 @@ impl App {
                 }
             }
         }
-        if let Some(rx) = &self.pending_codes {
-            if let Ok(codes) = rx.try_recv() {
-                self.emote_codes = codes;
-                self.pending_codes = None;
+        if let Some(rx) = &self.pending_emotes {
+            if let Ok(list) = rx.try_recv() {
+                self.picker_emotes = list;
+                self.pending_emotes = None;
             }
         }
     }
@@ -996,13 +1136,21 @@ impl App {
                     self.flagged.insert(login.clone(), m);
                 }
                 // The line this arrives with is already in chat: mark that person's latest.
-                if let Some(r) = self.rows.iter_mut().chain(self.held.iter_mut()).rev().find(|r| r.login() == Some(login.as_str()) && matches!(r.ev, ChatEvent::Msg { .. })) {
-                    r.mark = m;
-                    r.layout = None;
+                if prefs.hl_suspicious && !prefs.no_highlight.contains(login.as_str()) {
+                    if let Some(r) = self
+                        .rows
+                        .iter_mut()
+                        .chain(self.held.iter_mut())
+                        .rev()
+                        .find(|r| r.login() == Some(login.as_str()) && matches!(r.ev, ChatEvent::Msg { .. }))
+                    {
+                        r.mark = m;
+                        r.layout = None;
+                    }
                 }
                 return;
             }
-            ChatEvent::Msg { login, parts, old, first, id, .. } => {
+            ChatEvent::Msg { login, parts, old, first, color, .. } => {
                 let blocked = prefs.is_blocked(login);
                 if blocked && !prefs.show_blocked {
                     return;
@@ -1035,7 +1183,10 @@ impl App {
                     }
                 }
                 self.chatted.insert(login.clone());
-                let _ = id;
+                if self.name_colors.len() > 5000 {
+                    self.name_colors.clear();
+                }
+                self.name_colors.insert(login.to_lowercase(), color.clone());
                 // Keep each person's messages for their card.
                 let limit = prefs.usercard_limit.max(1) as usize;
                 let who = login.clone();
@@ -1046,7 +1197,7 @@ impl App {
                 }
                 if let Some(c) = self.card.as_mut().filter(|c| c.login == who) {
                     self.seq += 1;
-                    c.rows.push_back(Row { seq: self.seq, ev: ev.clone(), gone: false, layout: None, mark: Mark::None, faded: false });
+                    c.rows.push_back(Row::new(self.seq, ev.clone()));
                     if c.rows.len() > limit {
                         c.rows.pop_front();
                     }
@@ -1096,7 +1247,7 @@ impl App {
             _ => {}
         }
         self.seq += 1;
-        self.held.push_back(Row { seq: self.seq, ev, gone: false, layout: None, mark, faded });
+        self.held.push_back(Row { mark, faded, ..Row::new(self.seq, ev) });
         if self.held.len() > MAX_HELD {
             self.held.pop_front();
         }
@@ -1120,331 +1271,83 @@ impl App {
         }
     }
 
-    // ---------- Title bar ----------
+    // ---------- Notices ----------
 
-    /// A small square button with an icon and a tooltip.
-    fn icon_button(&self, ui: &mut egui::Ui, icon: &str, tip: &str, on: bool) -> Response {
-        let (rect, resp) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
-        let resp = resp.on_hover_text(tip);
-        ui.painter().rect_filled(rect, R_CONTROL, if on { SAGE } else if resp.hovered() { BTN_IN_HOVER } else { BTN_IN });
-        ui.painter().image(self.icons.get(icon).id(), Rect::from_center_size(rect.center(), vec2(14.0, 14.0)), uv(), if on { ON_SAGE } else { TEXT });
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        }
-        resp
-    }
-
-    fn win_button(&self, ui: &mut egui::Ui, rect: Rect, icon: &str, danger: bool, pressed: bool, tip: &str) -> Response {
-        let r = ui.interact(rect, ui.scope_id().with(("wb", icon)), Sense::click()).on_hover_text(tip);
-        let bg = if r.hovered() && danger {
-            DANGER_SOLID
-        } else if r.hovered() || pressed {
-            BTN
-        } else {
-            Color32::TRANSPARENT
+    /// The notice under the channel row when Twitch can't be reached, the sign-in was lost or a
+    /// permission is missing. Returns the height it takes.
+    fn notice(&mut self, ui: &mut egui::Ui, rect: Rect) -> f32 {
+        let c = p();
+        let (icon, ink, title, body, keys): (&str, Color32, &str, String, &[(&str, u8)]) = match (&self.problem, self.retrying) {
+            (_, true) => ("refresh", Hue::Lilac.text(), "Reconnecting to Twitch", "Chat comes back by itself once Twitch answers.".into(), &[]),
+            (Some((Problem::Offline, t)), _) => ("warn", Hue::Sun.text(), "Can't reach Twitch", t.clone(), &[("Reconnect chat", 0), ("Sign out", 1)]),
+            (Some((Problem::Rejected, t)), _) => ("alert", c.danger, "Twitch signed you out", t.clone(), &[("Reconnect account", 2), ("Sign out", 1)]),
+            (Some((Problem::Scopes, t)), _) => {
+                ("info", Hue::Lilac.text(), "Sylva Chat needs more permissions", t.clone(), &[("Reconnect account", 2), ("Sign out", 1), ("Dismiss", 3)])
+            }
+            (None, false) => return 0.0,
         };
-        ui.painter().rect_filled(rect, R_CONTROL, bg);
-        let tint = if r.hovered() || pressed { if danger { Color32::WHITE } else { TEXT } } else { MUTED };
-        let s = 13.0;
-        ui.painter().image(self.icons.get(icon).id(), Rect::from_center_size(rect.center(), vec2(s, s)), uv(), tint);
-        if r.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        }
-        r
-    }
-
-    fn titlebar(&mut self, ui: &mut egui::Ui, rect: Rect) {
-        let ctx = ui.ctx().clone();
-        let p = ui.painter().clone();
-        // Drag anywhere that is not a button.
-        let drag = ui.interact(rect, Id::unique("titlebar"), Sense::click_and_drag());
-        if drag.double_clicked() {
-            let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-            ctx.send_viewport_cmd(ViewportCommand::Maximized(!max));
-        } else if drag.drag_started_by(egui::PointerButton::Primary) {
-            ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-        }
-        let mut x = rect.left() + 16.0;
-        let cy = rect.center().y;
-        p.image(self.icons.get("leaf").id(), Rect::from_min_size(pos2(x, cy - 11.0), vec2(16.0, 22.0)), uv(), Color32::WHITE);
-        x += 25.0;
-        let g = p.layout_no_wrap("Sylva Chat".into(), semibold(14.0), TEXT);
-        p.galley(pos2(x, cy - g.size().y / 2.0), g.clone(), TEXT);
-        x += g.size().x + 9.0;
-        if let (Some(me), Screen::Chat) = (&self.me, &self.screen) {
-            let g = p.layout_no_wrap(format!("#{}", me.login), mono(12.5), SAGE);
-            let tag = Rect::from_min_size(pos2(x, cy - 12.0), vec2(g.size().x + 16.0, 24.0));
-            p.rect_filled(tag, R_CONTROL, TAG_BG);
-            p.galley(pos2(x + 8.0, cy - g.size().y / 2.0), g, SAGE);
-        }
-
-        // Right side, from the right edge inwards.
-        let mut r = rect.right() - 8.0;
-        let mut button = |w: f32| {
-            r -= w;
-            let b = Rect::from_min_size(pos2(r, cy - 15.0), vec2(w, 30.0));
-            r -= 2.0;
-            b
-        };
-        let close = button(36.0);
-        let max = button(36.0);
-        let min = button(36.0);
-        r -= 6.0;
-        if self.win_button(ui, close, "x", true, false, "Close").clicked() {
-            ctx.send_viewport_cmd(ViewportCommand::Close);
-        }
-        if self.win_button(ui, max, "square", false, false, "Maximize").clicked() {
-            let m = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-            ctx.send_viewport_cmd(ViewportCommand::Maximized(!m));
-        }
-        if self.win_button(ui, min, "minus", false, false, "Minimize").clicked() {
-            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
-        }
-        let mut button = |w: f32| {
-            r -= w;
-            let b = Rect::from_min_size(pos2(r, cy - 15.0), vec2(w, 30.0));
-            r -= 2.0;
-            b
-        };
-        if matches!(self.screen, Screen::Chat) {
-            let acct = button(36.0);
-            let resp = self.win_button(ui, acct, "user", false, self.menu, "Account");
-            if resp.clicked() {
-                self.menu = !self.menu;
-            }
-        }
-        let pin = button(36.0);
-        if self.win_button(ui, pin, "pin", false, self.pinned, if self.pinned { "Stop keeping on top" } else { "Keep on top" }).clicked() {
-            self.pinned = !self.pinned;
-            let level = if self.pinned { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal };
-            ctx.send_viewport_cmd(ViewportCommand::WindowLevel(level));
-        }
-        if let Some(v) = self.update.clone() {
-            let g = p.layout_no_wrap("Update".into(), medium(12.5), TEXT);
-            let w = g.size().x + 14.0 + 7.0 + 20.0;
-            let b = button(w);
-            let resp = ui.interact(b, Id::unique("update-btn"), Sense::click()).on_hover_text(format!("Sylva Chat {v} is ready"));
-            p.rect_filled(b, R_CONTROL, if resp.hovered() { BTN } else { Color32::TRANSPARENT });
-            p.image(self.icons.get("update").id(), Rect::from_min_size(pos2(b.left() + 10.0, cy - 7.0), vec2(14.0, 14.0)), uv(), if resp.hovered() { TEXT } else { MUTED });
-            p.galley(pos2(b.left() + 31.0, cy - g.size().y / 2.0), g, TEXT);
-            if resp.clicked() && !self.updating {
-                self.updating = true;
-                let bk = self.backend.clone();
-                self.spawn(async move { bk.install_update().await });
-            }
-        }
-    }
-
-    fn account_menu(&mut self, ctx: &egui::Context, anchor: Pos2) {
-        if !self.menu {
-            return;
-        }
-        let login = self.me.as_ref().map(|m| m.login.clone()).unwrap_or_default();
-        let area = egui::Area::new(Id::unique("menu")).order(Order::Foreground).fixed_pos(anchor).show(ctx, |ui| {
-            popup_frame(12, 6).show(ui, |ui| {
-                ui.set_width(200.0);
-                let mut job = LayoutJob::default();
-                job.append("Signed in as ", 0.0, fmt(regular(12.5), MUTED));
-                job.append(&login, 0.0, fmt(semibold(12.5), TEXT));
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(10.0);
-                    ui.label(job);
-                });
-                ui.add_space(4.0);
-                if menu_item(ui, &self.icons, "star", "Preferences").clicked() {
-                    self.open_prefs();
+        let painter = ui.painter().clone();
+        let x = rect.left() + 16.0;
+        let tx = x + 24.0;
+        let w = rect.right() - 16.0 - tx;
+        let mut y = rect.top() + 8.0;
+        icons::paint(&painter, icon, pos2(x + 10.0, y + 10.0), 20.0, ink);
+        let g = widgets::wrapped(&painter, title, text_m(14.0), c.ink, w, 2);
+        painter.galley(pos2(tx, y + (20.0 - g.size().y.min(20.0)) / 2.0), g.clone(), c.ink);
+        y += g.size().y.max(20.0) + 4.0;
+        let b = widgets::wrapped(&painter, body, theme::text(14.0), c.ink2, w, 4);
+        painter.galley(pos2(tx, y), b.clone(), c.ink2);
+        y += b.size().y;
+        let mut act = None;
+        if !keys.is_empty() {
+            y += 16.0;
+            let mut kx = tx;
+            for (label, a) in keys {
+                let kw = widgets::key_width(ui, label, None);
+                if kx > tx && kx + kw > rect.right() - 16.0 {
+                    kx = tx;
+                    y += KEY + 8.0;
                 }
-                if menu_item(ui, &self.icons, "update", "Reconnect account").clicked() {
-                    self.menu = false;
-                    self.reconnect_account();
+                let r = Rect::from_min_size(pos2(kx, y), vec2(kw, KEY));
+                let tone = if *a == 1 { Tone::QuietDanger } else { Tone::Plain };
+                if widgets::key_at(ui, r, Id::unique(("notice-key", *a)), label, None, tone, true).clicked() {
+                    act = Some(*a);
                 }
-                if menu_item(ui, &self.icons, "logout", "Sign out").clicked() {
-                    self.menu = false;
-                    let b = self.backend.clone();
-                    self.spawn(async move { b.sign_out().await });
-                }
-            });
-        });
-        let clicked_outside = ctx.input(|i| i.pointer.any_pressed())
-            && !area.response.rect.contains(ctx.input(|i| i.pointer.interact_pos().unwrap_or_default()))
-            && !area.response.hovered();
-        if clicked_outside && !ctx.input(|i| i.pointer.interact_pos()).is_some_and(|p| p.y < TITLEBAR) {
-            self.menu = false;
-        }
-        if ctx.input(|i| i.key_pressed(Key::Escape)) {
-            self.menu = false;
-        }
-    }
-
-    // ---------- Sign in ----------
-
-    fn sign_in(&mut self, ui: &mut egui::Ui, rect: Rect) {
-        let ctx = ui.ctx().clone();
-        let Screen::SignIn { client_id, prefilled, code, busy } = &mut self.screen else { return };
-        let w = (rect.width() - 32.0).min(400.0);
-        let inner = Rect::from_min_size(pos2(rect.center().x - w / 2.0, rect.top() + 32.0), vec2(w, rect.height() - 32.0));
-        let mut start: Option<String> = None;
-        let mut cancel = false;
-        let mut open_url: Option<String> = None;
-        ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
-            ui.spacing_mut().item_spacing.y = 16.0;
-            ui.label(egui::RichText::new("Sign in to Twitch").font(medium(24.0)).color(TEXT));
-            ui.label(
-                egui::RichText::new("Sylva Chat reads your chat, sends messages as you, and deletes, times out and bans for you.")
-                    .font(regular(14.0))
-                    .color(MUTED),
-            );
-            if *prefilled {
-                ui.label(egui::RichText::new("Sylva Control's Client ID is filled in. Keep it, or paste another.").font(regular(12.5)).color(FAINT));
-            } else if client_id.is_empty() {
-                ui.spacing_mut().item_spacing.y = 8.0;
-                let steps = [
-                    "Open dev.twitch.tv/console/apps and register an application.",
-                    "Set Client Type to Public. For the redirect URL, use http://localhost.",
-                    "Paste the Client ID below.",
-                ];
-                for (i, s) in steps.iter().enumerate() {
-                    ui.horizontal_wrapped(|ui| {
-                        let (r, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
-                        ui.painter().rect_filled(r, R_CONTROL, TAG_BG);
-                        ui.painter().text(r.center(), Align2::CENTER_CENTER, (i + 1).to_string(), mono(11.5), SAGE);
-                        let resp = ui.label(egui::RichText::new(*s).font(regular(13.5)).color(MUTED));
-                        if i == 0 && resp.interact(Sense::click()).on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                            open_url = Some("https://dev.twitch.tv/console/apps".into());
-                        }
-                    });
-                }
-                ui.spacing_mut().item_spacing.y = 16.0;
+                kx += kw + 8.0;
             }
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 8.0;
-                ui.label(egui::RichText::new("Client ID").font(regular(13.0)).color(MUTED));
-                field(ui, client_id, "a1b2c3d4...", true, Id::unique("client-id"));
-            });
-            if primary_button(ui, &self.icons, "twitch", "Continue on Twitch", !*busy, w).clicked() {
-                *busy = true;
-                start = Some(client_id.clone());
-            }
-            if let Some(c) = code {
-                egui::Frame::new().fill(SURFACE).corner_radius(R_ITEM).inner_margin(16).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.spacing_mut().item_spacing.y = 8.0;
-                    ui.label(egui::RichText::new("Enter this code on the Twitch page that opened:").font(regular(13.5)).color(TEXT_2));
-                    let mut f = fmt(mono(26.0), TEXT);
-                    f.extra_letter_spacing = 3.6;
-                    let job = LayoutJob::single_section(c.user_code.clone(), f);
-                    ui.vertical_centered(|ui| ui.label(job));
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        ui.label(egui::RichText::new("Waiting for you to approve. ").font(regular(12.5)).color(FAINT));
-                        if link(ui, "Open the page again").clicked() {
-                            open_url = Some(c.verification_uri.clone());
-                        }
-                        ui.label(egui::RichText::new(" or ").font(regular(12.5)).color(FAINT));
-                        if link(ui, "cancel").clicked() {
-                            cancel = true;
-                        }
-                        ui.label(egui::RichText::new(".").font(regular(12.5)).color(FAINT));
-                    });
-                });
-            }
-        });
-        if let Some(url) = open_url {
-            let _ = open::that_detached(url);
-        }
-        if cancel {
-            *code = None;
-            *busy = false;
-            let b = self.backend.clone();
-            self.rt.spawn(async move { b.cancel_sign_in().await });
-        }
-        if let Some(id) = start {
-            self.saved_client_id = id.trim().to_string();
-            let b = self.backend.clone();
-            self.rt.spawn(async move { b.sign_in(id).await });
-        }
-        let _ = ctx;
-    }
-
-    // ---------- Account problems ----------
-
-    /// Signs out and straight back in, so Twitch asks for every permission again.
-    fn reconnect_account(&mut self) {
-        self.reconnecting = true;
-        self.problem = None;
-        let b = self.backend.clone();
-        self.spawn(async move { b.sign_out().await });
-    }
-
-    /// A banner above chat when the sign-in was lost, a permission is missing or Twitch can't be
-    /// reached. Returns the height it takes.
-    fn problem_banner(&mut self, ui: &mut egui::Ui, rect: Rect) -> f32 {
-        let Some((kind, text)) = self.problem.clone() else { return 0.0 };
-        let w = rect.width() - 16.0;
-        let g = ui.painter().layout(text, regular(12.5), TEXT, w - 24.0);
-        let h = 12.0 + g.size().y + 10.0 + 30.0 + 12.0;
-        let card = Rect::from_min_size(pos2(rect.left() + 8.0, rect.top() + 8.0), vec2(w, h));
-        ui.painter().rect_filled(card, R_ITEM, SURFACE_2);
-        ui.painter().galley(card.min + vec2(12.0, 12.0), g.clone(), TEXT);
-        let mut at = pos2(card.left() + 12.0, card.top() + 12.0 + g.size().y + 10.0);
-        let mut act: Option<u8> = None;
-        let mut put = |ui: &mut egui::Ui, text: &str, danger: bool, id: u8| {
-            let label = ui.painter().layout_no_wrap(text.into(), medium(12.5), if danger { DANGER } else { TEXT });
-            let r = Rect::from_min_size(at, vec2(label.size().x + 20.0, 30.0));
-            let resp = ui.interact(r, Id::unique(("problem-btn", id)), Sense::click());
-            ui.painter().rect_filled(r, R_CONTROL, if resp.hovered() { BTN_IN_HOVER } else { BTN_IN });
-            ui.painter().galley(r.center() - label.size() / 2.0, label, TEXT);
-            if resp.hovered() {
-                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            }
-            if resp.clicked() {
-                act = Some(id);
-            }
-            at.x += r.width() + 8.0;
-        };
-        put(ui, if kind == Problem::Offline { "Reconnect chat" } else { "Reconnect account" }, false, 0);
-        put(ui, "Sign out", true, 1);
-        if kind == Problem::Scopes {
-            put(ui, "Dismiss", false, 2);
+            y += KEY;
         }
         match act {
-            Some(0) if kind == Problem::Offline => {
-                self.problem = None;
-                let b = self.backend.clone();
-                self.spawn(async move { b.reconnect_chat().await });
-            }
-            Some(0) => self.reconnect_account(),
-            Some(1) => {
-                self.problem = None;
-                let b = self.backend.clone();
-                self.spawn(async move { b.sign_out().await });
-            }
-            Some(2) => self.problem = None,
+            Some(0) => self.reconnect_chat(),
+            Some(1) => self.sign_out(),
+            Some(2) => self.reconnect_account(),
+            Some(3) => self.problem = None,
             _ => {}
         }
-        h + 8.0
+        y + 16.0 - rect.top()
     }
 
     // ---------- Chat ----------
 
     fn chat(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let ctx = ui.ctx().clone();
+        let c = p();
         let now = ctx.input(|i| i.time);
-        let banner = self.problem_banner(ui, rect);
-        let rect = Rect::from_min_max(pos2(rect.left(), rect.top() + banner), rect.max);
-        let strip = self.live_strip(ui, rect);
-        let list_rect = Rect::from_min_max(pos2(rect.left(), rect.top() + strip), pos2(rect.right(), rect.bottom() - COMPOSER_H - if self.reply.is_some() { 38.0 } else { 0.0 }));
+        let notice_h = self.notice(ui, rect);
+        let rest = Rect::from_min_max(pos2(rect.left(), rect.top() + notice_h), rect.max);
+        let band_h = self.band(ui, rest);
+        let comp_h = self.composer_height();
+        let list_rect = Rect::from_min_max(pos2(rect.left(), rest.top() + band_h), pos2(rect.right(), (rect.bottom() - comp_h).max(rest.top() + band_h + 1.0)));
         let composer_rect = Rect::from_min_max(pos2(rect.left(), list_rect.bottom()), rect.max);
 
         // Pause while the pointer moves over chat.
         let pointer = ctx.input(|i| i.pointer.hover_pos());
-        if let Some(p) = pointer {
-            if crate::settings::get().pause_on_hover && list_rect.contains(p) && ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO) {
+        if let Some(pt) = pointer {
+            if crate::settings::get().pause_on_hover && list_rect.contains(pt) && ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO) {
                 self.pause_until = now + 1.2;
             }
         }
-        if pointer.is_none_or(|p| !list_rect.contains(p)) && self.card.is_none() && self.ctx_menu.is_none() {
+        if pointer.is_none_or(|pt| !list_rect.contains(pt)) && self.card.is_none() && self.ctx_menu.is_none() {
             self.pause_until = self.pause_until.min(now);
         }
         self.release_held(now);
@@ -1460,52 +1363,52 @@ impl App {
                 r.layout = None;
             }
         }
-        lay_out(&self.images, &mut self.rows, width, &ui.painter_at(list_rect));
+        {
+            let cx = LayoutCx { colors: &self.name_colors, shared: &self.live.shared };
+            lay_out(&self.images, &mut self.rows, width, &ui.painter_at(list_rect), &cx);
+        }
         let jump = std::mem::take(&mut self.jump);
+        let showing = self.rows.iter().any(|r| r.layout.as_ref().is_some_and(|l| l.height > 0.0));
         let out = self.paint_rows(ui, &self.rows, list_rect, "chat", jump, now);
         self.selection_step(&ctx, &out, list_rect);
-        let (clicked, opened) = (out.clicked, out.opened);
         self.at_bottom = out.at_bottom;
-        let now_ms = (now * 1000.0) as u64;
-        if let Some((tip, r, small)) = out.hover_tip {
-            self.emote_card(&ctx, &tip, r, &small, now_ms);
-        }
-        if out.hover_link.is_some() {
-            self.link_seen = out.hover_link.clone();
-        }
-        if let Some(ms) = out.next_frame {
-            ctx.request_repaint_after(std::time::Duration::from_millis(ms.max(16)));
-        }
+        self.take_row_hits(&ctx, out, now, None);
 
-        if let Some((seq, at)) = opened {
-            self.ctx_menu = Some(CtxMenu { seq, at, open: MenuOpen::None });
-        }
-
-        if let Some((hit, at)) = clicked {
-            match hit {
-                Hit::Link(url) => {
-                    let _ = open::that_detached(url);
-                }
-                Hit::Name(login) => self.open_card(login, at),
+        // The list's own states: loading and empty.
+        if !showing && self.held.is_empty() {
+            if self.loading {
+                self.skeleton(ui, list_rect, now);
+            } else {
+                empty_state(ui, list_rect);
             }
         }
 
-        // "New messages" pill.
+        // The jump key, 16 above the composer.
         if self.at_bottom {
             self.unseen = 0;
         }
         if !self.held.is_empty() || !self.at_bottom {
             let n = self.held.len() + self.unseen;
-            let text = if n > 0 { format!("{} new message{}", if n > 99 { "99+".into() } else { n.to_string() }, if n == 1 { "" } else { "s" }) } else { "Back to live chat".into() };
-            let g = ui.painter().layout_no_wrap(text, medium(12.5), TEXT);
-            let w = g.size().x + 24.0 + 20.0;
-            let pill = Rect::from_center_size(pos2(list_rect.center().x, list_rect.bottom() - 28.0), vec2(w, 32.0));
-            let resp = ui.interact(pill, Id::unique("jump"), Sense::click());
-            let p = ui.painter().clone().with_layer_id(egui::LayerId::new(Order::Foreground, Id::unique("jump-layer")));
-            p.add(shadow().as_shape(pill, CornerRadius::same(16)));
-            p.rect_filled(pill, CornerRadius::same(16), if resp.hovered() { SURFACE_3 } else { POP });
-            p.image(self.icons.get("down").id(), Rect::from_min_size(pos2(pill.left() + 12.0, pill.center().y - 6.5), vec2(13.0, 13.0)), uv(), TEXT);
-            p.galley(pos2(pill.left() + 32.0, pill.center().y - g.size().y / 2.0), g, TEXT);
+            let text = if n > 0 {
+                format!("{} new message{}", if n > 99 { "99+".into() } else { n.to_string() }, if n == 1 { "" } else { "s" })
+            } else {
+                "Back to live chat".into()
+            };
+            let g = ui.painter().layout_no_wrap(text, head(16.0), c.ink);
+            let w = 16.0 + 20.0 + 8.0 + g.size().x + 16.0;
+            let r = Rect::from_center_size(pos2(list_rect.center().x, list_rect.bottom() - 16.0 - KEY / 2.0), vec2(w, KEY));
+            let id = Id::unique("jump-key");
+            let layer = egui::LayerId::new(Order::Foreground, Id::unique("jump-layer"));
+            let resp = ui.interact(r, id, Sense::click());
+            let t = hover_t(&ctx, id.with("h"), resp.hovered());
+            let painter = ctx.layer_painter(layer);
+            painter.add(widgets::shadow().as_shape(r, R_SM));
+            painter.rect_filled(r, R_SM, if resp.is_pointer_button_down_on() { c.barp } else { mix(c.raised, c.bar, t) });
+            icons::paint(&painter, "down", pos2(r.left() + 16.0 + 10.0, r.center().y), 20.0, c.ink);
+            painter.galley(pos2(r.left() + 16.0 + 20.0 + 8.0, r.center().y - g.size().y / 2.0), g, c.ink);
+            if resp.hovered() {
+                ctx.set_cursor_icon(CursorIcon::PointingHand);
+            }
             if resp.clicked() {
                 self.pause_until = 0.0;
                 self.at_bottom = true;
@@ -1517,20 +1420,66 @@ impl App {
             }
         }
 
-        if self.loading && self.rows.is_empty() && self.held.is_empty() {
-            let a = 0.55 + 0.45 * ((now * std::f64::consts::PI / 2.2).sin() * 0.5 + 0.5) as f32;
-            ui.painter().text(list_rect.center(), Align2::CENTER_CENTER, "Loading chat", regular(13.0), FAINT.gamma_multiply(a));
-            ctx.request_repaint_after(std::time::Duration::from_millis(50));
-        }
-
         self.composer(ui, composer_rect);
-        self.chatter_card(&ctx, now);
+        self.person_card(&ctx, rect, now);
         self.message_menu(&ctx);
+    }
+
+    /// Acts on what a list of rows reported: menus, hover cards, clicks.
+    fn take_row_hits(&mut self, ctx: &egui::Context, out: RowsOut, now: f64, card_login: Option<&str>) -> Option<(String, Pos2)> {
+        if let Some((seq, at)) = out.opened {
+            self.ctx_menu = Some(menu::CtxMenu::new(seq, at));
+        }
+        if let Some((tip, r, small)) = out.hover_tip {
+            self.emote_card(ctx, &tip, r, &small, (now * 1000.0) as u64);
+        }
+        if out.hover_link.is_some() {
+            self.link_seen = out.hover_link;
+        }
+        if let Some(ms) = out.next_frame {
+            ctx.request_repaint_after(std::time::Duration::from_millis(ms.max(16)));
+        }
+        match out.clicked {
+            Some((Hit::Link(url), _)) => {
+                let _ = open::that_detached(url);
+                None
+            }
+            Some((Hit::Name(login), at)) => match card_login {
+                Some(l) if l == login => None,
+                Some(_) => Some((login, at)),
+                None => {
+                    self.open_card(login);
+                    None
+                }
+            },
+            None => None,
+        }
+    }
+
+    /// Eight pulsing placeholder rows while chat loads.
+    fn skeleton(&self, ui: &egui::Ui, rect: Rect, now: f64) {
+        let c = p();
+        let a = if reduce_motion() { 1.0 } else { 0.55 + 0.45 * ((now * std::f64::consts::PI / 1.1).sin() * 0.5 + 0.5) as f32 };
+        let fill = c.bar.gamma_multiply(a);
+        let painter = ui.painter_at(rect);
+        let mut y = rect.top() + 8.0;
+        for pct in [0.64, 0.48, 0.72, 0.36, 0.56, 0.80, 0.44, 0.60] {
+            let first = Rect::from_min_size(pos2(rect.left() + 16.0, y + 8.0), vec2(40.0, 12.0));
+            let room = rect.right() - 16.0 - (first.right() + 8.0);
+            let second = Rect::from_min_size(pos2(first.right() + 8.0, y + 8.0), vec2((room * pct).max(16.0), 12.0));
+            painter.rect_filled(first, R_SM, fill);
+            painter.rect_filled(second, R_SM, fill);
+            y += 28.0;
+        }
+        if !reduce_motion() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+        }
     }
 
     /// Draws a list of rows in a scroll area, and reports what was clicked or hovered. Used by the
     /// main chat and by the list of one person's messages on their card.
     fn paint_rows(&self, ui: &mut egui::Ui, rows: &VecDeque<Row>, list_rect: Rect, salt: &str, jump: bool, now: f64) -> RowsOut {
+        let c = p();
         let ctx = ui.ctx().clone();
         let pointer = ctx.input(|i| i.pointer.hover_pos());
         let width = list_rect.width();
@@ -1541,7 +1490,7 @@ impl App {
         let mut hover_tip: Option<(Arc<Tip>, Rect, String)> = None;
         let mut hover_link: Option<(String, Rect)> = None;
         let mut drag_start: Option<SelPoint> = None;
-        let mut head: Option<SelPoint> = None;
+        let mut head_pt: Option<SelPoint> = None;
         let selectable = salt == "chat";
         let sel_range = if selectable { self.sel_range() } else { None };
         let dragging = selectable && self.sel.is_some_and(|s| s.dragging);
@@ -1562,10 +1511,10 @@ impl App {
         }
         let mut step = self.scroll_input(&ctx, salt, list_rect, pointer);
         if dragging {
-            if let Some(p) = pointer {
-                if p.y < list_rect.top() + 12.0 {
+            if let Some(pt) = pointer {
+                if pt.y < list_rect.top() + 12.0 {
                     step += 16.0;
-                } else if p.y > list_rect.bottom() - 12.0 {
+                } else if pt.y > list_rect.bottom() - 12.0 {
                     step -= 16.0;
                 }
             }
@@ -1576,123 +1525,135 @@ impl App {
         }
         let area = list_area(salt, mem.off);
         let prefs = crate::settings::get();
+        let animate = prefs.animate && (!prefs.animate_focused_only || ctx.input(|i| i.focused));
+        let menu_seq = self.ctx_menu.as_ref().map(|m| m.seq);
         ui.scope_builder(UiBuilder::new().max_rect(list_rect), |ui| {
             app_scrolled(ui);
             let out = area.show_viewport(ui, |ui, viewport| {
                 ui.set_min_height(total);
                 let origin = ui.min_rect().min;
                 let mut y = 8.0;
+                let mut prev_msg = false;
                 for (ri, row) in rows.iter().enumerate() {
                     let Some(l) = &row.layout else { continue };
                     let top = y;
                     y += l.height;
-                    if y < viewport.min.y || top > viewport.max.y {
+                    let is_msg = matches!(row.ev, ChatEvent::Msg { .. }) && l.height > 0.0;
+                    let sep_above = prefs.separators && prev_msg && is_msg;
+                    if l.height > 0.0 {
+                        prev_msg = is_msg;
+                    }
+                    if y < viewport.min.y || top > viewport.max.y || l.height <= 0.0 {
                         continue;
                     }
                     let rrect = Rect::from_min_size(origin + vec2(0.0, top), vec2(width, l.height));
-                    let resp = ui.interact(rrect, Id::unique(("row", row.seq)), if selectable { Sense::click_and_drag() } else { Sense::click() });
-                    if selectable && l.height > 0.0 {
+                    let resp = ui.interact(rrect, Id::unique(("row", salt, row.seq)), if selectable { Sense::click_and_drag() } else { Sense::click() });
+                    if selectable {
                         let end = l.items.len().checked_sub(1).map(|i| SelPoint { seq: row.seq, item: i, ch: select::item_len(&l.items[i]) });
                         let start = (!l.items.is_empty()).then_some(SelPoint { seq: row.seq, item: 0, ch: 0 });
                         if first_pt.is_none() {
                             first_pt = start;
                         }
                         last_pt = end;
-                        if let Some(p) = pointer {
+                        if let Some(pt) = pointer {
                             if resp.drag_started() {
-                                drag_start = select::point_at(row.seq, l, rrect, p);
+                                drag_start = select::point_at(row.seq, l, rrect, pt);
                             }
-                            if dragging && p.y >= rrect.top() && p.y < rrect.bottom() {
-                                head = select::point_at(row.seq, l, rrect, p);
+                            if dragging && pt.y >= rrect.top() && pt.y < rrect.bottom() {
+                                head_pt = select::point_at(row.seq, l, rrect, pt);
                             }
                         }
                     }
-                    let is_hover = resp.hovered() || self.ctx_menu.as_ref().is_some_and(|m| m.seq == row.seq);
-                    let hl = matches!(row.ev, ChatEvent::Msg { hl: true, .. });
-                    if row.mark != Mark::None {
-                        ui.painter().rect_filled(rrect, 0.0, row.mark.color().gamma_multiply(if is_hover { 0.22 } else { 0.14 }));
-                    } else if prefs.alternate_rows && row.seq % 2 == 0 && l.card.is_none() {
-                        ui.painter().rect_filled(rrect, 0.0, Color32::from_white_alpha(5));
+                    let is_hover = resp.hovered() || menu_seq == Some(row.seq);
+                    let mentions_me = prefs.hl_mention && matches!(row.ev, ChatEvent::Msg { hl: true, .. });
+                    if mentions_me {
+                        ui.painter().rect_filled(rrect, 0.0, if is_hover { c.mention_hover } else { c.mention });
+                        ui.painter().rect_filled(Rect::from_min_size(rrect.min, vec2(4.0, rrect.height())), 0.0, Hue::Blue.text());
+                    } else if is_hover && (row.login().is_some() || matches!(row.ev, ChatEvent::Event { .. })) {
+                        ui.painter().rect_filled(rrect, 0.0, c.bar);
                     }
-                    if prefs.separators && l.card.is_none() && l.height > 0.0 {
-                        ui.painter().hline(rrect.x_range(), rrect.bottom() - 0.5, Stroke::new(1.0, Color32::from_white_alpha(10)));
-                    }
-                    if let Some(card) = l.card {
-                        ui.painter().rect_filled(card.translate(rrect.min.to_vec2()), R_ITEM, SURFACE);
-                    } else if hl {
-                        ui.painter().rect_filled(rrect, 0.0, if is_hover { HL_HOVER } else { TAG_BG });
-                    } else if is_hover && row.login().is_some() {
-                        ui.painter().rect_filled(rrect, 0.0, ROW_HOVER);
+                    if sep_above {
+                        ui.painter().hline(rrect.x_range(), rrect.top(), Stroke::new(1.0, c.line));
                     }
                     for (ii, it) in l.items.iter().enumerate() {
                         let r = it.rect.translate(rrect.min.to_vec2());
                         if let Some(range) = sel_range {
                             if let Some((lo, hi)) = select::span(range, ri, ii, select::item_len(it)) {
-                                let shade = SAGE.gamma_multiply(0.38);
                                 match &it.kind {
                                     ItemKind::Galley(g) => {
                                         for b in select::galley_boxes(g, lo, hi) {
-                                            ui.painter().rect_filled(b.translate(r.min.to_vec2()).expand2(vec2(0.0, 1.0)), 2.0, shade);
+                                            ui.painter().rect_filled(b.translate(r.min.to_vec2()).expand2(vec2(0.0, 1.0)), 2.0, c.selection);
                                         }
                                     }
-                                    ItemKind::Preview(_) | ItemKind::Icon(_) => {}
-                                    _ => {
-                                        ui.painter().rect_filled(r.expand(1.0), 3.0, shade);
+                                    ItemKind::Image { .. } => {
+                                        ui.painter().rect_filled(r.expand(1.0), 2.0, c.selection);
                                     }
+                                    _ => {}
                                 }
                             }
                         }
+                        let over = pointer.is_some_and(|pt| r.contains(pt)) && resp.hovered();
                         match &it.kind {
-                            ItemKind::Galley(g) => ui.painter().galley(r.min, g.clone(), TEXT),
-                            ItemKind::Chip(g) => {
-                                ui.painter().rect_filled(r, CornerRadius::same(6), SURFACE_2);
-                                ui.painter().galley(r.center() - g.size() / 2.0, g.clone(), TEXT_2);
+                            ItemKind::Galley(g) => {
+                                ui.painter().galley(r.min, g.clone(), c.ink);
+                                if over && matches!(it.hit, Some(Hit::Name(_))) {
+                                    let color = g.job.sections.first().map_or(c.ink, |s| s.format.color);
+                                    ui.painter().hline(r.x_range(), r.bottom() - 1.0, Stroke::new(1.0, color));
+                                }
                             }
-                            ItemKind::Tag(g, c) => {
-                                ui.painter().rect_filled(r, CornerRadius::same(6), c.gamma_multiply(0.18));
-                                ui.painter().galley(r.center() - g.size() / 2.0, g.clone(), *c);
+                            ItemKind::Tag { fill, ink, glyph, label } => {
+                                widgets::tag_galley(ui.painter(), r.min, *fill, *ink, *glyph, label.clone());
                             }
-                            ItemKind::Icon(name) => {
-                                ui.painter().image(self.icons.get(name).id(), r, uv(), FAINT);
+                            ItemKind::Icon(name) => icons::paint(ui.painter(), name, r.center(), r.height(), c.muted),
+                            ItemKind::Square { fill, ink, icon } => {
+                                ui.painter().rect_filled(r, R_SM, *fill);
+                                icons::paint(ui.painter(), icon, r.center(), if icons::is_solid(icon) { 30.0 } else { 24.0 }, *ink);
                             }
-                            ItemKind::Preview(c) => {
-                                if linkcard::paint_card(ui.painter(), &self.images, r.min, c, SURFACE) {
+                            ItemKind::Rule => {
+                                ui.painter().rect_filled(r, 0.0, c.line);
+                            }
+                            ItemKind::Preview(card) => {
+                                if linkcard::paint_card(ui.painter(), &self.images, r.min, card) {
                                     next_frame = Some(next_frame.map_or(100, |m| m.min(100)));
                                 }
                             }
                             ItemKind::Image { url, layers, tip } => {
                                 if let Some(t) = tip {
-                                    if pointer.is_some_and(|p| r.contains(p)) {
+                                    if over {
                                         hover_tip = Some((t.clone(), r, url.clone()));
                                     }
                                 }
                                 let tint = if it.dim { Color32::from_white_alpha(90) } else { Color32::WHITE };
-                                for (u, _) in std::iter::once((url, &egui::Vec2::ZERO)).chain(layers.iter().map(|(u, s)| (u, s))) {
-                                    if let Some(a) = self.images.get(u) {
-                                        let animate = prefs.animate && (!prefs.animate_focused_only || ctx.input(|i| i.focused));
-                                        let (tex, next) = if animate { a.frame(now_ms) } else { (a.frame(0).0, None) };
-                                        let fit = fit_rect(r, a.size);
-                                        ui.painter().image(tex.id(), fit, uv(), tint);
-                                        if let Some(n) = next {
-                                            next_frame = Some(next_frame.map_or(n, |m| m.min(n)));
+                                for u in std::iter::once(url).chain(layers.iter().map(|(u, _)| u)) {
+                                    match self.images.get(u) {
+                                        Some(a) => {
+                                            let (tex, next) = if animate { a.frame(now_ms) } else { (a.frame(0).0, None) };
+                                            ui.painter().image(tex.id(), fit_rect(r, a.size), uv(), tint);
+                                            if let Some(n) = next {
+                                                next_frame = Some(next_frame.map_or(n, |m| m.min(n)));
+                                            }
                                         }
+                                        None if u == url => {
+                                            ui.painter().rect_filled(r.shrink(2.0), R_SM, c.sunk);
+                                        }
+                                        None => {}
                                     }
                                 }
                             }
                         }
                         if let (ItemKind::Galley(_), Some(Hit::Link(u))) = (&it.kind, &it.hit) {
-                            if pointer.is_some_and(|p| r.contains(p)) {
+                            if over {
                                 hover_link = Some((u.clone(), r));
                             }
                         }
-                        if it.hit.is_some() && pointer.is_some_and(|p| r.contains(p)) {
+                        if let Some(hit) = it.hit.as_ref().filter(|_| over) {
                             ctx.set_cursor_icon(CursorIcon::PointingHand);
                             if resp.clicked() {
-                                clicked = Some((it.hit.clone().unwrap(), r.left_bottom()));
+                                clicked = Some((hit.clone(), r.left_bottom()));
                             }
                         }
                     }
-                    if resp.secondary_clicked() && !matches!(row.ev, ChatEvent::Cleared | ChatEvent::Deleted { .. } | ChatEvent::UserCleared { .. }) {
+                    if resp.secondary_clicked() && matches!(row.ev, ChatEvent::Msg { .. } | ChatEvent::Event { .. } | ChatEvent::Sys { .. }) {
                         opened = Some((row.seq, pointer.unwrap_or(rrect.center())));
                     }
                 }
@@ -1705,934 +1666,54 @@ impl App {
         });
         let at_bottom = mem.follow || total <= list_rect.height();
         ctx.data_mut(|d| d.insert_temp(mem_id, mem));
-        if dragging && head.is_none() {
-            if let Some(p) = pointer {
-                head = if p.y < list_rect.center().y { first_pt } else { last_pt };
+        if dragging && head_pt.is_none() {
+            if let Some(pt) = pointer {
+                head_pt = if pt.y < list_rect.center().y { first_pt } else { last_pt };
             }
         }
-        RowsOut { clicked, opened, hover_tip, hover_link, drag_start, head, next_frame, at_bottom }
+        RowsOut { clicked, opened, hover_tip, hover_link, drag_start, head: head_pt, next_frame, at_bottom }
     }
 
-    // ---------- Live: hype train, poll, prediction, Shared Chat, pinned ----------
-
-    fn live_event(&mut self, l: Live) {
-        let now = wall_ms();
-        match l {
-            Live::Train(t) => {
-                let until = if t.ended { now + 30_000 } else { t.expires_ms.max(now) + 10_000 };
-                self.live.train = Some((t, until));
-            }
-            Live::Poll(p) => {
-                let until = if p.ended { now + 30_000 } else if p.ends_ms > 0 { p.ends_ms + 60_000 } else { u64::MAX };
-                self.live.poll = Some((p, until));
-            }
-            Live::Prediction(p) => {
-                let until = if p.ended { now + 60_000 } else { u64::MAX };
-                self.live.prediction = Some((p, until));
-            }
-            Live::Shared(people) => {
-                let me = self.me.as_ref().map(|m| m.user_id.clone()).unwrap_or_default();
-                self.live.shared = people.into_iter().filter(|p| p.id != me).collect();
-            }
-        }
-    }
-
-    fn live_cards(&mut self, now: u64) -> (Vec<CardSpec>, bool) {
-        let l = &mut self.live;
-        if l.train.as_ref().is_some_and(|t| now > t.1) {
-            l.train = None;
-        }
-        if l.poll.as_ref().is_some_and(|t| now > t.1) {
-            l.poll = None;
-        }
-        if l.prediction.as_ref().is_some_and(|t| now > t.1) {
-            l.prediction = None;
-        }
-        if l.pin.as_ref().is_some_and(|p| p.until.is_some_and(|u| now > u)) {
-            l.pin = None;
-        }
-        let mut cards = Vec::new();
-        let mut timed = false;
-        if !l.shared.is_empty() {
-            let names: Vec<&str> = l.shared.iter().map(|p| p.name.as_str()).collect();
-            cards.push(CardSpec::new("shared", format!("Shared Chat with {}", join_names(&names)), TEXT_2));
-        }
-        if let Some(pin) = &l.pin {
-            let mut c = CardSpec::new("pin", "Pinned".into(), MUTED);
-            let mut job = LayoutJob::default();
-            job.append(&pin.name, 0.0, fmt(bold(13.0), pin.color));
-            job.append(": ", 0.0, fmt(regular(13.0), TEXT));
-            job.append(&pin.text, 0.0, fmt(regular(13.0), TEXT));
-            job.wrap.max_rows = 4;
-            c.body.push(Block::Job(job));
-            c.dismiss = "Unpin";
-            cards.push(c);
-        }
-        if let Some((t, _)) = &l.train {
-            timed |= !t.ended;
-            let tint = train_tint(t.kind);
-            let name = t.kind.title(!t.shared_with.is_empty());
-            let mut c = if t.ended {
-                CardSpec::new(&format!("train:{}", t.id), format!("{name} ended at level {}", t.level), if t.kind == TrainKind::Regular { TEXT } else { tint })
-            } else {
-                let mut c = CardSpec::new(&format!("train:{}", t.id), format!("{name}, level {}", t.level), if t.kind == TrainKind::Regular { TEXT } else { tint });
-                c.right = left(t.expires_ms, now);
-                c
-            };
-            if !t.ended {
-                let frac = if t.goal > 0 { t.progress as f32 / t.goal as f32 } else { 0.0 };
-                c.body.push(Block::Progress { frac, fill: tint });
-                c.body.push(Block::Line(format!("{} of {} to level {}", num(t.progress), num(t.goal), t.level + 1), MUTED));
-                if t.record.is_some_and(|r| t.level > r) {
-                    c.body.push(Block::Line("A new record for this channel".into(), tint));
-                }
-            } else if t.cooldown_ms > now {
-                let mins = (t.cooldown_ms - now).div_ceil(60_000);
-                c.body.push(Block::Line(format!("The next one can start in {}", plural(mins, "minute", "minutes")), MUTED));
-            }
-            if !t.shared_with.is_empty() {
-                let names: Vec<&str> = t.shared_with.iter().map(String::as_str).collect();
-                c.body.push(Block::Line(format!("Shared with {}", join_names(&names)), MUTED));
-            }
-            if !t.top.is_empty() {
-                let top: Vec<String> = t.top.iter().take(3).map(|x| x.describe()).collect();
-                c.body.push(Block::Line(format!("Top: {}", top.join(", ")), MUTED));
-            }
-            cards.push(c);
-        }
-        if let Some((p, _)) = &l.prediction {
-            timed |= !p.locked;
-            let mut c = CardSpec::new(&format!("pred:{}", p.id), p.title.clone(), TEXT);
-            if !p.locked {
-                c.right = left(p.locks_ms, now);
-            }
-            let total: u64 = p.outcomes.iter().map(|o| o.points).sum();
-            let users: u64 = p.outcomes.iter().map(|o| o.users).sum();
-            for o in &p.outcomes {
-                let frac = if total > 0 { o.points as f32 / total as f32 } else { 0.0 };
-                let won = p.winner.as_deref() == Some(o.id.as_str());
-                let base = if o.blue { BLUE } else { PINK };
-                let lost = p.winner.is_some() && !won;
-                c.body.push(Block::Choice {
-                    title: o.title.clone(),
-                    value: format!("{}%", (frac * 100.0).round() as u32),
-                    frac,
-                    fill: base.gamma_multiply(if won { 0.55 } else if lost { 0.15 } else { 0.32 }),
-                    lead: won,
-                });
-            }
-            let footer = if p.canceled {
-                ("Prediction canceled. Points were refunded.".to_string(), MUTED)
-            } else if let Some(w) = p.outcomes.iter().find(|o| p.winner.as_deref() == Some(o.id.as_str())) {
-                let biggest = w.top.as_ref().map(|(n, _)| format!(" Biggest winner: {n}.")).unwrap_or_default();
-                (format!("{} won.{biggest}", w.title), if w.blue { BLUE } else { PINK })
-            } else if p.locked {
-                (format!("Locked with {} and {} points. Waiting for the result.", plural(users, "person", "people"), num(total)), MUTED)
-            } else {
-                (format!("Prediction: {} so far, {} points", plural(users, "person", "people"), num(total)), MUTED)
-            };
-            c.body.push(Block::Line(footer.0, footer.1));
-            cards.push(c);
-        }
-        if let Some((p, _)) = &l.poll {
-            timed |= !p.ended;
-            let mut c = CardSpec::new(&format!("poll:{}", p.id), p.title.clone(), TEXT);
-            if !p.ended {
-                c.right = left(p.ends_ms, now);
-            }
-            let total: u64 = p.choices.iter().map(|x| x.votes).sum();
-            let max = p.choices.iter().map(|x| x.votes).max().unwrap_or(0);
-            for ch in &p.choices {
-                let frac = if total > 0 { ch.votes as f32 / total as f32 } else { 0.0 };
-                let lead = max > 0 && ch.votes == max;
-                c.body.push(Block::Choice {
-                    title: ch.title.clone(),
-                    value: format!("{}%", (frac * 100.0).round() as u32),
-                    frac,
-                    fill: if lead { Color32::from_rgb(0x3a, 0x3a, 0x38) } else { Color32::from_rgb(0x2b, 0x2b, 0x2a) },
-                    lead: lead && p.ended,
-                });
-            }
-            let votes = plural(total, "vote", "votes");
-            let footer = match (p.ended, p.terminated) {
-                (false, _) => format!("Poll with {votes} so far"),
-                (true, false) => format!("Poll ended with {votes}"),
-                (true, true) => format!("Poll ended early with {votes}"),
-            };
-            c.body.push(Block::Line(footer, MUTED));
-            cards.push(c);
-        }
-        (cards.into_iter().filter(|c| !self.live.dismissed.contains(&c.key)).collect(), timed)
-    }
-
-    /// Draws the live cards above chat and returns the height they take.
-    fn live_strip(&mut self, ui: &mut egui::Ui, rect: Rect) -> f32 {
-        let now = wall_ms();
-        let (cards, timed) = self.live_cards(now);
-        if cards.is_empty() {
-            return 0.0;
-        }
-        if timed {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(1000 - now % 1000 + 5));
-        }
-        // Keep chat readable: fold cards nobody opened by hand, oldest kind first, until the
-        // cards take under about 45% of the window.
-        let estimate = |c: &CardSpec| {
-            48.0 + c.body.iter().map(|b| match b {
-                Block::Choice { .. } => 36.0,
-                Block::Progress { .. } => 16.0,
-                _ => 20.0,
-            }).sum::<f32>()
-        };
-        let budget = rect.height() * 0.45;
-        let mut total: f32 = cards.iter().map(|c| if self.folded(c) { 48.0 } else { estimate(c) }).sum();
-        let mut auto = HashSet::new();
-        for c in &cards {
-            if total <= budget {
-                break;
-            }
-            if !self.live.touched.contains(&c.key) && !c.body.is_empty() {
-                total -= estimate(c) - 48.0;
-                auto.insert(c.key.clone());
-            }
-        }
-        let (x0, x1) = (rect.left() + 8.0, rect.right() - 8.0);
-        let mut y = rect.top() + 8.0;
-        for c in cards {
-            let fold = auto.contains(&c.key) || self.folded(&c);
-            y += self.live_card(ui, c, x0, x1, y, fold) + 8.0;
-        }
-        y - rect.top()
-    }
-
-    fn folded(&self, c: &CardSpec) -> bool {
-        self.live.collapsed.contains(&c.key)
-    }
-
-    fn live_card(&mut self, ui: &mut egui::Ui, c: CardSpec, x0: f32, x1: f32, top: f32, fold: bool) -> f32 {
-        const PAD: f32 = 12.0;
-        let p = ui.painter().clone();
-        let inner = x1 - x0 - 2.0 * PAD;
-        let has_body = !c.body.is_empty();
-        let collapsed = fold && has_body;
-        let right = p.layout_no_wrap(c.right.clone(), mono(12.0), MUTED);
-        let title_w = inner - right.size().x - 28.0 - 8.0;
-        let mut job = LayoutJob::single_section(c.title.clone(), fmt(semibold(13.0), c.title_color));
-        job.wrap.max_width = title_w;
-        job.wrap.max_rows = if collapsed { 1 } else { 3 };
-        let title = p.layout_job(job);
-        let head_h = title.size().y.max(20.0);
-        let mut shapes: Vec<egui::Shape> = Vec::new();
-        let mut y = top + 10.0;
-        shapes.push(egui::Shape::galley(pos2(x0 + PAD, y + (head_h - title.size().y) / 2.0), title, TEXT));
-        let x_rect = Rect::from_min_size(pos2(x1 - 6.0 - 28.0, top + 6.0), vec2(28.0, 28.0));
-        if !c.right.is_empty() {
-            shapes.push(egui::Shape::galley(pos2(x_rect.left() - 4.0 - right.size().x, y + (head_h - right.size().y) / 2.0), right, TEXT));
-        }
-        y += head_h;
-        let head_rect = Rect::from_min_max(pos2(x0, top), pos2(x_rect.left(), y + 4.0));
-        if !collapsed {
-            for b in c.body {
-                match b {
-                    Block::Line(text, color) => {
-                        y += 4.0;
-                        let g = p.layout(text, regular(12.5), color, inner);
-                        let h = g.size().y;
-                        shapes.push(egui::Shape::galley(pos2(x0 + PAD, y), g, TEXT));
-                        y += h;
-                    }
-                    Block::Job(mut job) => {
-                        y += 4.0;
-                        job.wrap.max_width = inner;
-                        let g = p.layout_job(job);
-                        let h = g.size().y;
-                        shapes.push(egui::Shape::galley(pos2(x0 + PAD, y), g, TEXT));
-                        y += h;
-                    }
-                    Block::Progress { frac, fill } => {
-                        y += 8.0;
-                        let track = Rect::from_min_size(pos2(x0 + PAD, y), vec2(inner, 6.0));
-                        shapes.push(egui::Shape::rect_filled(track, CornerRadius::same(3), SURFACE_2));
-                        let w = (inner * frac.clamp(0.0, 1.0)).max(6.0);
-                        shapes.push(egui::Shape::rect_filled(Rect::from_min_size(track.min, vec2(w, 6.0)), CornerRadius::same(3), fill));
-                        y += 6.0 + 2.0;
-                    }
-                    Block::Choice { title, value, frac, fill, lead } => {
-                        y += 6.0;
-                        let row = Rect::from_min_size(pos2(x0 + PAD, y), vec2(inner, 30.0));
-                        shapes.push(egui::Shape::rect_filled(row, CornerRadius::same(8), SURFACE_2));
-                        if frac > 0.0 {
-                            let w = (inner * frac.clamp(0.0, 1.0)).max(8.0);
-                            shapes.push(egui::Shape::rect_filled(Rect::from_min_size(row.min, vec2(w, 30.0)), CornerRadius::same(8), fill));
-                        }
-                        let v = p.layout_no_wrap(value, mono(12.0), TEXT_2);
-                        let mut job = LayoutJob::single_section(title, fmt(if lead { semibold(12.5) } else { regular(12.5) }, TEXT));
-                        job.wrap.max_width = inner - 20.0 - v.size().x - 8.0;
-                        job.wrap.max_rows = 1;
-                        job.wrap.break_anywhere = true;
-                        let g = p.layout_job(job);
-                        shapes.push(egui::Shape::galley(pos2(row.left() + 10.0, row.center().y - g.size().y / 2.0), g, TEXT));
-                        shapes.push(egui::Shape::galley(pos2(row.right() - 10.0 - v.size().x, row.center().y - v.size().y / 2.0), v, TEXT));
-                        y += 30.0;
-                    }
-                }
-            }
-        }
-        y += 10.0;
-        let card = Rect::from_min_max(pos2(x0, top), pos2(x1, y));
-        p.rect_filled(card, R_ITEM, SURFACE);
-        p.extend(shapes);
-
-        // Click the title to fold a card down to one line; the x hides it.
-        if has_body {
-            let r = ui.interact(head_rect, Id::unique(("live-head", &c.key)), Sense::click()).on_hover_text(if collapsed { "Show more" } else { "Show less" });
-            if r.hovered() {
-                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            }
-            if r.clicked() {
-                self.live.touched.insert(c.key.clone());
-                if collapsed {
-                    self.live.collapsed.remove(&c.key);
-                } else {
-                    self.live.collapsed.insert(c.key.clone());
-                }
-            }
-        }
-        let x = ui.interact(x_rect, Id::unique(("live-x", &c.key)), Sense::click()).on_hover_text(c.dismiss);
-        if x.hovered() {
-            p.rect_filled(x_rect, R_CONTROL, BTN);
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        }
-        p.image(self.icons.get("x").id(), Rect::from_center_size(x_rect.center(), vec2(12.0, 12.0)), uv(), if x.hovered() { TEXT } else { FAINT });
-        if x.clicked() {
-            if c.key == "pin" {
-                self.live.pin = None;
-            } else {
-                self.live.dismissed.insert(c.key);
-            }
-        }
-        card.height()
-    }
-
-    fn composer(&mut self, ui: &mut egui::Ui, rect: Rect) {
-        let ctx = ui.ctx().clone();
-        let mut inner = rect.shrink2(vec2(12.0, 0.0));
-        inner.min.y += 8.0;
-        inner.max.y -= 12.0;
-        if let Some((_, name)) = self.reply.clone() {
-            let bar = Rect::from_min_size(inner.min, vec2(inner.width(), 32.0));
-            ui.painter().rect_filled(bar, R_ITEM, SURFACE);
-            ui.painter().image(self.icons.get("reply").id(), Rect::from_min_size(pos2(bar.left() + 10.0, bar.center().y - 6.5), vec2(13.0, 13.0)), uv(), MUTED);
-            let mut job = LayoutJob::default();
-            job.append("Replying to ", 0.0, fmt(regular(12.5), MUTED));
-            job.append(&format!("@{name}"), 0.0, fmt(semibold(12.5), TEXT));
-            let g = ui.painter().layout_job(job);
-            ui.painter().galley(pos2(bar.left() + 31.0, bar.center().y - g.size().y / 2.0), g, TEXT);
-            let x = Rect::from_min_size(pos2(bar.right() - 32.0, bar.top()), vec2(32.0, 32.0));
-            if self.win_button(ui, x, "x", false, false, "Cancel reply").clicked() {
-                self.reply = None;
-            }
-            inner.min.y += 38.0;
-        }
-        let send_rect = Rect::from_min_size(pos2(inner.right() - 44.0, inner.top()), vec2(44.0, 44.0));
-        let field_rect = Rect::from_min_max(inner.min, pos2(send_rect.left() - 8.0, inner.top() + 44.0));
-        let id = Id::unique("composer");
-        let focused = ctx.memory(|m| m.has_focus(id));
-
-        // Keys the text field would otherwise take: Tab completes, Up and Down walk history.
-        if focused {
-            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab)) {
-                self.complete(&ctx, id, false);
-            } else if ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Tab)) {
-                self.complete(&ctx, id, true);
-            } else if !self.sent.is_empty() && (self.composer.is_empty() || self.sent_at.is_some()) && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowUp)) {
-                let at = self.sent_at.map_or(self.sent.len() - 1, |a| a.saturating_sub(1));
-                self.sent_at = Some(at);
-                self.composer = self.sent[at].clone();
-                set_cursor_end(&ctx, id, &self.composer);
-            } else if self.sent_at.is_some() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowDown)) {
-                let at = self.sent_at.unwrap() + 1;
-                if at >= self.sent.len() {
-                    self.sent_at = None;
-                    self.composer.clear();
-                } else {
-                    self.sent_at = Some(at);
-                    self.composer = self.sent[at].clone();
-                }
-                set_cursor_end(&ctx, id, &self.composer);
-            } else if ctx.input(|i| i.key_pressed(Key::Escape)) {
-                if self.reply.is_some() {
-                    self.reply = None;
-                } else {
-                    ctx.memory_mut(|m| m.surrender_focus(id));
-                }
-            }
-        }
-
-        ui.painter().rect_filled(field_rect, R_ITEM, SURFACE);
-        if focused {
-            ui.painter().rect_stroke(field_rect.shrink(1.0), R_ITEM, Stroke::new(2.0, SAGE), egui::StrokeKind::Inside);
-        }
-        let mut submit = false;
-        ui.scope_builder(UiBuilder::new().max_rect(field_rect.shrink2(vec2(14.0, 0.0))), |ui| {
-            let before = self.composer.clone();
-            let resp = ui.add_sized(
-                vec2(field_rect.width() - 28.0, 44.0),
-                egui::TextEdit::singleline(&mut self.composer)
-                    .id(id)
-                    .frame(egui::Frame::NONE)
-                    .hint_text(egui::RichText::new("Send a message").color(FAINT))
-                    .font(regular(14.0))
-                    .text_color(TEXT)
-                    .char_limit(500)
-                    .align(egui::Align2::LEFT_CENTER),
-            );
-            if self.composer != before {
-                self.completion = None;
-            }
-            if resp.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter)) {
-                submit = true;
-            }
-        });
-        if self.focus_composer {
-            self.focus_composer = false;
-            ctx.memory_mut(|m| m.request_focus(id));
-            set_cursor_end(&ctx, id, &self.composer);
-        }
-        if crate::settings::get().show_length && !self.composer.is_empty() {
-            let n = self.composer.chars().count();
-            ui.painter().text(pos2(field_rect.right() - 10.0, field_rect.bottom() - 4.0), Align2::RIGHT_BOTTOM, format!("{n}/500"), mono(10.5), if n > 500 { DANGER } else { FAINT });
-        }
-        let resp = ui.interact(send_rect, Id::unique("send"), Sense::click()).on_hover_text("Send");
-        ui.painter().rect_filled(send_rect, R_ITEM, if resp.hovered() { SAGE_HOVER } else { SAGE });
-        ui.painter().image(self.icons.get("send").id(), Rect::from_center_size(send_rect.center(), vec2(17.0, 17.0)), uv(), ON_SAGE);
-        if resp.hovered() {
-            ctx.set_cursor_icon(CursorIcon::PointingHand);
-        }
-        if resp.clicked() {
-            submit = true;
-        }
-        if submit {
-            let text = self.composer.trim().to_string();
-            let lower = text.to_lowercase();
-            if lower.starts_with("/block ") || lower.starts_with("/unblock ") {
-                let name = text.split_whitespace().nth(1).unwrap_or_default().trim_start_matches('@').to_lowercase();
-                let mut prefs = crate::settings::get().as_ref().clone();
-                if lower.starts_with("/block ") {
-                    prefs.block(&name);
-                } else {
-                    prefs.unblock(&name);
-                }
-                crate::settings::set(prefs);
-                self.composer.clear();
-                self.toast(&ctx, if lower.starts_with("/block ") { format!("Blocked {name}.") } else { format!("Unblocked {name}.") }, false);
-            } else if !text.is_empty() {
-                self.sent.push(text.clone());
-                if self.sent.len() > 50 {
-                    self.sent.remove(0);
-                }
-                self.sent_at = None;
-                self.composer.clear();
-                let reply = self.reply.take().map(|r| r.0);
-                let b = self.backend.clone();
-                self.act(async move { b.send_chat(text, reply).await });
-            }
-            ctx.memory_mut(|m| m.request_focus(id));
-        }
-    }
-
-    fn complete(&mut self, ctx: &egui::Context, id: Id, back: bool) {
-        if self.completion.is_none() {
-            let caret = egui::TextEdit::load_state(ctx, id)
-                .and_then(|s| s.cursor.char_range())
-                .map_or(self.composer.chars().count(), |r| r.primary.index.into());
-            let byte = self.composer.char_indices().nth(caret).map_or(self.composer.len(), |(b, _)| b);
-            let before = &self.composer[..byte];
-            let start = before.rfind(' ').map_or(0, |i| i + 1);
-            let word = &before[start..];
-            if word.is_empty() {
-                return;
-            }
-            let at = word.starts_with('@');
-            let q = word.trim_start_matches('@').to_lowercase();
-            let mut options: Vec<String> = Vec::new();
-            let prefs = crate::settings::get();
-            if !at && prefs.emote_complete {
-                options.extend(self.emote_codes.iter().filter(|c| c.to_lowercase().starts_with(&q)).take(40).cloned());
-            }
-            if prefs.name_complete {
-                options.extend(
-                self.recent_names.iter().rev().filter(|n| n.to_lowercase().starts_with(&q)).take(20).map(|n| if at { format!("@{n}") } else { n.clone() }),
-                );
-            }
-            if options.is_empty() {
-                return;
-            }
-            self.completion = Some(Completion { start, after: self.composer[byte..].to_string(), options, i: usize::MAX });
-        }
-        let c = self.completion.as_mut().unwrap();
-        let n = c.options.len();
-        c.i = if c.i == usize::MAX { if back { n - 1 } else { 0 } } else if back { (c.i + n - 1) % n } else { (c.i + 1) % n };
-        // A name at the very start of a message gets a comma, like "name, ".
-        let comma = crate::settings::get().mention_comma && c.start == 0 && !c.options[c.i].starts_with('@') && !self.emote_codes.contains(&c.options[c.i]);
-        let pick = if comma { format!("{}, ", c.options[c.i]) } else { format!("{} ", c.options[c.i]) };
-        self.composer = format!("{}{}{}", &self.composer[..c.start], pick, c.after);
-        let pos = self.composer[..c.start].chars().count() + pick.chars().count();
-        let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
-        state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(pos))));
-        state.store(ctx, id);
-        // Keep the completion going: the text changed, but by us.
-        let keep = self.completion.take();
-        self.completion = keep;
-    }
-
-    /// The emote, emoji or badge under the pointer, larger, with its name and where it is from.
+    /// The hover card for an emote, emoji or badge: the biggest picture, its name and where it is from.
     fn emote_card(&self, ctx: &egui::Context, tip: &Tip, at: Rect, small: &str, now_ms: u64) {
         const BIG: f32 = 96.0;
+        let c = p();
         let screen = ctx.content_rect();
         let pic = self.images.get(&tip.big).or_else(|| self.images.get(small));
         let painter = ctx.layer_painter(egui::LayerId::new(Order::Tooltip, Id::unique("emote-card")));
         let size = match &pic {
-            Some(a) if a.size.y > 0.0 => {
-                let s = BIG / a.size.y;
-                vec2((a.size.x * s).min(BIG * 3.0), BIG)
-            }
+            Some(a) if a.size.y > 0.0 => vec2((a.size.x * BIG / a.size.y).min(BIG * 3.0), BIG),
             _ => vec2(BIG, BIG),
         };
-        let name = painter.layout_no_wrap(tip.name.clone(), semibold(13.5), TEXT);
-        let by = painter.layout_no_wrap(tip.by.clone(), regular(12.0), FAINT);
+        let name = widgets::one_line(&painter, tip.name.clone(), text_m(14.0), c.ink, 288.0);
+        let by = widgets::one_line(&painter, tip.by.clone(), theme::text(13.0), c.muted, 288.0);
         let w = size.x.max(name.size().x).max(by.size().x) + 32.0;
-        let h = 16.0 + size.y + 12.0 + name.size().y + 2.0 + by.size().y + 14.0;
+        let h = 16.0 + size.y + 8.0 + 20.0 + 20.0 + 16.0;
         let mut pos = pos2(at.center().x - w / 2.0, at.top() - 8.0 - h);
-        if pos.y < TITLEBAR + 4.0 {
+        if pos.y < TITLEBAR + 8.0 {
             pos.y = at.bottom() + 8.0;
         }
         pos.x = pos.x.clamp(screen.left() + 8.0, (screen.right() - w - 8.0).max(screen.left() + 8.0));
         let rect = Rect::from_min_size(pos, vec2(w, h));
-        painter.add(shadow().as_shape(rect, R_ITEM));
-        painter.rect_filled(rect, R_ITEM, SURFACE_2);
+        painter.add(widgets::shadow().as_shape(rect, R_MD));
+        painter.rect_filled(rect, R_MD, c.raised);
         let slot = Rect::from_min_size(pos2(rect.center().x - size.x / 2.0, rect.top() + 16.0), size);
-        if let Some(a) = pic {
-            let (tex, next) = a.frame(now_ms);
-            painter.image(tex.id(), fit_rect(slot, a.size), uv(), Color32::WHITE);
-            if let Some(n) = next {
-                ctx.request_repaint_after(std::time::Duration::from_millis(n.max(16)));
-            }
-        } else {
-            ctx.request_repaint_after(std::time::Duration::from_millis(100));
-        }
-        let ny = slot.bottom() + 12.0;
-        painter.galley(pos2(rect.center().x - name.size().x / 2.0, ny), name.clone(), TEXT);
-        painter.galley(pos2(rect.center().x - by.size().x / 2.0, ny + name.size().y + 2.0), by, FAINT);
-    }
-
-    /// Opens a person's card: their messages so far, and a request for their profile.
-    fn open_card(&mut self, login: String, at: Pos2) {
-        let mut rows = VecDeque::new();
-        if let Some(h) = self.history.get(&login) {
-            for ev in h {
-                self.seq += 1;
-                rows.push_back(Row { seq: self.seq, ev: ev.clone(), gone: false, layout: None, mark: Mark::None, faded: false });
-            }
-        }
-        // Messages that were deleted or cleared stay struck through.
-        for r in self.rows.iter().chain(self.held.iter()).filter(|r| r.gone) {
-            if let Some(id) = r.id() {
-                if let Some(c) = rows.iter_mut().find(|c| c.id() == Some(id)) {
-                    c.gone = true;
+        match pic {
+            Some(a) => {
+                let (tex, next) = a.frame(now_ms);
+                painter.image(tex.id(), fit_rect(slot, a.size), uv(), Color32::WHITE);
+                if let Some(n) = next {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(n.max(16)));
                 }
             }
-        }
-        let b = self.backend.clone();
-        let l = login.clone();
-        self.spawn(async move { b.load_profile(l).await });
-        self.card = Some(Card { login, at, ban_armed_until: 0.0, rows, profile: None, notes_open: false, jump: true, width: 0.0 });
-    }
-
-    fn chatter_card(&mut self, ctx: &egui::Context, now: f64) {
-        let Some(mut card) = self.card.take() else { return };
-        let login = card.login.clone();
-        let me = self.me.clone();
-        let screen = ctx.content_rect();
-        let w = 460.0_f32.min(screen.width() - 24.0);
-        let h = (screen.height() - TITLEBAR - 24.0).clamp(320.0, 640.0);
-        let x = card.at.x.clamp(12.0, (screen.right() - w - 12.0).max(12.0));
-        let y = (card.at.y + 6.0).clamp(TITLEBAR + 8.0, (screen.bottom() - h - 12.0).max(TITLEBAR + 8.0));
-        let latest = self.rows.iter().chain(self.held.iter()).rev().find_map(|r| match &r.ev {
-            ChatEvent::Msg { login: l, name, color, badges, .. } if *l == login => Some((name.clone(), theme::parse_hex(color), badges.iter().map(|b| b.title.to_lowercase()).collect::<Vec<_>>())),
-            _ => None,
-        });
-        let (name, color, titles) = latest.unwrap_or_else(|| (card.profile.as_ref().map_or(login.clone(), |p| p.name.clone()), TEXT, Vec::new()));
-        let is_self = me.as_ref().is_some_and(|m| m.login == login);
-        let is_vip = titles.iter().any(|t| t == "vip");
-        let is_mod = titles.iter().any(|t| t == "moderator");
-        let prefs = crate::settings::get();
-        let blocked = prefs.is_blocked(&login);
-        let no_hl = prefs.no_highlight.contains(&login);
-        let note = prefs.notes.get(&login).cloned().unwrap_or_default();
-        let mut new_note = note.clone();
-        let mut toggle_block = false;
-        let mut toggle_hl = false;
-        let mut mention = false;
-        let armed = card.ban_armed_until > now;
-        let mut close = false;
-        let mut action: Option<(&'static str, Option<u64>)> = None;
-        let mut arm = false;
-        let mut notes_open = card.notes_open;
-        let width = w - 28.0;
-        if (width - card.width).abs() > 0.5 {
-            card.width = width;
-            for r in &mut card.rows {
-                r.layout = None;
+            None => {
+                painter.rect_filled(slot, R_SM, c.sunk);
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
         }
-        lay_out(&self.images, &mut card.rows, width, &ctx.layer_painter(egui::LayerId::new(Order::Tooltip, Id::unique("card-measure"))));
-        let jump = std::mem::take(&mut card.jump);
-        let mut out: Option<RowsOut> = None;
-        let area = egui::Area::new(Id::unique("card")).order(Order::Foreground).fixed_pos(pos2(x, y)).show(ctx, |ui| {
-            popup_frame(R_PANEL, 14).show(ui, |ui| {
-                ui.set_width(width);
-                ui.set_height(h - 28.0);
-                ui.spacing_mut().item_spacing = vec2(6.0, 8.0);
-                // Who they are.
-                ui.horizontal(|ui| {
-                    let (ar, _) = ui.allocate_exact_size(vec2(64.0, 64.0), Sense::hover());
-                    ui.painter().rect_filled(ar, R_ITEM, SURFACE_2);
-                    if let Some(p) = card.profile.as_ref().filter(|p| !p.avatar.is_empty()) {
-                        if let Some(a) = self.images.get(&p.avatar) {
-                            ui.put(ar, egui::Image::new((a.frame(0).0.id(), ar.size())).corner_radius(R_ITEM));
-                        }
-                    } else {
-                        ui.painter().image(self.icons.get("user").id(), Rect::from_center_size(ar.center(), vec2(24.0, 24.0)), uv(), FAINT);
-                    }
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        ui.label(egui::RichText::new(&name).font(bold(17.0)).color(color));
-                        let p = card.profile.as_ref();
-                        let stat = |ui: &mut egui::Ui, label: &str, value: Option<String>| {
-                            let t = match value {
-                                Some(v) => format!("{label}: {v}"),
-                                None => format!("{label}: ..."),
-                            };
-                            ui.label(egui::RichText::new(t).font(regular(12.5)).color(TEXT_2));
-                        };
-                        stat(ui, "Followers", p.and_then(|p| p.followers).map(crate::lines::thousands));
-                        stat(ui, "Created", p.map(|p| p.created.clone()).filter(|c| !c.is_empty()));
-                        let since = p.map(|p| p.following_since.clone().unwrap_or_else(|| "not following".into()));
-                        stat(ui, "Following since", since);
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
-                        let (r, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
-                        if self.win_button(ui, r, "x", false, false, "Close").clicked() {
-                            close = true;
-                        }
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 4.0;
-                            if let Some(p) = &card.profile {
-                                if small_button(ui, &format!("ID {}", p.id), false).on_hover_text("Copy the ID").clicked() {
-                                    ui.ctx().copy_text(p.id.clone());
-                                }
-                            }
-                            if small_button(ui, "Copy name", false).clicked() {
-                                ui.ctx().copy_text(login.clone());
-                            }
-                        });
-                    });
-                });
-                // What to do with them in this app.
-                ui.horizontal_wrapped(|ui| {
-                    if check(ui, "Block", blocked).clicked() {
-                        toggle_block = true;
-                    }
-                    if check(ui, "Ignore highlights", no_hl).clicked() {
-                        toggle_hl = true;
-                    }
-                    if small_button(ui, if note.is_empty() { "Add notes" } else { "Notes" }, false).clicked() {
-                        notes_open = !notes_open;
-                    }
-                    if small_button(ui, "Open on Twitch", false).clicked() {
-                        let _ = open::that_detached(format!("https://www.twitch.tv/{login}"));
-                    }
-                    if !is_self {
-                        let tip = |on: bool, a: &'static str, b: &'static str| if on { a } else { b };
-                        if self.icon_button(ui, "star", tip(is_mod, "Remove moderator", "Make moderator"), is_mod).clicked() {
-                            action = Some((if is_mod { "unmod" } else { "mod" }, None));
-                        }
-                        if self.icon_button(ui, "gem", tip(is_vip, "Remove VIP", "Make VIP"), is_vip).clicked() {
-                            action = Some((if is_vip { "unvip" } else { "vip" }, None));
-                        }
-                        if self.icon_button(ui, "sparkles", "Shoutout", false).clicked() {
-                            action = Some(("shoutout", None));
-                        }
-                        if self.icon_button(ui, "reply", "Mention in chat", false).clicked() {
-                            mention = true;
-                        }
-                    }
-                });
-                if notes_open {
-                    field(ui, &mut new_note, "Notes about this person, only on this computer", false, Id::unique(("note", &login)));
-                }
-                // Moderation.
-                if !is_self {
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("Timeouts").font(regular(12.0)).color(MUTED));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if small_button(ui, if armed { "Sure? Ban" } else { "Ban" }, true).clicked() {
-                                if armed {
-                                    action = Some(("ban", None));
-                                } else {
-                                    arm = true;
-                                }
-                            }
-                            if small_button(ui, "Unban", false).on_hover_text("End a timeout or a ban").clicked() {
-                                action = Some(("unban", None));
-                            }
-                        });
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-                        for (label, secs) in [("1s", 1), ("30s", 30), ("1m", 60), ("5m", 300), ("30m", 1800), ("1h", 3600), ("1d", 86400), ("1w", 604800)] {
-                            if small_button(ui, label, false).clicked() {
-                                action = Some(("timeout", Some(secs)));
-                            }
-                        }
-                    });
-                }
-                // Their messages, with everything the main chat does.
-                ui.label(egui::RichText::new(format!("Messages ({})", card.rows.len())).font(regular(12.0)).color(MUTED));
-                let rect = ui.allocate_exact_size(vec2(width, (ui.available_height() - 4.0).max(60.0)), Sense::hover()).0;
-                ui.painter().rect_filled(rect, R_ITEM, SURFACE);
-                if card.rows.is_empty() {
-                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Nothing in chat yet.", regular(13.0), FAINT);
-                } else {
-                    out = Some(self.paint_rows(ui, &card.rows, rect, "card-chat", jump, now));
-                }
-            });
-        });
-        let now_ms = (now * 1000.0) as u64;
-        let mut open_for: Option<(String, Pos2)> = None;
-        if let Some(o) = out {
-            if let Some((seq, at)) = o.opened {
-                self.ctx_menu = Some(CtxMenu { seq, at, open: MenuOpen::None });
-            }
-            if let Some((tip, r, small)) = o.hover_tip {
-                self.emote_card(ctx, &tip, r, &small, now_ms);
-            }
-            if o.hover_link.is_some() {
-                self.link_seen = o.hover_link.clone();
-            }
-            if let Some(ms) = o.next_frame {
-                ctx.request_repaint_after(std::time::Duration::from_millis(ms.max(16)));
-            }
-            if let Some((hit, at)) = o.clicked {
-                match hit {
-                    Hit::Link(url) => {
-                        let _ = open::that_detached(url);
-                    }
-                    Hit::Name(l) if l != login => open_for = Some((l, at)),
-                    Hit::Name(_) => {}
-                }
-            }
-        }
-        card.notes_open = notes_open;
-        if arm {
-            card.ban_armed_until = now + 3.0;
-            ctx.request_repaint_after(std::time::Duration::from_millis(3010));
-        }
-        if toggle_block || toggle_hl || new_note != note {
-            let mut s = prefs.as_ref().clone();
-            if toggle_block {
-                if blocked {
-                    s.unblock(&login);
-                } else {
-                    s.block(&login);
-                }
-            }
-            if toggle_hl && !s.no_highlight.remove(&login) {
-                s.no_highlight.insert(login.clone());
-            }
-            if new_note != note {
-                if new_note.trim().is_empty() {
-                    s.notes.remove(&login);
-                } else {
-                    s.notes.insert(login.clone(), new_note);
-                }
-            }
-            crate::settings::set(s);
-        }
-        if let Some((what, secs)) = action {
-            let b = self.backend.clone();
-            let l = login.clone();
-            self.act(async move { b.moderate(what, l, None, secs).await });
-            if what == "ban" {
-                card.ban_armed_until = 0.0;
-            }
-        }
-        if mention {
-            let at = format!("@{login} ");
-            if !self.composer.contains(&at) {
-                if !self.composer.is_empty() && !self.composer.ends_with(' ') {
-                    self.composer.push(' ');
-                }
-                self.composer.push_str(&at);
-            }
-            self.focus_composer = true;
-            close = true;
-        }
-        let in_menu = self.menu_rect.is_some_and(|r| ctx.input(|i| i.pointer.interact_pos().is_some_and(|p| r.contains(p))));
-        let pressed_outside = ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !area.response.rect.contains(p))) && !in_menu;
-        if let Some((l, at)) = open_for {
-            self.card = Some(card);
-            self.open_card(l, at);
-            return;
-        }
-        if close || pressed_outside || (ctx.input(|i| i.key_pressed(Key::Escape)) && self.ctx_menu.is_none()) {
-            return;
-        }
-        self.card = Some(card);
-    }
-
-    /// The right-click menu on a message: copy, reply, and for moderators the Moderate section.
-    fn message_menu(&mut self, ctx: &egui::Context) {
-        let Some(menu) = &self.ctx_menu else { return };
-        let (seq, at, open) = (menu.seq, menu.at, menu.open);
-        let found = self.rows.iter().chain(self.held.iter()).chain(self.card.iter().flat_map(|c| c.rows.iter())).find(|r| r.seq == seq);
-        let Some(row) = found else {
-            self.ctx_menu = None;
-            self.menu_rect = None;
-            return;
-        };
-        let login = row.login().unwrap_or_default().to_string();
-        let id = row.id().map(str::to_string);
-        let full = row.plain();
-        let (name, text, color, is_msg) = match &row.ev {
-            ChatEvent::Msg { name, parts, color, .. } => (name.clone(), plain(parts), theme::parse_hex(color), true),
-            ChatEvent::Event { name, parts, color, .. } => (name.clone(), plain(parts), theme::parse_hex(color), false),
-            _ => (String::new(), full.clone(), TEXT, false),
-        };
-        // This is the streamer's own chat, so they can always moderate it.
-        let can_moderate = self.me.is_some() && is_msg;
-        let pinned = self.live.pin.is_some();
-        let screen = ctx.content_rect();
-        let w = 220.0;
-        let x = at.x.clamp(8.0, (screen.right() - w - 8.0).max(8.0));
-        let mut next_open = open;
-        let mut close = false;
-        let mut pin_for: Option<Option<u64>> = None;
-        let mut unpin = false;
-        let mut delete = false;
-        let mut reply = false;
-        let mut copy: Option<String> = None;
-        let area = egui::Area::new(Id::unique("msg-menu")).order(Order::Foreground).fixed_pos(pos2(x, at.y.max(TITLEBAR + 4.0))).show(ctx, |ui| {
-            popup_frame(12, 6).show(ui, |ui| {
-                ui.set_width(w);
-                ui.spacing_mut().item_spacing.y = 2.0;
-                if menu_item(ui, &self.icons, "copy", "Copy message").clicked() {
-                    copy = Some(text.clone());
-                }
-                if menu_item(ui, &self.icons, "copy", "Copy full message").clicked() {
-                    copy = Some(full.clone());
-                }
-                if id.is_some() && menu_item(ui, &self.icons, "reply", "Reply to message").clicked() {
-                    reply = true;
-                }
-                if can_moderate {
-                    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
-                    if resp.hovered() || open == MenuOpen::Moderate || open == MenuOpen::Pin {
-                        ui.painter().rect_filled(rect, R_CONTROL, BTN);
-                    }
-                    ui.painter().image(self.icons.get("star").id(), Rect::from_min_size(pos2(rect.left() + 10.0, rect.center().y - 7.5), vec2(15.0, 15.0)), uv(), MUTED);
-                    ui.painter().text(pos2(rect.left() + 35.0, rect.center().y), Align2::LEFT_CENTER, "Moderate", regular(13.5), TEXT);
-                    ui.painter().image(self.icons.get("down").id(), Rect::from_center_size(pos2(rect.right() - 16.0, rect.center().y), vec2(12.0, 12.0)), uv(), FAINT);
-                    if resp.hovered() {
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    }
-                    if resp.clicked() {
-                        next_open = if open == MenuOpen::None { MenuOpen::Moderate } else { MenuOpen::None };
-                    }
-                    if open != MenuOpen::None {
-                        ui.indent("mod", |ui| {
-                            ui.spacing_mut().item_spacing.y = 2.0;
-                            if id.is_some() && card_item(ui, &self.icons, "trash", "Delete message", true).clicked() {
-                                delete = true;
-                            }
-                            if card_item(ui, &self.icons, "pin", "Pin message", false).clicked() {
-                                next_open = if open == MenuOpen::Pin { MenuOpen::Moderate } else { MenuOpen::Pin };
-                            }
-                            if open == MenuOpen::Pin {
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.add_space(8.0);
-                                    for (label, secs) in [("5 min", Some(300)), ("15 min", Some(900)), ("1 hour", Some(3600)), ("Until unpinned", None)] {
-                                        if small_button(ui, label, false).clicked() {
-                                            pin_for = Some(secs);
-                                        }
-                                    }
-                                });
-                            }
-                            if pinned && card_item(ui, &self.icons, "x", "Unpin message", false).clicked() {
-                                unpin = true;
-                            }
-                        });
-                    }
-                }
-            });
-        });
-        if let Some(t) = copy {
-            ctx.copy_text(t);
-            self.backend.toast("Copied.", false);
-            close = true;
-        }
-        if reply {
-            self.reply = Some((id.clone().unwrap_or_default(), if name.is_empty() { login.clone() } else { name.clone() }));
-            self.focus_composer = true;
-            close = true;
-        }
-        if delete {
-            let (b, l, i) = (self.backend.clone(), login.clone(), id.clone());
-            self.act(async move { b.moderate("delete", l, i, None).await });
-            close = true;
-        }
-        if let Some(secs) = pin_for {
-            self.live.pin = Some(Pin { name: name.clone(), color, text: text.clone(), until: secs.map(|s| wall_ms() + s * 1000) });
-            close = true;
-        }
-        if unpin {
-            self.live.pin = None;
-            close = true;
-        }
-        self.menu_rect = Some(area.response.rect);
-        if let Some(m) = &mut self.ctx_menu {
-            m.open = next_open;
-        }
-        let pressed_outside = ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !area.response.rect.contains(p)));
-        if close || pressed_outside || ctx.input(|i| i.key_pressed(Key::Escape)) {
-            self.ctx_menu = None;
-            self.menu_rect = None;
-        }
-    }
-
-    fn toasts(&mut self, ctx: &egui::Context, bottom: f32) {
-        let now = ctx.input(|i| i.time);
-        self.toasts.retain(|t| t.until > now);
-        if self.toasts.is_empty() {
-            return;
-        }
-        let screen = ctx.content_rect();
-        let mut y = bottom;
-        let mut soonest = f64::MAX;
-        for (i, t) in self.toasts.iter().enumerate().rev() {
-            let alpha = ((t.until - now) / 0.15).clamp(0.0, 1.0) as f32;
-            soonest = soonest.min(t.until - now - 0.15);
-            let p = ctx.layer_painter(egui::LayerId::new(Order::Tooltip, Id::unique(("toast", i))));
-            let g = p.layout(t.text.clone(), regular(13.5), if t.bad { DANGER } else { TEXT }, (screen.width() - 60.0).min(420.0));
-            let size = g.size() + vec2(28.0, 20.0);
-            let rect = Rect::from_min_size(pos2(screen.center().x - size.x / 2.0, y - size.y), size);
-            y -= size.y + 8.0;
-            p.add(shadow().as_shape(rect, R_ITEM));
-            p.rect_filled(rect, R_ITEM, POP.gamma_multiply(alpha));
-            p.galley_with_override_text_color(rect.min + vec2(14.0, 10.0), g, if t.bad { DANGER } else { TEXT }.gamma_multiply(alpha));
-        }
-        ctx.request_repaint_after(std::time::Duration::from_secs_f64(soonest.max(0.016)));
+        let ny = slot.bottom() + 8.0;
+        painter.galley(pos2(rect.center().x - name.size().x / 2.0, ny + (20.0 - name.size().y) / 2.0), name, c.ink);
+        painter.galley(pos2(rect.center().x - by.size().x / 2.0, ny + 20.0 + (20.0 - by.size().y) / 2.0), by, c.muted);
     }
 
     /// Resizing from the window edges (the window has no system frame).
@@ -2640,10 +1721,12 @@ impl App {
         if ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {
             return;
         }
-        let Some(p) = ctx.input(|i| i.pointer.hover_pos()) else { return };
+        let Some(pt) = ctx.input(|i| i.pointer.hover_pos()) else {
+            return;
+        };
         let r = ctx.content_rect();
         let m = 5.0;
-        let (l, rt, t, b) = (p.x < r.left() + m, p.x > r.right() - m, p.y < r.top() + m, p.y > r.bottom() - m);
+        let (l, rt, t, b) = (pt.x < r.left() + m, pt.x > r.right() - m, pt.y < r.top() + m, pt.y > r.bottom() - m);
         use egui::ResizeDirection as D;
         let dir = match (l, rt, t, b) {
             (true, _, true, _) => Some((D::NorthWest, CursorIcon::ResizeNorthWest)),
@@ -2665,18 +1748,29 @@ impl App {
     }
 }
 
+/// The empty chat: a chat icon on a bar square, a welcome and a hint, centred.
+fn empty_state(ui: &egui::Ui, rect: Rect) {
+    let c = p();
+    let painter = ui.painter_at(rect);
+    let title = painter.layout_no_wrap("Welcome to the chat".into(), text_m(14.0), c.ink);
+    let mut job = LayoutJob::single_section("Messages show up here as people talk. Say hi to start it off.".into(), fmt(theme::text(13.0), c.muted));
+    job.wrap.max_width = 256.0_f32.min(rect.width() - 32.0).max(1.0);
+    job.halign = egui::Align::Center;
+    let body = painter.layout_job(job);
+    let h = 40.0 + 8.0 + 20.0 + body.size().y;
+    let top = rect.center().y - h / 2.0;
+    let sq = Rect::from_center_size(pos2(rect.center().x, top + 20.0), vec2(40.0, 40.0));
+    painter.rect_filled(sq, R_SM, c.bar);
+    icons::paint(&painter, "chat", sq.center(), 24.0, c.ink2);
+    painter.galley(pos2(rect.center().x - title.size().x / 2.0, sq.bottom() + 8.0 + (20.0 - title.size().y) / 2.0), title, c.ink);
+    // A centred job lays out around x = 0.
+    painter.galley(pos2(rect.center().x, sq.bottom() + 8.0 + 20.0), body, c.muted);
+}
+
 // ---------- Small pieces ----------
 
 fn uv() -> Rect {
     Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))
-}
-
-fn shadow() -> egui::Shadow {
-    egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(120) }
-}
-
-fn popup_frame(radius: u8, pad: i8) -> egui::Frame {
-    egui::Frame::new().fill(POP).corner_radius(CornerRadius::same(radius)).inner_margin(pad).shadow(shadow())
 }
 
 fn fit_rect(slot: Rect, size: egui::Vec2) -> Rect {
@@ -2693,127 +1787,33 @@ fn set_cursor_end(ctx: &egui::Context, id: Id, text: &str) {
     state.store(ctx, id);
 }
 
-fn link(ui: &mut egui::Ui, text: &str) -> Response {
-    let r = ui.add(egui::Label::new(egui::RichText::new(text).font(regular(12.5)).color(SAGE)).sense(Sense::click()));
-    r.on_hover_cursor(CursorIcon::PointingHand)
-}
-
-fn field(ui: &mut egui::Ui, text: &mut String, hint: &str, mono_font: bool, id: Id) -> Response {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
-    let focused = ui.ctx().memory(|m| m.has_focus(id));
-    ui.painter().rect_filled(rect, R_ITEM, Color32::from_rgb(0x1a, 0x1a, 0x19));
-    if focused {
-        ui.painter().rect_stroke(rect.shrink(1.0), R_ITEM, Stroke::new(2.0, SAGE), egui::StrokeKind::Inside);
-    }
-    ui.scope_builder(UiBuilder::new().max_rect(rect.shrink2(vec2(12.0, 0.0))), |ui| {
-        ui.add_sized(
-            vec2(rect.width() - 24.0, 36.0),
-            egui::TextEdit::singleline(text)
-                .id(id)
-                .frame(egui::Frame::NONE)
-                .hint_text(egui::RichText::new(hint).color(FAINT))
-                .font(if mono_font { mono(13.0) } else { regular(13.5) })
-                .text_color(TEXT)
-                .align(egui::Align2::LEFT_CENTER),
-        )
-    })
-    .inner
-}
-
-fn primary_button(ui: &mut egui::Ui, icons: &Icons, icon: &str, text: &str, enabled: bool, width: f32) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, 44.0), if enabled { Sense::click() } else { Sense::hover() });
-    let fill = if !enabled { SAGE.gamma_multiply(0.45) } else if resp.hovered() { SAGE_HOVER } else { SAGE };
-    ui.painter().rect_filled(rect, R_ITEM, fill);
-    let g = ui.painter().layout_no_wrap(text.into(), medium(14.0), ON_SAGE);
-    let total = 15.0 + 7.0 + g.size().x;
-    let x = rect.center().x - total / 2.0;
-    ui.painter().image(icons.get(icon).id(), Rect::from_min_size(pos2(x, rect.center().y - 7.5), vec2(15.0, 15.0)), uv(), ON_SAGE);
-    ui.painter().galley(pos2(x + 22.0, rect.center().y - g.size().y / 2.0), g, ON_SAGE);
-    if enabled && resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    resp
-}
-
-fn small_button(ui: &mut egui::Ui, text: &str, danger: bool) -> Response {
-    let g = ui.painter().layout_no_wrap(text.into(), medium(12.5), if danger { DANGER } else { TEXT });
-    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 20.0, 30.0), Sense::click());
-    ui.painter().rect_filled(rect, R_CONTROL, if resp.hovered() { BTN_IN_HOVER } else { BTN_IN });
-    ui.painter().galley(rect.center() - g.size() / 2.0, g, TEXT);
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    resp
-}
-
-/// A full width row in the chatter card: icon, then text.
-/// A box with a label that ticks on and off.
-fn check(ui: &mut egui::Ui, text: &str, on: bool) -> Response {
-    let g = ui.painter().layout_no_wrap(text.into(), regular(13.0), TEXT);
-    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 20.0 + 18.0, 30.0), Sense::click());
-    let b = Rect::from_center_size(pos2(rect.left() + 9.0, rect.center().y), vec2(16.0, 16.0));
-    ui.painter().rect_filled(b, CornerRadius::same(4), if on { SAGE } else if resp.hovered() { BTN_IN_HOVER } else { BTN_IN });
-    if on {
-        let c = b.center();
-        ui.painter().line_segment([c + vec2(-4.0, 0.0), c + vec2(-1.0, 3.0)], Stroke::new(2.0, ON_SAGE));
-        ui.painter().line_segment([c + vec2(-1.0, 3.0), c + vec2(4.5, -3.5)], Stroke::new(2.0, ON_SAGE));
-    }
-    ui.painter().galley(pos2(b.right() + 8.0, rect.center().y - g.size().y / 2.0), g, TEXT);
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    resp
-}
-
-fn card_item(ui: &mut egui::Ui, icons: &Icons, icon: &str, text: &str, danger: bool) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
-    if resp.hovered() {
-        ui.painter().rect_filled(rect, R_CONTROL, if danger { Color32::from_rgba_unmultiplied(0xf5, 0x94, 0x96, 26) } else { BTN_IN });
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    let ink = if danger { DANGER } else { TEXT };
-    ui.painter().image(icons.get(icon).id(), Rect::from_min_size(pos2(rect.left() + 10.0, rect.center().y - 7.5), vec2(15.0, 15.0)), uv(), if danger { DANGER } else { MUTED });
-    ui.painter().text(pos2(rect.left() + 35.0, rect.center().y), Align2::LEFT_CENTER, text, regular(13.5), ink);
-    resp
-}
-
-fn menu_item(ui: &mut egui::Ui, icons: &Icons, icon: &str, text: &str) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
-    if resp.hovered() {
-        ui.painter().rect_filled(rect, R_CONTROL, BTN);
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    ui.painter().image(icons.get(icon).id(), Rect::from_min_size(pos2(rect.left() + 10.0, rect.center().y - 7.5), vec2(15.0, 15.0)), uv(), MUTED);
-    ui.painter().text(pos2(rect.left() + 35.0, rect.center().y), Align2::LEFT_CENTER, text, regular(13.5), TEXT);
-    resp
-}
-
-#[allow(dead_code)]
-fn tex(id: TextureId) -> TextureId {
-    id
-}
-
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.sync_settings(&ctx);
         self.drain_events(&ctx);
+        let c = p();
         let full = ctx.content_rect();
-        ui.painter().rect_filled(full, 0.0, FRAME);
+        ui.painter().rect_filled(full, 0.0, c.paper);
         let bar = Rect::from_min_size(full.min, vec2(full.width(), TITLEBAR));
-        let panel = Rect::from_min_max(pos2(full.left(), bar.bottom()), full.max);
-        ui.painter().rect_filled(panel, CornerRadius { nw: R_PANEL, ne: R_PANEL, sw: 0, se: 0 }, BG);
+        let below = Rect::from_min_max(pos2(full.left(), bar.bottom()), full.max);
         self.titlebar(ui, bar);
         match self.screen {
-            Screen::Starting => {}
-            Screen::SignIn { .. } => self.sign_in(ui, panel),
-            Screen::Chat => self.chat(ui, panel),
+            Screen::Starting => {
+                self.skeleton(ui, below, ctx.input(|i| i.time));
+            }
+            Screen::SignIn { .. } => self.sign_in(ui, below),
+            Screen::Chat => {
+                let row = Rect::from_min_size(below.min, vec2(below.width(), CHANNEL_ROW));
+                self.channel_row(ui, row);
+                let rest = Rect::from_min_max(pos2(below.left(), row.bottom()), below.max);
+                self.chat(ui, rest);
+            }
         }
-        self.account_menu(&ctx, pos2(full.right() - 208.0, TITLEBAR - 4.0));
-        self.prefs_window(&ctx);
+        self.settings_window(&ctx);
         let now = ctx.input(|i| i.time);
         self.link_hover_tick(&ctx, now);
-        let toast_bottom = if matches!(self.screen, Screen::Chat) { full.bottom() - COMPOSER_H - 12.0 } else { full.bottom() - 20.0 };
-        self.toasts(&ctx, toast_bottom);
+        self.toasts(&ctx, TITLEBAR + 8.0);
         self.edges(&ctx);
     }
 
@@ -2821,10 +1821,18 @@ impl eframe::App for App {
         storage.set_string(SETTINGS_KEY, crate::settings::to_json());
         storage.set_string(PINNED_KEY, if self.pinned { "1".into() } else { String::new() });
         storage.set_string(CLIENT_KEY, self.saved_client_id.clone());
+        storage.set_string(RECENT_KEY, self.recent_picks.join("\n"));
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // Update when Sylva Chat closes: install a waiting update without opening it again.
+        if self.update.is_some() && !self.updating && crate::settings::get().auto_update {
+            self.backend.install_on_close();
+        }
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        FRAME.to_normalized_gamma_f32()
+        p().paper.to_normalized_gamma_f32()
     }
 }
 
@@ -2834,10 +1842,10 @@ mod tests {
 
     #[test]
     fn emoji_become_twemoji_pictures() {
-        assert_eq!(emoji("😀").unwrap().0, format!("{TWEMOJI}/1f600.png"));
+        assert_eq!(emoji("😀").map(|e| e.0), Some(format!("{TWEMOJI}/1f600.png")));
         // U+FE0F goes unless the emoji joins with U+200D.
-        assert_eq!(emoji("❤️").unwrap().0, format!("{TWEMOJI}/2764.png"));
-        assert_eq!(emoji("👍🏽").unwrap().0, format!("{TWEMOJI}/1f44d-1f3fd.png"));
+        assert_eq!(emoji("❤️").map(|e| e.0), Some(format!("{TWEMOJI}/2764.png")));
+        assert_eq!(emoji("👍🏽").map(|e| e.0), Some(format!("{TWEMOJI}/1f44d-1f3fd.png")));
         assert!(emoji("a").is_none());
         assert!(emoji("©").is_none());
     }
@@ -2927,8 +1935,79 @@ mod tests {
 
     #[test]
     fn hover_card_uses_the_biggest_picture() {
-        assert_eq!(big_url("https://x/emoticons/v2/1/default/dark/1.0", "https://x/emoticons/v2/1/default/dark/2.0 2x"), "https://x/emoticons/v2/1/default/dark/3.0");
+        assert_eq!(
+            big_url("https://x/emoticons/v2/1/default/dark/1.0", "https://x/emoticons/v2/1/default/dark/2.0 2x"),
+            "https://x/emoticons/v2/1/default/dark/3.0"
+        );
         assert_eq!(big_url("https://cdn/1x.webp", "https://cdn/2x.webp 2x"), "https://cdn/2x.webp");
         assert_eq!(big_url("https://cdn/1x.webp", ""), "https://cdn/1x.webp");
+    }
+
+    fn msg(text: &str, hl: bool) -> ChatEvent {
+        ChatEvent::Msg {
+            id: "1".into(),
+            login: "ana".into(),
+            name: "Ana".into(),
+            color: "#0000FF".into(),
+            badges: vec![],
+            parts: vec![Part::Text { v: text.into() }],
+            action: false,
+            hl,
+            first: true,
+            reply: Some(crate::lines::Reply { name: "Bo".into(), body: "hello there".into() }),
+            ts: 0,
+            old: false,
+            source: Some("123".into()),
+            paid: Some("$5.00".into()),
+        }
+    }
+
+    /// Every kind of row lays out in both themes, at a phone-narrow width and a wide one, with
+    /// lines that are always at least 20 tall and nothing past the right padding.
+    #[test]
+    fn every_row_lays_out_in_both_themes() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let ctx = egui::Context::default();
+        theme::install_fonts(&ctx);
+        let images = Images::new(ctx.clone(), rt.handle().clone());
+        let event = ChatEvent::Event {
+            id: "2".into(),
+            login: "bo".into(),
+            head: "Bo subscribed for 3 months".into(),
+            name: "Bo".into(),
+            color: "#ff0000".into(),
+            badges: vec![],
+            parts: vec![Part::Text { v: "love the stream".into() }],
+            old: false,
+            accent: None,
+            kind: "sub".into(),
+            amount: Some("3 mo".into()),
+        };
+        let rows = [
+            msg("a fairly long message that should wrap across more than one line at narrow widths", true),
+            event,
+            ChatEvent::Sys { text: "Chat was cleared.".into() },
+            ChatEvent::Divider { text: "Live".into() },
+        ];
+        for dark in [true, false] {
+            theme::apply(&ctx, dark);
+            for width in [300.0, 420.0, 900.0] {
+                let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 800.0))), ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| {
+                    let colors = HashMap::new();
+                    let cx = LayoutCx { colors: &colors, shared: &[] };
+                    for (i, ev) in rows.iter().enumerate() {
+                        let mut row = Row::new(i as u64, ev.clone());
+                        row.mark = Mark::FirstEver;
+                        let l = layout_row(&row, width, ui.painter(), &images, &cx);
+                        assert!(l.height >= 20.0, "row {i} at {width} is {} tall", l.height);
+                        for it in &l.items {
+                            assert!(it.rect.right() <= width - PAD_X + 0.5, "row {i} item ends at {} in {width}", it.rect.right());
+                        }
+                    }
+                });
+                out.textures_delta.clear();
+            }
+        }
     }
 }
