@@ -19,7 +19,11 @@ pub struct Profile {
     /// "2020-07-17", as Twitch gives it.
     pub created: String,
     pub followers: Option<u64>,
+    /// When they followed the channel the card is for: None where you may not see it, and
+    /// empty when they do not follow.
     pub following_since: Option<String>,
+    /// The channel the card was opened in.
+    pub channel: String,
 }
 
 /// What went wrong with the Twitch account or connection.
@@ -48,10 +52,37 @@ pub enum Ui {
     },
     DeviceCode(DeviceCode),
     SignInFailed(String),
-    Chat(Vec<ChatEvent>),
-    ChatReady,
-    /// A hype train, poll, prediction or Shared Chat change.
-    Live(crate::live::Live),
+    /// Lines for one channel's chat, by its login.
+    Chat {
+        channel: String,
+        batch: Vec<ChatEvent>,
+    },
+    /// A channel's emotes and badges are loaded.
+    ChatReady {
+        channel: String,
+    },
+    /// A hype train, poll, prediction or Shared Chat change in a channel.
+    Live {
+        channel: String,
+        live: crate::live::Live,
+    },
+    /// Sylva Chat is in a channel's chat now: its id and display name.
+    Joined {
+        channel: String,
+        id: String,
+        name: String,
+    },
+    /// A channel could not be joined, and why.
+    JoinFailed {
+        channel: String,
+        why: String,
+    },
+    /// What the signed-in person may do in a channel, from Twitch's USERSTATE.
+    Role {
+        channel: String,
+        moderator: bool,
+        broadcaster: bool,
+    },
     Toast {
         text: String,
         bad: bool,

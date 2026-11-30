@@ -32,7 +32,7 @@ pub fn item_len(it: &Item) -> usize {
 pub fn point_at(seq: u64, l: &Layout, rrect: Rect, p: Pos2) -> Option<SelPoint> {
     let mut best: Option<(f32, usize, Rect)> = None;
     for (i, it) in l.items.iter().enumerate() {
-        if matches!(it.kind, ItemKind::Preview(_) | ItemKind::Icon(_) | ItemKind::Tag { .. } | ItemKind::Square { .. } | ItemKind::Rule) {
+        if matches!(it.kind, ItemKind::Preview(_) | ItemKind::Icon(_) | ItemKind::Square { .. } | ItemKind::Rule) {
             continue;
         }
         let r = it.rect.translate(rrect.min.to_vec2());
@@ -104,7 +104,7 @@ impl App {
     /// The selection as two ordered positions, if both ends are still in the chat.
     pub(super) fn sel_range(&self) -> Option<(Pos, Pos)> {
         let s = self.sel?;
-        let find = |seq: u64| self.rows.iter().position(|r| r.seq == seq);
+        let find = |seq: u64| self.room().rows.iter().position(|r| r.seq == seq);
         let a = (find(s.a.seq)?, s.a.item, s.a.ch);
         let b = (find(s.b.seq)?, s.b.item, s.b.ch);
         (a != b).then_some(if a <= b { (a, b) } else { (b, a) })
@@ -115,7 +115,7 @@ impl App {
             return String::new();
         };
         let mut lines = Vec::new();
-        for (ri, row) in self.rows.iter().enumerate().take(e.0 + 1).skip(s.0) {
+        for (ri, row) in self.room().rows.iter().enumerate().take(e.0 + 1).skip(s.0) {
             let Some(l) = &row.layout else { continue };
             if ri > s.0 && ri < e.0 {
                 lines.push(row.plain());

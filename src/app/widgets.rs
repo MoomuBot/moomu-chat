@@ -337,8 +337,6 @@ pub fn stepper(ui: &mut egui::Ui, id: Id, value: &mut u32, min: u32, max: u32, s
 #[derive(Clone, Copy)]
 pub enum Glyph {
     Dot,
-    Bang,
-    Arrow,
     Icon(&'static str),
 }
 
@@ -427,27 +425,10 @@ pub fn wrapped(painter: &egui::Painter, text: impl Into<String>, font: egui::Fon
     painter.layout_job(job)
 }
 
-/// A tag whose label is already laid out, for rows that keep their layout.
-pub fn tag_galley(painter: &egui::Painter, at: Pos2, fill: Color32, ink: Color32, glyph: Glyph, label: Arc<Galley>) {
-    let c = p();
-    let sq = Rect::from_min_size(at, vec2(24.0, 24.0));
-    painter.rect_filled(sq, CornerRadius { nw: 4, sw: 4, ne: 0, se: 0 }, fill);
-    paint_glyph(painter, sq, glyph, ink);
-    let lab = Rect::from_min_size(pos2(sq.right(), at.y), vec2(label.size().x + 16.0, 24.0));
-    painter.rect_filled(lab, CornerRadius { nw: 0, sw: 0, ne: 4, se: 4 }, c.bar);
-    painter.galley(pos2(lab.left() + 8.0, lab.center().y - label.size().y / 2.0), label, c.ink);
-}
-
 fn paint_glyph(painter: &egui::Painter, sq: Rect, glyph: Glyph, ink: Color32) {
     match glyph {
         Glyph::Dot => {
             painter.circle_filled(sq.center(), 4.0, ink);
-        }
-        Glyph::Bang => {
-            painter.text(sq.center(), Align2::CENTER_CENTER, "!", head_m(16.0), ink);
-        }
-        Glyph::Arrow => {
-            painter.text(sq.center(), Align2::CENTER_CENTER, "\u{2192}", head_m(14.0), ink);
         }
         Glyph::Icon(name) => icons::paint(painter, name, sq.center(), if icons::is_solid(name) { 16.0 } else { 14.0 }, ink),
     }

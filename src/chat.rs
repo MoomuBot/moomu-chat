@@ -13,6 +13,7 @@ use futures_util::{SinkExt, StreamExt};
 use reqwest::Method;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -40,6 +41,19 @@ pub struct Shared {
     pub rooms: RwLock<HashMap<String, String>>,
     /// EventSub delivers channel point redemptions, so chat leaves their messages to it.
     pub redemptions: std::sync::atomic::AtomicBool,
+    /// The signed-in person moderates this channel (or owns it), as Twitch last said.
+    pub moderator: AtomicBool,
+}
+
+impl Shared {
+    /// Their own channel: they can always moderate it.
+    pub fn is_own(&self) -> bool {
+        !self.me_id.is_empty() && self.channel_id == self.me_id
+    }
+
+    pub fn can_moderate(&self) -> bool {
+        self.is_own() || self.moderator.load(Ordering::Relaxed)
+    }
 }
 
 pub struct Session {
@@ -53,29 +67,42 @@ impl Drop for Session {
     }
 }
 
-/// Starts chat for the signed-in user's own channel.
-pub fn start(notify: Notify, client: Arc<TwitchClient>, me_login: String, me_id: String) -> Session {
+/// Who is reading which channel.
+pub struct Target {
+    pub me_login: String,
+    pub me_id: String,
+    pub channel_login: String,
+    pub channel_id: String,
+}
+
+/// Starts chat for one channel. Hype trains, polls, predictions and the rest come over EventSub
+/// only for the person's own channel: Twitch shows those to the broadcaster alone, and allows
+/// few EventSub connections per account.
+pub fn start(notify: Notify, client: Arc<TwitchClient>, t: Target) -> Session {
     let shared = Arc::new(Shared {
-        channel_login: me_login.clone(),
-        channel_id: me_id.clone(),
-        me_id,
-        me_login,
+        channel_login: t.channel_login,
+        channel_id: t.channel_id,
+        me_id: t.me_id,
+        me_login: t.me_login,
         users: Mutex::new(HashMap::new()),
         emotes: RwLock::new(HashMap::new()),
         badges: RwLock::new(HashMap::new()),
         rooms: RwLock::new(HashMap::new()),
-        redemptions: std::sync::atomic::AtomicBool::new(false),
+        redemptions: AtomicBool::new(false),
+        moderator: AtomicBool::new(false),
     });
     let cancel = CancellationToken::new();
     let (tx, rx) = mpsc::unbounded_channel();
-    tokio::spawn(forward(notify.clone(), rx, cancel.clone()));
-    tokio::spawn(crate::eventsub::run(notify.clone(), client.clone(), shared.clone(), tx.clone(), cancel.clone()));
+    tokio::spawn(forward(notify.clone(), shared.channel_login.clone(), rx, cancel.clone()));
+    if shared.is_own() {
+        tokio::spawn(crate::eventsub::run(notify.clone(), client.clone(), shared.clone(), tx.clone(), cancel.clone()));
+    }
     tokio::spawn(run(notify, client, shared.clone(), tx, cancel.clone()));
     Session { shared, cancel }
 }
 
 /// Sends what chat produced to the window in batches.
-async fn forward(notify: Notify, mut rx: mpsc::UnboundedReceiver<ChatEvent>, cancel: CancellationToken) {
+async fn forward(notify: Notify, channel: String, mut rx: mpsc::UnboundedReceiver<ChatEvent>, cancel: CancellationToken) {
     let mut batch = Vec::new();
     loop {
         tokio::select! {
@@ -92,7 +119,7 @@ async fn forward(notify: Notify, mut rx: mpsc::UnboundedReceiver<ChatEvent>, can
         if batch.len() > BATCH_MAX {
             batch.drain(..batch.len() - BATCH_MAX);
         }
-        notify(Ui::Chat(std::mem::take(&mut batch)));
+        notify(Ui::Chat { channel: channel.clone(), batch: std::mem::take(&mut batch) });
     }
 }
 
@@ -110,7 +137,7 @@ async fn run(notify: Notify, client: Arc<TwitchClient>, shared: Arc<Shared>, tx:
     let (emotes, badges) = tokio::join!(emotes::load_emotes(&http, &shared.channel_id), emotes::load_badges(&client, &shared.channel_id),);
     *shared.emotes.write().unwrap_or_else(|e| e.into_inner()) = emotes;
     *shared.badges.write().unwrap_or_else(|e| e.into_inner()) = badges;
-    notify(Ui::ChatReady);
+    notify(Ui::ChatReady { channel: shared.channel_login.clone() });
 
     load_history(&http, &shared, &tx).await;
 
@@ -121,7 +148,7 @@ async fn run(notify: Notify, client: Arc<TwitchClient>, shared: Arc<Shared>, tx:
     while !cancel.is_cancelled() {
         let outcome = tokio::select! {
             _ = cancel.cancelled() => return,
-            o = connect_once(&client, &shared, &tx, auth_fails > 0, &mut was_joined) => o,
+            o = connect_once(&notify, &client, &shared, &tx, auth_fails > 0, &mut was_joined) => o,
         };
         match outcome {
             Outcome::Joined => {
@@ -173,7 +200,7 @@ enum Outcome {
     Failed(String),
 }
 
-async fn connect_once(client: &TwitchClient, shared: &Shared, tx: &Tx, fresh: bool, was_joined: &mut bool) -> Outcome {
+async fn connect_once(notify: &Notify, client: &TwitchClient, shared: &Shared, tx: &Tx, fresh: bool, was_joined: &mut bool) -> Outcome {
     if fresh {
         // Any Helix call refreshes an expired token.
         if let Err(e) = client.helix(Method::GET, "/users", &[], None).await {
@@ -215,6 +242,11 @@ async fn connect_once(client: &TwitchClient, shared: &Shared, tx: &Tx, fresh: bo
                 }
                 "RECONNECT" => return Outcome::Reconnect,
                 "NOTICE" if is_auth_failure(m.text()) => return Outcome::AuthFailed,
+                "USERSTATE" => {
+                    let moderator = is_moderator(&m);
+                    shared.moderator.store(moderator, Ordering::Relaxed);
+                    notify(Ui::Role { channel: shared.channel_login.clone(), moderator: moderator || shared.is_own(), broadcaster: shared.is_own() });
+                }
                 "ROOMSTATE" if !joined => {
                     joined = true;
                     if *was_joined {
@@ -226,6 +258,12 @@ async fn connect_once(client: &TwitchClient, shared: &Shared, tx: &Tx, fresh: bo
             }
         }
     }
+}
+
+/// Twitch's USERSTATE says whether the signed-in person moderates the channel: a moderator,
+/// lead moderator or broadcaster badge, or the mod tag.
+fn is_moderator(m: &Message) -> bool {
+    m.tag("mod") == "1" || m.tag("badges").split(',').any(|b| matches!(b.split('/').next().unwrap_or(""), "moderator" | "lead_moderator" | "broadcaster"))
 }
 
 fn is_auth_failure(text: &str) -> bool {
@@ -315,4 +353,19 @@ fn handle(m: &Message, old: bool, shared: &Shared, tx: &Tx) {
         _ => return,
     };
     let _ = tx.send(ev);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn userstate_says_who_moderates() {
+        let st = |tags: &str| irc::parse(&format!("@{tags} :tmi.twitch.tv USERSTATE #chan")).map(|m| is_moderator(&m));
+        assert_eq!(st("badges=moderator/1;mod=1"), Some(true));
+        assert_eq!(st("badges=broadcaster/1;mod=0"), Some(true));
+        assert_eq!(st("badges=lead_moderator/1;mod=0"), Some(true));
+        assert_eq!(st("badges=subscriber/12,vip/1;mod=0"), Some(false));
+        assert_eq!(st("badges=;mod=0"), Some(false));
+    }
 }

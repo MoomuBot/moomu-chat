@@ -46,7 +46,8 @@ impl App {
             return;
         };
         let (seq, at, page, focus) = (menu.seq, menu.at, menu.page, menu.focus);
-        let found = self.rows.iter().chain(self.held.iter()).chain(self.card.iter().flat_map(|c| c.rows.iter())).find(|r| r.seq == seq);
+        let room = self.room();
+        let found = room.rows.iter().chain(room.held.iter()).find(|r| r.seq == seq);
         let Some(row) = found else {
             self.ctx_menu = None;
             self.menu_rect = None;
@@ -62,8 +63,9 @@ impl App {
             _ => (String::new(), row.plain(), String::new(), false),
         };
         let mine = self.me.as_ref().is_some_and(|m| m.login == login);
-        // The streamer's own chat, so they can always moderate it.
-        let moderator = self.me.is_some() && is_msg;
+        // Moderation shows only in chats where Twitch says you are a mod, or your own.
+        let moderator = room.moderator && is_msg;
+        let channel = room.login.clone();
         let rows: Vec<(Act, &str, Option<&str>, bool)> = match page {
             Page::Main => {
                 let mut v = vec![(Act::Copy, "Copy message", Some("copy"), false)];
@@ -72,7 +74,7 @@ impl App {
                 }
                 if moderator {
                     v.push((Act::Sep, "", None, false));
-                    if self.live.pin.is_some() {
+                    if room.live.pin.is_some() {
                         v.push((Act::Unpin, "Unpin message", Some("pin"), false));
                     } else {
                         v.push((Act::PinFor, "Pin message", Some("pin"), false));
@@ -150,7 +152,6 @@ impl App {
             Some(Act::Reply) => {
                 self.reply = Some((id.clone().unwrap_or_default(), if name.is_empty() { login.clone() } else { name.clone() }));
                 self.focus_composer = true;
-                self.card = None;
                 close = true;
             }
             Some(Act::PinFor) => {
@@ -166,7 +167,7 @@ impl App {
                 }
             }
             Some(Act::Pin(secs)) => {
-                self.live.pin = Some(Pin {
+                self.room_mut().live.pin = Some(Pin {
                     by: self.me.as_ref().map(|m| m.login.clone()).unwrap_or_default(),
                     name: name.clone(),
                     color: theme::parse_hex(&color),
@@ -176,12 +177,12 @@ impl App {
                 close = true;
             }
             Some(Act::Unpin) => {
-                self.live.pin = None;
+                self.room_mut().live.pin = None;
                 close = true;
             }
             Some(Act::Delete) => {
-                let (b, l, i) = (self.backend.clone(), login.clone(), id.clone());
-                self.act(async move { b.moderate("delete", l, i, None).await });
+                let (b, ch, l, i) = (self.backend.clone(), channel.clone(), login.clone(), id.clone());
+                self.act(async move { b.moderate(&ch, "delete", l, i, None).await });
                 close = true;
             }
             Some(Act::Sep) | None => {}

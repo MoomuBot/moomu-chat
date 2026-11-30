@@ -39,6 +39,8 @@ pub struct Layer {
 pub struct Reply {
     pub name: String,
     pub body: String,
+    /// The login of the person it answers, lowercase.
+    pub login: String,
 }
 
 /// One change to the chat list, in order.
@@ -54,8 +56,10 @@ pub enum ChatEvent {
         badges: Vec<Badge>,
         parts: Vec<Part>,
         action: bool,
-        /// Mentions the streamer.
+        /// Mentions the signed-in person.
         hl: bool,
+        /// Answers one of the signed-in person's messages.
+        reply_me: bool,
         first: bool,
         reply: Option<Reply>,
         /// Milliseconds since 1970, when Twitch received it.
@@ -273,14 +277,16 @@ pub fn message(m: &Message, old: bool, me: &str, emotes: &HashMap<String, Emote>
         if !parent.is_empty() && text.to_lowercase().starts_with(&format!("@{parent} ")) {
             skip = 1;
         }
-        Some(Reply { name: m.tag("reply-parent-display-name").to_string(), body: m.tag("reply-parent-msg-body").to_string() })
+        Some(Reply { name: m.tag("reply-parent-display-name").to_string(), body: m.tag("reply-parent-msg-body").to_string(), login: parent })
     };
+    let reply_me = !me.is_empty() && login != me && reply.as_ref().is_some_and(|r| r.login == me);
     ChatEvent::Msg {
         id: m.tag("id").to_string(),
         color: name_color(m.tag("color"), &login),
         badges: badges(m.tag("badges"), all_badges),
         parts: parts(text, m.tag("emotes"), emotes, skip),
         hl: login != me && mentions(text, me),
+        reply_me,
         first: m.tag("first-msg") == "1",
         ts: m.tag("tmi-sent-ts").parse().unwrap_or(0),
         login,
@@ -440,10 +446,14 @@ mod tests {
     #[test]
     fn replies_drop_the_leading_mention() {
         let m = parse("@display-name=Viewer;reply-parent-display-name=Haruxee;reply-parent-user-login=haruxee;reply-parent-msg-body=yo;id=1 :viewer!v@v PRIVMSG #haruxee :@haruxee nice stream").unwrap();
-        let ChatEvent::Msg { parts, reply, hl, .. } = message(&m, false, "haruxee", &HashMap::new(), &HashMap::new()) else { panic!() };
+        let ChatEvent::Msg { parts, reply, hl, reply_me, .. } = message(&m, false, "haruxee", &HashMap::new(), &HashMap::new()) else { panic!() };
         assert_eq!(parts, vec![Part::Text { v: "nice stream".into() }]);
         assert_eq!(reply.unwrap().name, "Haruxee");
         assert!(hl);
+        assert!(reply_me);
+        // The same reply read by someone else is neither.
+        let ChatEvent::Msg { hl, reply_me, .. } = message(&m, false, "lurker", &HashMap::new(), &HashMap::new()) else { panic!() };
+        assert!(!hl && !reply_me);
     }
 
     #[test]

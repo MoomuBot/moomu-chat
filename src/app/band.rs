@@ -139,12 +139,14 @@ fn top_value(top: &[Contributor], kind: &str) -> LayoutJob {
 }
 
 impl App {
-    pub(super) fn live_event(&mut self, l: Live) {
+    pub(super) fn live_event(&mut self, i: usize, l: Live) {
         let now = wall_ms();
+        let me = self.me.as_ref().map(|m| m.user_id.clone()).unwrap_or_default();
+        let Some(room) = self.rooms.get_mut(i) else { return };
         match l {
             Live::Train(t) => {
                 let until = if t.ended { now + 30_000 } else { t.expires_ms.max(now) + 10_000 };
-                self.live.train = Some((t, until));
+                room.live.train = Some((t, until));
             }
             Live::Poll(p) => {
                 let until = if p.ended {
@@ -154,22 +156,21 @@ impl App {
                 } else {
                     u64::MAX
                 };
-                self.live.poll = Some((p, until));
+                room.live.poll = Some((p, until));
             }
             Live::Prediction(p) => {
                 let until = if p.ended { now + 60_000 } else { u64::MAX };
-                self.live.prediction = Some((p, until));
+                room.live.prediction = Some((p, until));
             }
             Live::Shared(people) => {
-                let me = self.me.as_ref().map(|m| m.user_id.clone()).unwrap_or_default();
-                self.live.shared = people.into_iter().filter(|p| p.id != me).collect();
+                room.live.shared = people.into_iter().filter(|p| p.id != me).collect();
             }
         }
     }
 
     fn band_items(&mut self, now: u64) -> (Vec<Item>, bool) {
         let c = p();
-        let l = &mut self.live;
+        let l = &mut self.room_mut().live;
         if l.train.as_ref().is_some_and(|t| now > t.1) {
             l.train = None;
         }
@@ -390,7 +391,7 @@ impl App {
                 summary: String::new(),
             });
         }
-        let dismissed = &self.live.dismissed;
+        let dismissed = &self.room().live.dismissed;
         (items.into_iter().filter(|i| !dismissed.contains(&i.key)).collect(), timed)
     }
 
@@ -545,7 +546,7 @@ impl App {
         let painter = ui.painter().clone();
         // Fold items nobody opened by hand, from the top, until the band fits in 48%.
         let budget = (rect.height() * 0.48).max(KEY + 16.0);
-        let mut folded: Vec<bool> = items.iter().map(|i| self.live.collapsed.contains(&i.key)).collect();
+        let mut folded: Vec<bool> = items.iter().map(|i| self.room().live.collapsed.contains(&i.key)).collect();
         let mut built: Vec<Built> = items.iter().zip(&folded).map(|(i, f)| self.build_item(&painter, i, width, *f)).collect();
         let total = |b: &[Built]| 16.0 + b.iter().map(|x| x.height).sum::<f32>() + 8.0 * (b.len().saturating_sub(1)) as f32;
         for i in 0..items.len() {
@@ -553,7 +554,7 @@ impl App {
                 break;
             }
             let foldable = !items[i].body.is_empty() || items[i].message.is_some();
-            if !folded[i] && foldable && !self.live.touched.contains(&items[i].key) {
+            if !folded[i] && foldable && !self.room().live.touched.contains(&items[i].key) {
                 folded[i] = true;
                 built[i] = self.build_item(&painter, &items[i], width, true);
             }
@@ -599,19 +600,19 @@ impl App {
             });
         });
         if let Some(k) = toggle {
-            self.live.touched.insert(k.clone());
+            self.room_mut().live.touched.insert(k.clone());
             let now_folded = items.iter().position(|i| i.key == k).is_some_and(|i| folded[i]);
             if now_folded {
-                self.live.collapsed.remove(&k);
+                self.room_mut().live.collapsed.remove(&k);
             } else {
-                self.live.collapsed.insert(k);
+                self.room_mut().live.collapsed.insert(k);
             }
         }
         if let Some(k) = dismiss {
             if k == "pin" {
-                self.live.pin = None;
+                self.room_mut().live.pin = None;
             } else {
-                self.live.dismissed.insert(k);
+                self.room_mut().live.dismissed.insert(k);
             }
         }
         h

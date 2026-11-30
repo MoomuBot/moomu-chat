@@ -108,11 +108,22 @@ pub struct Settings {
     // Per person
     pub notes: HashMap<String, String>,
     pub no_highlight: HashSet<String>,
+    // Channels
+    /// The chats to be in, by login, in tab order. None until the person first changes them,
+    /// which means their own channel.
+    pub channels: Option<Vec<String>>,
+    /// The tab that was open last.
+    pub active_channel: String,
+    /// A dot on tabs with messages you haven't seen.
+    pub unread_dots: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            channels: None,
+            active_channel: String::new(),
+            unread_dots: true,
             theme: 2,
             reduce_motion: false,
             auto_update: true,
@@ -250,9 +261,42 @@ pub fn to_json() -> String {
     serde_json::to_string(&*get()).unwrap_or_default()
 }
 
+/// A Twitch channel's login from what someone typed: "Haruxee", "#haruxee", "@haruxee" or a
+/// twitch.tv link. None when it can't be a Twitch login (up to 25 letters, digits or _).
+pub fn channel_login(input: &str) -> Option<String> {
+    let mut t = input.trim();
+    for prefix in ["https://", "http://", "www.", "m.", "twitch.tv/"] {
+        t = t.strip_prefix(prefix).unwrap_or(t);
+    }
+    let t = t.trim_start_matches(['#', '@']).split(['/', '?', '#']).next().unwrap_or("").to_lowercase();
+    let ok = (1..=25).contains(&t.len()) && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !t.starts_with('_');
+    ok.then_some(t)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn channel_names_from_what_people_type() {
+        assert_eq!(channel_login("  Haruxee "), Some("haruxee".into()));
+        assert_eq!(channel_login("#xqc"), Some("xqc".into()));
+        assert_eq!(channel_login("@Some_One"), Some("some_one".into()));
+        assert_eq!(channel_login("https://www.twitch.tv/Shroud/videos"), Some("shroud".into()));
+        assert_eq!(channel_login("twitch.tv/pokimane?x=1"), Some("pokimane".into()));
+        assert_eq!(channel_login(""), None);
+        assert_eq!(channel_login("two words"), None);
+        assert_eq!(channel_login("emoji😀"), None);
+        assert_eq!(channel_login(&"a".repeat(26)), None);
+    }
+
+    #[test]
+    fn older_settings_load_with_no_channel_list() {
+        let s: Settings = serde_json::from_str(r#"{"timestamps":false}"#).unwrap_or_default();
+        assert!(!s.timestamps);
+        assert_eq!(s.channels, None);
+        assert!(s.unread_dots);
+    }
 
     #[test]
     fn plain_patterns_ignore_case_and_replace() {
