@@ -102,8 +102,7 @@ impl App {
     pub(super) fn selection_text(&self) -> String {
         let Some((s, e)) = self.sel_range() else { return String::new() };
         let mut lines = Vec::new();
-        for ri in s.0..=e.0 {
-            let row = &self.rows[ri];
+        for (ri, row) in self.rows.iter().enumerate().take(e.0 + 1).skip(s.0) {
             let Some(l) = &row.layout else { continue };
             if ri > s.0 && ri < e.0 {
                 lines.push(row.plain());
