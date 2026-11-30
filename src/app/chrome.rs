@@ -84,7 +84,8 @@ impl App {
             painter.circle_filled(pos2(cog.right() - 8.0 - 4.0, cog.top() + 8.0 + 4.0), 4.0, Hue::Moss.text());
         }
         let pin_tip = if self.pinned { "Stop keeping on top" } else { "Keep on top" };
-        if widgets::icon_key(ui, pin, Id::unique("pin-key"), "pin", 20.0, pin_tip, Tone::Toggle(self.pinned)).clicked() {
+        let pin_tone = if self.pinned { Tone::Toggle(true) } else { Tone::Quiet };
+        if widgets::icon_key(ui, pin, Id::unique("pin-key"), "pin", 20.0, pin_tip, pin_tone).clicked() {
             self.pinned = !self.pinned;
             let level = if self.pinned { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal };
             ctx.send_viewport_cmd(ViewportCommand::WindowLevel(level));

@@ -107,8 +107,40 @@ impl Backend {
         drop(chats);
         (self.notify)(Ui::Joined { channel: login.clone(), id, name });
         if own {
-            (self.notify)(Ui::Role { channel: login, moderator: true, broadcaster: true });
+            (self.notify)(Ui::Role { channel: login.clone(), moderator: true, broadcaster: true });
         }
+        self.check_on_air(Some(login)).await;
+    }
+
+    /// Asks Twitch which chats are streaming: just `only`, or every chat that is open.
+    /// The window hears OnAir. A failed ask says nothing, so the tabs keep what they showed.
+    pub async fn check_on_air(&self, only: Option<String>) {
+        if self.demo.load(Ordering::Relaxed) {
+            return;
+        }
+        let logins: Vec<String> = match only {
+            Some(l) => vec![l],
+            None => self.chats.lock().await.keys().cloned().collect(),
+        };
+        if logins.is_empty() {
+            return;
+        }
+        let Ok(client) = self.client().await else {
+            return;
+        };
+        let mut live = Vec::new();
+        for chunk in logins.chunks(100) {
+            let mut q: Vec<(&str, String)> = chunk.iter().map(|l| ("user_login", l.clone())).collect();
+            q.push(("first", "100".to_string()));
+            match client.helix(Method::GET, "/streams", &q, None).await {
+                Ok(v) => live.extend(v["data"].as_array().into_iter().flatten().filter_map(|s| s["user_login"].as_str()).map(str::to_lowercase)),
+                Err(e) => {
+                    log::warn!("stream check: {e}");
+                    return;
+                }
+            }
+        }
+        (self.notify)(Ui::OnAir { checked: logins, live });
     }
 
     /// Leaves a channel's chat.
@@ -150,6 +182,7 @@ impl Backend {
         (self.notify)(Ui::Joined { channel: channel.into(), id: if own { "1".into() } else { format!("demo-{channel}") }, name: channel.into() });
         (self.notify)(Ui::Role { channel: channel.into(), moderator: own, broadcaster: own });
         (self.notify)(Ui::ChatReady { channel: channel.into() });
+        (self.notify)(Ui::OnAir { checked: vec![channel.into()], live: if own { Vec::new() } else { vec![channel.into()] } });
         if !own {
             let lines = [
                 format!("@badges=;color=#5B8CFF;display-name=Regular;id={channel}-1 :regular!r@r PRIVMSG #{channel} :good morning chat"),
@@ -369,6 +402,14 @@ impl Backend {
     /// Every emote the picker offers: the channel's and Twitch's global emotes, then 7TV, BTTV
     /// and FFZ. Twitch emotes that can't be fetched are left out; the rest still show.
     pub async fn picker_emotes(&self, channel: &str) -> Vec<PickEmote> {
+        if self.demo.load(Ordering::Relaxed) {
+            let mut out: Vec<PickEmote> = [("Kappa", "25"), ("LUL", "425618"), ("PogChamp", "305954156"), ("SeemsGood", "64138")]
+                .into_iter()
+                .map(|(code, id)| PickEmote { code: code.into(), e: crate::emotes::Emote { global: true, ..crate::emotes::twitch_emote(id) } })
+                .collect();
+            out.sort_by_cached_key(|a| a.code.to_lowercase());
+            return out;
+        }
         let Ok(shared) = self.running(channel).await else {
             return Vec::new();
         };
