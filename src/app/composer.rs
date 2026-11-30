@@ -28,6 +28,98 @@ struct Cell {
     set: String,
 }
 
+/// The emote list that opens over the message box while ":name" is typed.
+#[derive(Default)]
+pub struct Suggest {
+    /// Where the ":" is, in chars, and the name typed after it.
+    start: usize,
+    query: String,
+    items: Vec<Cell>,
+    /// The one Tab or Enter would take.
+    i: usize,
+    /// The ":" whose list Esc closed; it stays closed until another word is typed.
+    closed_at: Option<usize>,
+    /// Where the list was last drawn, so a press on it isn't taken for a press elsewhere.
+    rect: Option<Rect>,
+}
+
+impl Suggest {
+    fn is_open(&self) -> bool {
+        !self.items.is_empty()
+    }
+
+    fn close(&mut self) {
+        if self.is_open() {
+            self.closed_at = Some(self.start);
+        }
+        self.items.clear();
+        self.rect = None;
+    }
+}
+
+/// Emotes in the message box are drawn 24 tall.
+const INLINE_H: f32 = 24.0;
+/// Rows in the emote list at most.
+const SUGGEST_MAX: usize = 8;
+
+/// The word the caret is at the end of, when it is ":" and two or more more characters: where
+/// the ":" is, in chars, and what follows it.
+fn colon_word(text: &str, caret: usize) -> Option<(usize, String)> {
+    let chars: Vec<char> = text.chars().collect();
+    if caret > chars.len() {
+        return None;
+    }
+    let start = chars[..caret].iter().rposition(|c| c.is_whitespace()).map_or(0, |i| i + 1);
+    let word = &chars[start..caret];
+    let (first, rest) = word.split_first()?;
+    let ok = *first == ':' && rest.len() >= 2 && rest.iter().all(|c| c.is_alphanumeric() || *c == '_');
+    ok.then(|| (start, rest.iter().collect()))
+}
+
+/// Where an emote is from, in a word or two, for the end of its row in the list.
+fn short_set(set: &str) -> &str {
+    match set.split(',').next().unwrap_or(set) {
+        s if s.ends_with("'s emotes") => "Twitch",
+        s => s,
+    }
+}
+
+/// The message box's text, laid out with room for each emote. An emote's placeholder is laid
+/// out as a space, and the character after it (always a space) starts far enough on to leave
+/// the emote's width; the box then paints the emote in that gap.
+fn inline_galley(ui: &egui::Ui, text: &str, font: &egui::FontId, ink: Color32, widths: &HashMap<char, f32>) -> Arc<Galley> {
+    let row = ui.fonts_mut(|f| f.row_height(font)) + ui.spacing().extra_text_line_spacing;
+    let mut format = TextFormat::simple(font.clone(), ink);
+    format.line_height = Some(row);
+    let mut job = LayoutJob { keep_trailing_whitespace: true, ..Default::default() };
+    job.wrap.max_width = f32::INFINITY;
+    if widths.is_empty() {
+        job.append(text, 0.0, format);
+        return ui.fonts_mut(|f| f.layout_job(job));
+    }
+    let space = ui.fonts_mut(|f| f.glyph_width(font, ' '));
+    let mut run = String::new();
+    let mut lead = 0.0_f32;
+    for ch in text.chars() {
+        match widths.get(&ch) {
+            Some(w) => {
+                if !run.is_empty() {
+                    job.append(&run, lead, format.clone());
+                    run.clear();
+                    lead = 0.0;
+                }
+                job.append(" ", lead, format.clone());
+                lead = (w - space).max(0.0);
+            }
+            None => run.push(ch),
+        }
+    }
+    if !run.is_empty() {
+        job.append(&run, lead, format);
+    }
+    ui.fonts_mut(|f| f.layout_job(job))
+}
+
 pub struct Completion {
     pub start: usize,
     pub after: String,
@@ -171,12 +263,31 @@ impl App {
             inner.min.y += KEY + 4.0;
         }
         let field_rect = Rect::from_min_size(inner.min, vec2(inner.width(), KEY));
+        // The emote key takes the field's last 44 for its hit area, but its fill sits 4 in from
+        // the field's edges, so it never covers the focus bar along the bottom.
         let key_rect = Rect::from_min_size(pos2(field_rect.right() - KEY, field_rect.top()), vec2(KEY, KEY));
+        let key_fill = key_rect.shrink(4.0);
         let id = Id::unique("composer");
         let focused = ctx.memory(|m| m.has_focus(id));
+        self.normalize_composer(&ctx, id);
 
-        // Keys the text field would otherwise take: Tab completes, Up and Down walk history.
-        if focused && !offline {
+        // Keys the text field would otherwise take. With the emote list open, the arrows move
+        // through it, Tab and Enter take the one shown, Esc closes it. Otherwise Tab completes
+        // and Up and Down walk history.
+        let mut accept = false;
+        let listing = focused && !offline && self.suggest.is_open();
+        if listing {
+            let n = self.suggest.items.len();
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowDown)) {
+                self.suggest.i = (self.suggest.i + 1) % n;
+            } else if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowUp)) {
+                self.suggest.i = (self.suggest.i + n - 1) % n;
+            } else if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab) || i.consume_key(Modifiers::NONE, Key::Enter)) {
+                accept = true;
+            } else if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.suggest.close();
+            }
+        } else if focused && !offline {
             if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab)) {
                 self.complete(&ctx, id, false);
             } else if ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Tab)) {
@@ -209,15 +320,21 @@ impl App {
                 }
             }
         }
+        if accept {
+            self.accept_suggestion(&ctx, id);
+        }
 
         // The field, then the counter and the emote key inside it.
         let show_len = crate::settings::get().show_length && !self.composer.is_empty() && !offline;
-        let count = self.composer.chars().count();
+        let count = self.inline.sent_len(&self.composer);
         let counter = show_len.then(|| ui.painter().layout_no_wrap(format!("{count}/500"), mono(13.0), if count > 500 { c.danger } else { c.muted }));
         let text_right = key_rect.left() - counter.as_ref().map_or(0.0, |g| g.size().x + 8.0);
         let mut submit = false;
         let before = self.composer.clone();
+        let before_state = egui::TextEdit::load_state(&ctx, id);
         let edit_rect = Rect::from_min_max(field_rect.min, pos2(text_right, field_rect.bottom()));
+        // Width of each emote in the box, by its placeholder.
+        let widths = self.inline_widths();
         {
             let painter = ui.painter().clone();
             if offline {
@@ -234,30 +351,50 @@ impl App {
                 painter.rect_stroke(field_rect, R_SM, Stroke::new(1.0, c.edge), egui::StrokeKind::Inside);
             }
             let te = Rect::from_min_max(pos2(edit_rect.left() + 16.0, edit_rect.top()), pos2(edit_rect.right() - 8.0, edit_rect.bottom()));
-            ui.scope_builder(UiBuilder::new().max_rect(te), |ui| {
-                let resp = ui.add_enabled(
-                    !offline,
-                    egui::TextEdit::singleline(&mut self.composer)
-                        .id(id)
-                        .frame(egui::Frame::NONE)
-                        .hint_text(egui::RichText::new(if offline { "Sending waits for Twitch" } else { "Send a message" }).color(c.muted))
-                        .font(theme::text(14.0))
-                        .text_color(c.ink)
-                        .char_limit(500)
-                        .desired_width(te.width())
-                        .min_size(vec2(te.width(), KEY))
-                        .align(egui::Align2::LEFT_CENTER),
-                );
-                if resp.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter)) {
-                    submit = true;
-                }
-            });
+            let font = theme::text(14.0);
+            let ink = c.ink;
+            let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, _wrap: f32| inline_galley(ui, buf.as_str(), &font, ink, &widths);
+            let out = ui
+                .scope_builder(UiBuilder::new().max_rect(te), |ui| {
+                    ui.add_enabled_ui(!offline, |ui| {
+                        egui::TextEdit::singleline(&mut self.composer)
+                            .id(id)
+                            .frame(egui::Frame::NONE)
+                            .hint_text(egui::RichText::new(if offline { "Sending waits for Twitch" } else { "Send a message" }).color(c.muted))
+                            .font(theme::text(14.0))
+                            .text_color(c.ink)
+                            .desired_width(te.width())
+                            .min_size(vec2(te.width(), KEY))
+                            .align(egui::Align2::LEFT_CENTER)
+                            .layouter(&mut layouter)
+                            .show(ui)
+                    })
+                    .inner
+                })
+                .inner;
+            if out.response.response.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter)) {
+                submit = true;
+            }
+            self.paint_inline(ui, &out, &widths);
+            if out.response.response.has_focus() {
+                self.expand_copied(&ctx);
+            }
         }
         if self.composer != before {
-            self.completion = None;
+            // Twitch takes 500 characters, counting each emote by its name.
+            if self.inline.sent_len(&self.composer) > 500 {
+                self.composer = before;
+                if let Some(s) = before_state {
+                    s.store(&ctx, id);
+                }
+            } else {
+                self.completion = None;
+            }
         }
+        self.normalize_composer(&ctx, id);
+        self.update_suggestions(&ctx, id, offline);
         if let Some(g) = counter {
-            ui.painter().galley(pos2(key_rect.left() - 8.0 - g.size().x, field_rect.center().y - g.size().y / 2.0), g, c.ink);
+            ui.painter().galley(pos2(key_fill.left() - 4.0 - 8.0 - g.size().x, field_rect.center().y - g.size().y / 2.0), g, c.ink);
         }
         let kid = Id::unique("emote-key");
         let kresp = ui.interact(key_rect, kid, if offline { Sense::hover() } else { Sense::click() });
@@ -269,11 +406,11 @@ impl App {
         } else {
             mix(Color32::TRANSPARENT, c.bar, t)
         };
-        ui.painter().rect_filled(key_rect, CornerRadius { nw: 0, sw: 0, ne: 4, se: 4 }, fill);
+        ui.painter().rect_filled(key_fill, R_SM, fill);
         icons::paint(
             ui.painter(),
             "smile",
-            key_rect.center(),
+            key_fill.center(),
             20.0,
             if self.picker.open {
                 ON_EMBER
@@ -283,7 +420,7 @@ impl App {
                 c.ink2
             },
         );
-        widgets::focus_ring(ui, key_rect, &kresp, CornerRadius { nw: 0, sw: 0, ne: 4, se: 4 });
+        widgets::focus_ring(ui, key_fill, &kresp, R_SM);
         widgets::tip(&ctx, &kresp, if self.picker.open { "Close emotes" } else { "Emotes and emoji" });
         if kresp.hovered() && !offline {
             ctx.set_cursor_icon(CursorIcon::PointingHand);
@@ -293,6 +430,7 @@ impl App {
             if self.picker.open {
                 self.picker.focus_search = false;
                 self.picker.query.clear();
+                self.suggest.close();
                 if self.recent_picks.is_empty() && self.picker.tab == 0 {
                     self.picker.tab = 1;
                 }
@@ -313,10 +451,302 @@ impl App {
         } else {
             self.picker.open = false;
         }
+        if self.suggest.is_open() && !self.picker.open && !offline {
+            self.suggest_window(&ctx, field_rect, id);
+        }
+    }
+
+    /// Re-reads the box so names followed by a space show as their emote, keeping the caret
+    /// and any selection on the same characters.
+    fn normalize_composer(&mut self, ctx: &egui::Context, id: Id) {
+        let state = egui::TextEdit::load_state(ctx, id);
+        let range = state.as_ref().and_then(|s| s.cursor.char_range());
+        let caret = range.map(|r| r.primary.index.0);
+        let room = self.rooms.get(self.active).unwrap_or(&self.no_room);
+        let Some(n) = self.inline.normalize(&self.composer, caret, |code| room.emote_index.contains_key(code)) else {
+            return;
+        };
+        self.composer = n.text.clone();
+        if let (Some(mut s), Some(r)) = (state, range) {
+            let at = |c: egui::text::CCursor| egui::text::CCursor::new(n.at(c.index.0));
+            s.cursor.set_char_range(Some(egui::text::CCursorRange::two(at(r.secondary), at(r.primary))));
+            s.store(ctx, id);
+        }
+        ctx.request_repaint();
+    }
+
+    /// How wide each emote in the box is drawn: 24 tall, its own shape, 2 clear on each side
+    /// so the caret beside it still shows.
+    fn inline_widths(&self) -> HashMap<char, f32> {
+        let mut out = HashMap::new();
+        if !self.inline.any(&self.composer) {
+            return out;
+        }
+        for ch in self.composer.chars() {
+            let Some(e) = self.inline.code(ch).and_then(|code| self.room().emote(code)) else { continue };
+            let aspect = match self.images.get(&e.e.src) {
+                Some(a) if a.size.y > 0.0 => a.size.x / a.size.y,
+                _ if e.e.w > 0 && e.e.h > 0 => e.e.w as f32 / e.e.h as f32,
+                _ => 1.0,
+            };
+            out.insert(ch, (INLINE_H * aspect).clamp(INLINE_H * 0.5, INLINE_H * 4.0) + 4.0);
+        }
+        out
+    }
+
+    /// Paints each emote over its placeholder, clipped to the box, with the selection tint on
+    /// top when it is selected.
+    fn paint_inline(&self, ui: &egui::Ui, out: &egui::text_edit::TextEditOutput, widths: &HashMap<char, f32>) {
+        if widths.is_empty() {
+            return;
+        }
+        let c = p();
+        let painter = ui.painter().with_clip_rect(out.text_clip_rect);
+        let sel = out.cursor_range.filter(|r| !r.is_empty()).map(|r| {
+            let (a, b) = (r.primary.index.0, r.secondary.index.0);
+            (a.min(b), a.max(b))
+        });
+        let now_ms = (ui.ctx().input(|i| i.time) * 1000.0) as u64;
+        let animate = crate::settings::get().animate;
+        let mut next_frame: Option<u64> = None;
+        for (i, ch) in self.composer.chars().enumerate() {
+            if !widths.contains_key(&ch) {
+                continue;
+            }
+            let Some(e) = self.inline.code(ch).and_then(|code| self.room().emote(code)) else { continue };
+            let left = out.galley.pos_from_cursor(egui::text::CCursor::new(i));
+            let right = out.galley.pos_from_cursor(egui::text::CCursor::new(i + 1));
+            let slot = Rect::from_min_max(
+                pos2(out.galley_pos.x + left.left() + 2.0, out.galley_pos.y + left.center().y - INLINE_H / 2.0),
+                pos2(out.galley_pos.x + right.left() - 2.0, out.galley_pos.y + left.center().y + INLINE_H / 2.0),
+            );
+            if slot.width() <= 0.0 {
+                continue;
+            }
+            match self.images.get(&e.e.src) {
+                Some(a) => {
+                    let (tex, next) = if animate { a.frame(now_ms) } else { (a.frame(0).0, None) };
+                    painter.image(tex.id(), fit_rect(slot, a.size), uv(), Color32::WHITE);
+                    if let Some(n) = next {
+                        next_frame = Some(next_frame.map_or(n, |m| m.min(n)));
+                    }
+                }
+                None => {
+                    painter.rect_filled(slot, R_SM, c.sunk);
+                }
+            }
+            if sel.is_some_and(|(a, b)| i >= a && i < b) {
+                painter.rect_filled(slot.expand2(vec2(2.0, 0.0)), 0.0, c.selection);
+            }
+        }
+        if let Some(n) = next_frame {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(n.max(16)));
+        }
+    }
+
+    /// Text copied or cut from the box carries the emotes' names, not their placeholders.
+    fn expand_copied(&self, ctx: &egui::Context) {
+        ctx.output_mut(|o| {
+            for cmd in &mut o.commands {
+                if let egui::OutputCommand::CopyText(t) = cmd {
+                    if self.inline.any(t) {
+                        *t = self.inline.expand(t);
+                    }
+                }
+            }
+        });
+    }
+
+    /// Finds the ":name" the caret is at the end of and lists the emotes and emoji it could be.
+    fn update_suggestions(&mut self, ctx: &egui::Context, id: Id, offline: bool) {
+        // A press on the list takes focus from the box for a moment; keep the list for it.
+        let on_list = self
+            .suggest
+            .rect
+            .is_some_and(|r| ctx.input(|i| (i.pointer.any_down() || i.pointer.any_released()) && i.pointer.interact_pos().is_some_and(|p| r.contains(p))));
+        if on_list && self.suggest.is_open() {
+            return;
+        }
+        let focused = ctx.memory(|m| m.has_focus(id));
+        let caret = egui::TextEdit::load_state(ctx, id).and_then(|s| s.cursor.char_range()).filter(|r| r.is_empty()).map(|r| r.primary.index.0);
+        let found = match caret {
+            Some(caret) if focused && !offline && !self.picker.open => colon_word(&self.composer, caret),
+            _ => None,
+        };
+        let Some((start, query)) = found else {
+            self.suggest.items.clear();
+            self.suggest.rect = None;
+            self.suggest.closed_at = None;
+            return;
+        };
+        if self.suggest.closed_at == Some(start) {
+            self.suggest.items.clear();
+            return;
+        }
+        self.suggest.closed_at = None;
+        if self.suggest.start == start && self.suggest.query == query && !self.suggest.items.is_empty() {
+            return;
+        }
+        let keep = self.suggest.items.get(self.suggest.i).map(|c| c.insert.clone());
+        self.suggest.items = self.suggestions(&query);
+        self.suggest.i = keep.and_then(|k| self.suggest.items.iter().position(|c| c.insert == k)).unwrap_or(0);
+        self.suggest.start = start;
+        self.suggest.query = query;
+    }
+
+    /// Emotes whose name starts with `query` come first, then ones that only hold it, then emoji
+    /// by their short names, eight at most.
+    fn suggestions(&self, query: &str) -> Vec<Cell> {
+        let room = self.room();
+        let channel = if room.name.is_empty() { room.login.clone() } else { room.name.clone() };
+        let q = query.to_lowercase();
+        let mut starts: Vec<&PickEmote> = Vec::new();
+        let mut holds: Vec<&PickEmote> = Vec::new();
+        for e in &room.picker_emotes {
+            let code = e.code.to_lowercase();
+            if code.starts_with(&q) {
+                starts.push(e);
+            } else if code.contains(&q) {
+                holds.push(e);
+            }
+        }
+        // Shorter names first: the closest to what's typed. The channel's own emotes win a tie.
+        let rank = |e: &&PickEmote| (e.code.chars().count(), e.e.global, e.code.to_lowercase());
+        starts.sort_by_key(rank);
+        holds.sort_by_key(rank);
+        let mut out: Vec<Cell> = Vec::new();
+        for e in starts.into_iter().chain(holds) {
+            if out.len() >= SUGGEST_MAX {
+                break;
+            }
+            if !out.iter().any(|c| c.insert == e.code) {
+                out.push(emote_cell(e, &channel));
+            }
+        }
+        if out.len() < SUGGEST_MAX {
+            // Each emoji goes by the short name that matched, as typed after the ":".
+            let mut emoji: Vec<(&'static str, &'static emojis::Emoji)> =
+                emojis::iter().filter_map(|e| e.shortcodes().filter(|s| s.starts_with(&q)).min_by_key(|s| s.len()).map(|s| (s, e))).collect();
+            emoji.sort_by_key(|(code, _)| (code.len(), *code));
+            out.extend(
+                emoji.into_iter().filter_map(|(code, e)| emoji_cell(e).map(|cell| Cell { name: code.to_string(), ..cell })).take(SUGGEST_MAX - out.len()),
+            );
+        }
+        out
+    }
+
+    /// Puts the chosen emote or emoji in place of ":name", with a space after it.
+    fn accept_suggestion(&mut self, ctx: &egui::Context, id: Id) {
+        let Some(cell) = self.suggest.items.get(self.suggest.i).cloned() else { return };
+        let start = self.suggest.start;
+        let end = start + 1 + self.suggest.query.chars().count();
+        let chars: Vec<char> = self.composer.chars().collect();
+        if end > chars.len() {
+            self.suggest.close();
+            return;
+        }
+        let head: String = chars[..start].iter().collect();
+        let tail: String = chars[end..].iter().collect();
+        let trail = if tail.starts_with(' ') { "" } else { " " };
+        let text = format!("{head}{}{trail}{tail}", cell.insert);
+        if self.inline.sent_len(&text) > 500 {
+            self.suggest.close();
+            return;
+        }
+        let pos = head.chars().count() + cell.insert.chars().count() + 1;
+        self.composer = text;
+        let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(pos))));
+        state.store(ctx, id);
+        ctx.memory_mut(|m| m.request_focus(id));
+        self.suggest.items.clear();
+        self.completion = None;
+        self.recent_picks.retain(|c| c != &cell.insert);
+        self.recent_picks.insert(0, cell.insert);
+        self.recent_picks.truncate(RECENT_MAX);
+        self.normalize_composer(ctx, id);
+    }
+
+    /// The list over the message box while ":name" is typed: a raised box with a row for each
+    /// match, the picture at 24, its name and where it's from.
+    fn suggest_window(&mut self, ctx: &egui::Context, field: Rect, id: Id) {
+        let c = p();
+        let screen = ctx.content_rect();
+        let room_above = field.top() - 8.0 - (TITLEBAR + CHANNEL_ROW + 8.0);
+        let fit = ((room_above - 8.0) / KEY).floor().max(1.0) as usize;
+        let rows = self.suggest.items.len().min(fit);
+        if rows == 0 {
+            return;
+        }
+        let h = rows as f32 * KEY + 8.0;
+        let w = field.width().min(screen.width() - 32.0);
+        let at = pos2(field.left(), field.top() - 4.0 - h);
+        let now_ms = (ctx.input(|i| i.time) * 1000.0) as u64;
+        let animate = crate::settings::get().animate;
+        let mut next_frame: Option<u64> = None;
+        let mut picked: Option<usize> = None;
+        let items = self.suggest.items.clone();
+        let current = self.suggest.i.min(rows - 1);
+        let mut hovered: Option<usize> = None;
+        let rect = Rect::from_min_size(at, vec2(w, h));
+        self.suggest.rect = Some(rect);
+        egui::Area::new(Id::unique("emote-suggest")).order(Order::Foreground).fixed_pos(at).show(ctx, |ui| {
+            ui.painter().add(widgets::shadow().as_shape(rect, R_MD));
+            ui.painter().rect_filled(rect, R_MD, c.raised);
+            ui.allocate_exact_size(rect.size(), Sense::hover());
+            for (i, cell) in items.iter().take(rows).enumerate() {
+                let row = Rect::from_min_size(pos2(rect.left() + 4.0, rect.top() + 4.0 + i as f32 * KEY), vec2(w - 8.0, KEY));
+                let resp = ui.interact(row, Id::unique(("suggest-row", i)), Sense::click());
+                if resp.hovered() {
+                    hovered = Some(i);
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                let fill = if resp.is_pointer_button_down_on() {
+                    c.barp
+                } else if i == current {
+                    c.bar
+                } else {
+                    Color32::TRANSPARENT
+                };
+                ui.painter().rect_filled(row, R_SM, fill);
+                let slot = Rect::from_min_size(pos2(row.left() + 8.0, row.center().y - 12.0), vec2(24.0, 24.0));
+                match self.images.get(&cell.url) {
+                    Some(a) => {
+                        let (tex, next) = if animate { a.frame(now_ms) } else { (a.frame(0).0, None) };
+                        ui.painter().image(tex.id(), fit_rect(slot, a.size), uv(), Color32::WHITE);
+                        if let Some(n) = next {
+                            next_frame = Some(next_frame.map_or(n, |m| m.min(n)));
+                        }
+                    }
+                    None => {
+                        ui.painter().rect_filled(slot, R_SM, c.sunk);
+                    }
+                }
+                let set = short_set(&cell.set);
+                let sg = ui.painter().layout_no_wrap(set.to_string(), theme::text(13.0), c.muted);
+                let name_w = row.right() - 16.0 - sg.size().x - 16.0 - (slot.right() + 8.0);
+                let ng = widgets::one_line(ui.painter(), cell.name.clone(), theme::text(14.0), c.ink, name_w.max(24.0));
+                ui.painter().galley(pos2(slot.right() + 8.0, row.center().y - ng.size().y / 2.0), ng, c.ink);
+                ui.painter().galley(pos2(row.right() - 8.0 - sg.size().x, row.center().y - sg.size().y / 2.0), sg, c.muted);
+                if resp.clicked() {
+                    picked = Some(i);
+                }
+            }
+        });
+        if let Some(n) = next_frame {
+            ctx.request_repaint_after(std::time::Duration::from_millis(n.max(16)));
+        }
+        if let Some(i) = hovered.filter(|i| ctx.input(|inp| inp.pointer.delta() != egui::Vec2::ZERO) || Some(*i) == picked) {
+            self.suggest.i = i;
+        }
+        if let Some(i) = picked {
+            self.suggest.i = i;
+            self.accept_suggestion(ctx, id);
+        }
     }
 
     fn submit(&mut self, ctx: &egui::Context) {
-        let text = self.composer.trim().to_string();
+        let text = self.inline.expand(&self.composer).trim().to_string();
         let lower = text.to_lowercase();
         if lower.starts_with("/block ") || lower.starts_with("/unblock ") {
             let name = text.split_whitespace().nth(1).unwrap_or_default().trim_start_matches('@').to_lowercase();
@@ -337,6 +767,8 @@ impl App {
             }
             self.sent_at = None;
             self.composer.clear();
+            self.suggest.close();
+            self.suggest.closed_at = None;
             let reply = self.reply.take().map(|r| r.0);
             let (b, ch) = (self.backend.clone(), self.room().login.clone());
             self.act(async move { b.send_chat(ch, text, reply).await });
@@ -351,7 +783,7 @@ impl App {
         let lead = if head.is_empty() || head.ends_with(' ') { "" } else { " " };
         let trail = if tail.starts_with(' ') { "" } else { " " };
         let ins = format!("{lead}{code}{trail}");
-        if self.composer.chars().count() + ins.chars().count() > 500 {
+        if self.inline.sent_len(&self.composer) + ins.chars().count() > 500 {
             return;
         }
         let pos = head.chars().count() + ins.chars().count();
@@ -608,7 +1040,7 @@ impl App {
         let choice = comp.options[comp.i].clone();
         let (start, after) = (comp.start, comp.after.clone());
         // A name at the very start of a message gets a comma, like "name, ".
-        let is_emote = self.room().picker_emotes.iter().any(|e| e.code == choice);
+        let is_emote = self.room().emote(&choice).is_some();
         let comma = crate::settings::get().mention_comma && start == 0 && !choice.starts_with('@') && !is_emote;
         let pick = if comma { format!("{choice}, ") } else { format!("{choice} ") };
         let head = self.composer.get(..start).unwrap_or_default().to_string();

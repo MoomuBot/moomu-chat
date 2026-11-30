@@ -33,6 +33,8 @@ pub struct Room {
     pub name_colors: HashMap<String, String>,
     pub live: LiveState,
     pub picker_emotes: Vec<PickEmote>,
+    /// Where each emote name sits in `picker_emotes`, for the message box.
+    pub emote_index: HashMap<String, usize>,
     pub pending_emotes: Option<Receiver<Vec<PickEmote>>>,
     /// The person may moderate here: their own channel, or one they are a moderator in.
     pub moderator: bool,
@@ -41,11 +43,27 @@ pub struct Room {
     /// New messages since the tab was last open, and whether one of them highlights the person.
     pub unread: usize,
     pub mentioned: bool,
+    /// Whether the channel is streaming, once Twitch has said.
+    pub on_air: Option<bool>,
 }
 
 impl Room {
     pub fn new(login: String) -> Self {
         Self { name: login.clone(), login, at_bottom: true, loading: true, ..Self::default() }
+    }
+
+    /// Takes the emotes the picker and the message box offer here.
+    pub fn set_emotes(&mut self, list: Vec<PickEmote>) {
+        self.emote_index.clear();
+        for (i, e) in list.iter().enumerate() {
+            self.emote_index.entry(e.code.clone()).or_insert(i);
+        }
+        self.picker_emotes = list;
+    }
+
+    /// The emote called `code` here, if there is one.
+    pub fn emote(&self, code: &str) -> Option<&PickEmote> {
+        self.emote_index.get(code).and_then(|i| self.picker_emotes.get(*i))
     }
 
     /// Lets waiting lines into the list. `paused` holds them while the pointer moves over chat.
@@ -105,8 +123,24 @@ pub struct TabMenu {
     pub at: Pos2,
 }
 
-const TAB_H: f32 = 32.0;
+/// A tab is a tag: a 24 square, then its label. Tags sit 8 apart.
+const TAB_SQ: f32 = 24.0;
+const TAB_GAP: f32 = 8.0;
 const JOIN_W: f32 = 288.0;
+
+/// A tab's square and the word for it, as Sylva Control's channel tag: lilac while joining,
+/// blue while the channel streams, red while it doesn't, and neutral until Twitch has said.
+fn tab_state(room: &Room) -> (Color32, Color32, &'static str) {
+    let c = p();
+    if room.loading {
+        return (Hue::Lilac.bright(), Hue::Lilac.deep(), "Joining");
+    }
+    match room.on_air {
+        Some(true) => (Hue::Blue.bright(), Hue::Blue.deep(), "Live"),
+        Some(false) => (c.red, ON_RED, "Offline"),
+        None => (c.barh, c.muted, ""),
+    }
+}
 
 impl App {
     /// The room on screen. With no channels it is an empty room that never fills.
@@ -230,11 +264,10 @@ impl App {
             .map(|r| {
                 let g = widgets::one_line(&painter, r.name.clone(), font.clone(), c.ink, 192.0);
                 let dot: f32 = if prefs.unread_dots { 8.0 + 8.0 } else { 0.0 };
-                let w = 16.0 + g.size().x + dot.max(0.0) + 16.0;
-                (g, w)
+                (g.clone(), TAB_SQ + 8.0 + g.size().x + dot + 8.0)
             })
             .collect();
-        let total: f32 = widths.iter().map(|w| w.1).sum::<f32>() + 4.0 * widths.len().saturating_sub(1) as f32;
+        let total: f32 = widths.iter().map(|w| w.1).sum::<f32>() + TAB_GAP * widths.len().saturating_sub(1) as f32;
         let room_w = strip.width() - 8.0;
         let max_off = (total - room_w).max(0.0);
         let off_id = Id::unique("tab-scroll");
@@ -247,7 +280,7 @@ impl App {
         let shown_id = Id::unique("tab-shown");
         let shown: Option<usize> = ctx.data(|d| d.get_temp(shown_id));
         if shown != Some(self.active) {
-            let start: f32 = widths.iter().take(self.active).map(|w| w.1 + 4.0).sum();
+            let start: f32 = widths.iter().take(self.active).map(|w| w.1 + TAB_GAP).sum();
             let end = start + widths.get(self.active).map_or(0.0, |w| w.1);
             if start < off {
                 off = start;
@@ -262,43 +295,46 @@ impl App {
         let mut act: Option<TabAct> = None;
         let mut x = strip.left() + 8.0 - off;
         for (i, (room, (g, w))) in self.rooms.iter().zip(widths.iter()).enumerate() {
-            let r = Rect::from_min_size(pos2(x, cy - TAB_H / 2.0), vec2(*w, TAB_H));
-            x += w + 4.0;
+            let r = Rect::from_min_size(pos2(x, cy - TAB_SQ / 2.0), vec2(*w, TAB_SQ));
+            x += w + TAB_GAP;
             if r.right() < strip.left() || r.left() > strip.right() {
                 continue;
             }
-            let hit = r.expand2(vec2(0.0, (KEY - TAB_H) / 2.0)).intersect(strip);
+            let hit = r.expand2(vec2(TAB_GAP / 2.0, (KEY - TAB_SQ) / 2.0)).intersect(strip);
             let id = Id::unique(("tab", room.login.as_str()));
             let resp = ui.interact(hit, id, Sense::click());
             let on = i == self.active;
             let t = hover_t(&ctx, id.with("h"), resp.hovered());
-            let fill = if on {
-                Hue::Ember.bright()
-            } else if resp.is_pointer_button_down_on() {
+            // A tag, as in Sylva Control: the square says where the stream stands, the label
+            // names the channel. The open tab's label is filled; the others fill on hover.
+            let (sq_fill, sq_dot, state) = tab_state(room);
+            let sq = Rect::from_min_size(r.min, vec2(TAB_SQ, TAB_SQ));
+            painter.rect_filled(sq, CornerRadius { nw: 4, sw: 4, ne: 0, se: 0 }, sq_fill);
+            painter.circle_filled(sq.center(), 4.0, sq_dot);
+            let label = Rect::from_min_max(pos2(sq.right(), r.top()), r.max);
+            let fill = if resp.is_pointer_button_down_on() {
                 c.barp
+            } else if on {
+                c.bar
             } else {
                 mix(Color32::TRANSPARENT, c.bar, t)
             };
-            painter.rect_filled(r, R_SM, fill);
-            let ink = if on {
-                ON_EMBER
-            } else if room.unread > 0 || room.mentioned {
-                c.ink
-            } else {
-                c.ink2
-            };
-            painter.galley(pos2(r.left() + 16.0, r.center().y - g.size().y / 2.0), g.clone(), ink);
+            painter.rect_filled(label, CornerRadius { nw: 0, sw: 0, ne: 4, se: 4 }, fill);
+            let ink = if on || room.unread > 0 || room.mentioned { c.ink } else { c.ink2 };
+            painter.galley(pos2(label.left() + 8.0, label.center().y - g.size().y / 2.0), g.clone(), ink);
             if prefs.unread_dots && !on && (room.unread > 0 || room.mentioned) {
-                let dot = pos2(r.right() - 16.0 - 4.0, r.center().y);
+                let dot = pos2(label.right() - 8.0 - 4.0, label.center().y);
                 painter.circle_filled(dot, 4.0, if room.mentioned { c.danger } else { c.muted });
             }
             if resp.has_focus() {
-                painter.rect_stroke(r.expand(2.0), R_SM + 2, Stroke::new(2.0, c.ink), egui::StrokeKind::Inside);
+                painter.rect_stroke(r.expand(2.0), R_SM + 2, Stroke::new(2.0, c.ink), egui::StrokeKind::Outside);
             }
             let mut tip = room.name.clone();
-            if room.loading {
-                tip.push_str(", joining");
-            } else if room.broadcaster {
+            if !state.is_empty() {
+                tip.push_str(", ");
+                tip.push_str(state);
+            }
+            if room.broadcaster {
                 tip.push_str(", your channel");
             } else if room.moderator {
                 tip.push_str(", you moderate");
@@ -339,7 +375,8 @@ impl App {
         }
 
         let join_tip = if self.rooms.is_empty() { "Join a chat" } else { "Join another chat" };
-        if widgets::icon_key(ui, join, Id::unique("join-key"), "plus", 20.0, join_tip, Tone::Toggle(self.join_box.open)).clicked() {
+        let join_tone = if self.join_box.open { Tone::Toggle(true) } else { Tone::Quiet };
+        if widgets::icon_key(ui, join, Id::unique("join-key"), "plus", 20.0, join_tip, join_tone).clicked() {
             self.join_box.open = !self.join_box.open;
             self.join_box.focus = self.join_box.open;
             self.join_box.error = None;

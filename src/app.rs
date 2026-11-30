@@ -26,6 +26,7 @@ mod band;
 mod card;
 mod chrome;
 mod composer;
+mod inline;
 mod linkcard;
 mod menu;
 mod rooms;
@@ -884,6 +885,10 @@ pub struct App {
     sent: Vec<String>,
     sent_at: Option<usize>,
     completion: Option<composer::Completion>,
+    /// Emotes shown as pictures in the message box.
+    inline: inline::Inline,
+    /// The list that opens while ":name" is typed.
+    suggest: composer::Suggest,
     picker: composer::Picker,
     recent_picks: Vec<String>,
     recent_names: Vec<String>,
@@ -953,6 +958,14 @@ impl App {
                     b.check_for_update().await;
                 }
             });
+            // Which chats are streaming, for the squares on their tabs.
+            let b = backend.clone();
+            rt.spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    b.check_on_air(None).await;
+                }
+            });
         }
         Self {
             images: Images::new(cc.egui_ctx.clone(), rt.clone()),
@@ -986,6 +999,8 @@ impl App {
             sent: Vec::new(),
             sent_at: None,
             completion: None,
+            inline: inline::Inline::default(),
+            suggest: composer::Suggest::default(),
             picker: composer::Picker::default(),
             recent_picks,
             recent_names: Vec::new(),
@@ -1223,6 +1238,11 @@ impl App {
                         self.live_event(i, live);
                     }
                 }
+                Event::OnAir { checked, live } => {
+                    for r in self.rooms.iter_mut().filter(|r| checked.contains(&r.login)) {
+                        r.on_air = Some(live.contains(&r.login));
+                    }
+                }
                 Event::Profile(p) => {
                     if self.me.as_ref().is_some_and(|m| m.login == p.login) {
                         self.me_profile = Some(p.clone());
@@ -1238,7 +1258,7 @@ impl App {
         for r in &mut self.rooms {
             if let Some(rx) = &r.pending_emotes {
                 if let Ok(list) = rx.try_recv() {
-                    r.picker_emotes = list;
+                    r.set_emotes(list);
                     r.pending_emotes = None;
                 }
             }
@@ -1255,6 +1275,7 @@ impl App {
         match &mut ev {
             ChatEvent::StreamStart => {
                 room.chatted.clear();
+                room.on_air = Some(true);
                 return;
             }
             ChatEvent::Suspicious { login, status } => {

@@ -89,6 +89,11 @@ pub enum Ui {
     },
     /// Who someone is, for their card.
     Profile(Profile),
+    /// Which of the `checked` channels are streaming now.
+    OnAir {
+        checked: Vec<String>,
+        live: Vec<String>,
+    },
     /// A newer version is ready to install.
     UpdateReady(String),
 }
