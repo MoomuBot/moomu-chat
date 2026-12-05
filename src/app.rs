@@ -632,14 +632,14 @@ fn shorten(parts: &[Part], n: usize) -> Vec<Part> {
 }
 
 /// The hue and icon of an activity row's square: the colour of the platform it came from, or
-/// the accent for a tip, which comes through Moomu.
+/// the accent for a tip through Moomu (a Super Chat stays YouTube red).
 fn activity_look(kind: &str, login: &str) -> (Option<Hue>, &'static str) {
     let from = Some(Hue::of_platform(login));
     match kind {
         "sub" | "gift" => (from, "sstar"),
         "prime" => (from, "crown"),
         "bits" => (from, "gem"),
-        "tip" => (Some(Hue::Accent), "dollar"),
+        "tip" => (Some(if login.starts_with("yt:") { Hue::YouTube } else { Hue::Accent }), "dollar"),
         "raid" => (from, "raid"),
         "redemption" => (from, "spark"),
         "announcement" => (from, "mega"),
