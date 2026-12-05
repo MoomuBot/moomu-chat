@@ -10,6 +10,7 @@ mod icons;
 mod images;
 mod irc;
 mod kick;
+mod legacy;
 mod lines;
 mod links;
 mod live;
@@ -25,6 +26,10 @@ mod youtube;
 use eframe::egui;
 
 fn main() -> eframe::Result {
+    if legacy::rename_app_bundle() {
+        return Ok(());
+    }
+    legacy::carry_settings_over();
     let rt = match tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build() {
         Ok(rt) => rt,
         Err(e) => return Err(eframe::Error::AppCreation(Box::new(e))),
@@ -32,8 +37,8 @@ fn main() -> eframe::Result {
     let handle = rt.handle().clone();
 
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("Sylva Chat")
-        .with_app_id("app.sylva.chat")
+        .with_title("Moomu Chat")
+        .with_app_id(legacy::APP_ID)
         .with_inner_size([420.0, 820.0])
         .with_min_inner_size([300.0, 640.0])
         .with_decorations(false);
@@ -48,7 +53,7 @@ fn main() -> eframe::Result {
         run_and_return: false,
         ..Default::default()
     };
-    let result = eframe::run_native("Sylva Chat", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, handle)))));
+    let result = eframe::run_native("Moomu Chat", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, handle)))));
     drop(rt);
     result
 }

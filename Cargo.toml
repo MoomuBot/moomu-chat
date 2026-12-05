@@ -1,9 +1,9 @@
 [package]
-name = "sylva-chat"
-version = "0.12.0"
+name = "moomu-chat"
+version = "0.13.0"
 edition = "2021"
 license = "MIT"
-description = "Sylva Chat: fast native Twitch chat with 7TV, BTTV and FFZ emotes and moderation."
+description = "Moomu Chat: fast native Twitch chat with 7TV, BTTV and FFZ emotes and moderation."
 
 [dependencies]
 eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "persistence", "wayland", "x11", "clipboard"] }
@@ -39,15 +39,33 @@ strip = true
 opt-level = 3
 
 [package.metadata.packager]
-product-name = "Sylva Chat"
-identifier = "app.sylva.chat"
-publisher = "Sylva"
+product-name = "Moomu Chat"
+identifier = "app.moomu.chat"
+publisher = "Moomu"
 category = "SocialNetworking"
 copyright = "Copyright 2026 haruxee"
 description = "Fast native Twitch chat for streamers."
 out-dir = "dist"
 icons = ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"]
-binaries = [{ path = "sylva-chat", main = true }]
+binaries = [{ path = "moomu-chat", main = true }]
 
 [package.metadata.packager.nsis]
 installer-mode = "currentUser"
+# Moomu Chat was called Sylva Chat. An update installs into a new folder under the new name, so
+# take the old copy away first with its own uninstaller: its files, shortcuts and uninstall
+# entry. Settings and sign-ins live elsewhere and stay; Moomu Chat copies them on first run.
+preinstall-section = '''
+Section RemoveSylvaChat
+  ReadRegStr $R1 SHCTX "Software\Microsoft\Windows\CurrentVersion\Uninstall\Sylva Chat" "InstallLocation"
+  StrCpy $R2 $R1 1
+  ${If} $R2 == '"'
+    StrCpy $R1 $R1 -1 1
+  ${EndIf}
+  ${If} $R1 != ""
+  ${AndIf} ${FileExists} "$R1\uninstall.exe"
+    ExecWait '"$R1\uninstall.exe" /S _?=$R1'
+    Delete "$R1\uninstall.exe"
+    RMDir "$R1"
+  ${EndIf}
+SectionEnd
+'''

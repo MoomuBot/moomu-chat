@@ -414,7 +414,7 @@ async fn run(notify: Notify, acct: Arc<Account>, me: Me, s: Start, shared: Arc<S
         let Some(chat_id) = found.chat_id else {
             if !s.merged && !said_offline {
                 said_offline = true;
-                say(&format!("{} isn't live on YouTube. Sylva Chat looks again every few minutes.", found.name));
+                say(&format!("{} isn't live on YouTube. Moomu Chat looks again every few minutes.", found.name));
             }
             tokio::time::sleep(wait).await;
             continue;
@@ -678,7 +678,7 @@ pub async fn ban(acct: &Account, shared: &Shared, login: &str, seconds: u64) -> 
 pub async fn unban(acct: &Account, shared: &Shared, login: &str) -> Result<(), String> {
     let id = shared.bans.lock().unwrap_or_else(|e| e.into_inner()).get(login).cloned();
     let Some(id) = id else {
-        return Err("YouTube lets Sylva Chat lift only bans it made since it opened. Lift this one in YouTube Studio.".into());
+        return Err("YouTube lets Moomu Chat lift only bans it made since it opened. Lift this one in YouTube Studio.".into());
     };
     acct.call(Method::DELETE, &format!("{API}/liveChat/bans"), &[("id", id)], None).await.map_err(|e| said(&e))?;
     shared.bans.lock().unwrap_or_else(|e| e.into_inner()).remove(login);

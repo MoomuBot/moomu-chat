@@ -174,7 +174,7 @@ fn redemption(e: &Value, shared: &Shared) -> ChatEvent {
     }
 }
 
-/// Subscribes this session to everything Sylva Chat shows. False when the connection is no use.
+/// Subscribes this session to everything Moomu Chat shows. False when the connection is no use.
 async fn subscribe(client: &TwitchClient, shared: &Shared, session_id: &str, tx: &Tx, notify: &Notify, told_scopes: &mut bool) -> bool {
     let mut missing = false;
     for (kind, version, moderator) in SUBSCRIPTIONS {
@@ -194,7 +194,7 @@ async fn subscribe(client: &TwitchClient, shared: &Shared, session_id: &str, tx:
                     shared.redemptions.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
             }
-            // Signed in before Sylva Chat asked for these; the rest still work.
+            // Signed in before Moomu Chat asked for these; the rest still work.
             Err(Error::Http { status: 403, .. }) => missing = true,
             Err(e) if e.is_unauthorized() => return false,
             Err(e) => log::warn!("eventsub {kind}: {e}"),

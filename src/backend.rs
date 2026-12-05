@@ -55,7 +55,7 @@ fn sub_check(row: &serde_json::Value) -> SubCheck {
 
 fn twitch_err(e: Error) -> String {
     if e.to_string().to_lowercase().contains("missing scope") {
-        "Sylva Chat needs one more permission for this. Sign out and sign in again to allow it.".into()
+        "Moomu Chat needs one more permission for this. Sign out and sign in again to allow it.".into()
     } else if e.is_unauthorized() {
         format!("Twitch said no ({e}). If this keeps happening, sign out and sign in again.")
     } else {
@@ -198,7 +198,7 @@ impl Backend {
     /// On launch: use the saved sign-in, or show the sign-in screen.
     pub async fn restore(&self) {
         self.restore_platforms().await;
-        if std::env::var_os("SYLVA_CHAT_DEMO").is_some() {
+        if std::env::var_os("MOOMU_CHAT_DEMO").is_some() {
             return self.demo();
         }
         match secrets::load_twitch() {
@@ -216,7 +216,7 @@ impl Backend {
         (self.notify)(Ui::SignedOut { suggested_client_id: secrets::desktop_client_id() });
     }
 
-    /// Sample chat for checking the look without signing in (SYLVA_CHAT_DEMO=1).
+    /// Sample chat for checking the look without signing in (MOOMU_CHAT_DEMO=1).
     fn demo(&self) {
         self.demo.store(true, Ordering::Relaxed);
         (self.notify)(Ui::SignedIn(User { login: "haruxee".into(), user_id: "1".into() }));
@@ -255,7 +255,7 @@ impl Backend {
         ];
         let mut batch = Vec::new();
         let mut samples: Vec<String> = samples.iter().map(|s| s.to_string()).collect();
-        if let Ok(u) = std::env::var("SYLVA_CHAT_DEMO_LINK") {
+        if let Ok(u) = std::env::var("MOOMU_CHAT_DEMO_LINK") {
             samples.push(format!(
                 "@badges=;color=#FF69B4;display-name=Linker;id=a9 :linker!l@l PRIVMSG #haruxee :look at this {u} and this https://example.invalid/x"
             ));
@@ -275,12 +275,12 @@ impl Backend {
                 *s = "FriendStreamer".into();
             }
         }
-        if std::env::var_os("SYLVA_CHAT_DEMO_PROBLEM").is_some() {
+        if std::env::var_os("MOOMU_CHAT_DEMO_PROBLEM").is_some() {
             (self.notify)(Ui::Problem { kind: Problem::Scopes, text: "Some permissions are missing, so hype trains, polls, predictions, redemptions and suspicious users will not show. Reconnect to let Twitch allow them.".into() });
         }
         chat(batch);
         self.demo_platform(channel, true);
-        if std::env::var_os("SYLVA_CHAT_DEMO_FLOOD").is_some() {
+        if std::env::var_os("MOOMU_CHAT_DEMO_FLOOD").is_some() {
             let notify = self.notify.clone();
             let channel = channel.to_string();
             std::thread::spawn(move || {
@@ -738,7 +738,7 @@ impl Backend {
                     Ok(None)
                 }
                 "help" => Ok(Some(HELP.into())),
-                _ => Err(format!("Sylva Chat does not know /{name}. {HELP}")),
+                _ => Err(format!("Moomu Chat does not know /{name}. {HELP}")),
             };
         }
         let message = text.strip_prefix('/').unwrap_or(text);
@@ -755,14 +755,20 @@ impl Backend {
     }
 }
 
-/// Signs the update files; the private half is the SylvaBot secret TAURI_SIGNING_PRIVATE_KEY.
+/// Signs the update files; the private half is the repository secret TAURI_SIGNING_PRIVATE_KEY.
 const UPDATE_PUBKEY: &str =
     "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDgwMjM3OURFNEE0MUM0MEMKUldRTXhFRkszbmtqZ09MZUdHS3V6VlRHd1Ivamhod0FpVUFUdVdya2FjNlFrUjRncFhtbWpLODUK";
-const UPDATE_URL: &str = "https://github.com/SylvaBot/sylva-chat/releases/latest/download/latest.json";
+/// Where releases are published, tried in order. The repository was sylva-chat before the app
+/// became Moomu Chat; GitHub sends the old address on to the new one, and it is kept second so
+/// updates still arrive if the new name ever doesn't answer.
+const UPDATE_URLS: [&str; 2] = [
+    "https://github.com/SylvaBot/moomu-chat/releases/latest/download/latest.json",
+    "https://github.com/SylvaBot/sylva-chat/releases/latest/download/latest.json",
+];
 
 fn updater_config() -> cargo_packager_updater::Config {
     cargo_packager_updater::Config {
-        endpoints: vec![UPDATE_URL.parse().expect("valid update URL")],
+        endpoints: UPDATE_URLS.iter().map(|u| u.parse().expect("valid update URL")).collect(),
         pubkey: UPDATE_PUBKEY.into(),
         windows: Some(cargo_packager_updater::WindowsConfig {
             install_mode: Some(cargo_packager_updater::WindowsUpdateInstallMode::Passive),
@@ -787,7 +793,7 @@ impl Backend {
         }
     }
 
-    /// Installs a waiting update as Sylva Chat closes, without opening it again. Runs on the
+    /// Installs a waiting update as Moomu Chat closes, without opening it again. Runs on the
     /// closing thread, so it blocks until the installer is done or fails.
     pub fn install_on_close(&self) {
         match cargo_packager_updater::check_update(current_version(), updater_config()) {
@@ -801,14 +807,14 @@ impl Backend {
         }
     }
 
-    /// Downloads and installs the newest version. On Windows the installer closes Sylva Chat
+    /// Downloads and installs the newest version. On Windows the installer closes Moomu Chat
     /// and opens the new one.
     pub async fn install_update(&self) {
-        self.toast("Downloading the update. Sylva Chat restarts by itself.", false);
+        self.toast("Downloading the update. Moomu Chat restarts by itself.", false);
         let result = tokio::task::spawn_blocking(|| -> Result<(), String> {
             let update = cargo_packager_updater::check_update(current_version(), updater_config())
                 .map_err(|e| e.to_string())?
-                .ok_or("Sylva Chat is already up to date.")?;
+                .ok_or("Moomu Chat is already up to date.")?;
             update.download_and_install().map_err(|e| e.to_string())
         })
         .await;

@@ -45,8 +45,8 @@ impl Section {
             Section::Links => "Previews of the pages people link in chat.",
             Section::Ignores => "People and words you don't want to see.",
             Section::Highlights => "Messages that stand out, each with its own tag.",
-            Section::Account => "The Twitch, Kick and YouTube accounts Sylva Chat uses.",
-            Section::About => "Your version of Sylva Chat and its updates.",
+            Section::Account => "The Twitch, Kick and YouTube accounts Moomu Chat uses.",
+            Section::About => "Your version of Moomu Chat and its updates.",
         }
     }
 }
@@ -349,7 +349,7 @@ fn general(ui: &mut egui::Ui, s: &mut Settings, q: &str) {
 
 fn links(ui: &mut egui::Ui, s: &mut Settings, q: &str) {
     let mut g = Group::new("Link previews", q);
-    g.switch(ui, "Show link previews", Some("Pages are fetched by this computer, never by Sylva."), &mut s.link_previews);
+    g.switch(ui, "Show link previews", Some("Pages are fetched by this computer, never by Moomu."), &mut s.link_previews);
     if s.link_previews {
         g.choice(ui, "Where", &["On hover", "Under the message"], &mut s.link_mode);
         g.choice(ui, "Size", &["Small", "Default", "Large"], &mut s.link_size);
@@ -592,7 +592,7 @@ impl App {
         let mut g = Group::new(pname, q);
         let (hue, tag_label, title, sub): (Option<Hue>, &str, String, String) = match &acc.state {
             AccountState::Off => (None, "Signed out", "Not signed in".into(), format!("Sign in to read and send {pname} chat here.")),
-            AccountState::Waiting => (Some(Hue::Lilac), "Waiting", "Finish in your browser".into(), "Allow Sylva Chat on the page that opened.".into()),
+            AccountState::Waiting => (Some(Hue::Lilac), "Waiting", "Finish in your browser".into(), "Allow Moomu Chat on the page that opened.".into()),
             AccountState::On { name, .. } => (Some(Hue::Moss), "Connected", name.clone(), "Signed in on this computer".into()),
             AccountState::Failed(why) => (Some(Hue::Sun), "Not connected", "Not signed in".into(), why.clone()),
         };
@@ -809,7 +809,7 @@ impl App {
 
     fn about(&self, ui: &mut egui::Ui, s: &mut Settings, q: &str, now: f64, asks: &mut Vec<WinAsk>) {
         let c = p();
-        let mut g = Group::new("Sylva Chat", q);
+        let mut g = Group::new("Moomu Chat", q);
         g.row(ui, "Version", None, |ui| {
             let g = ui.painter().layout_no_wrap(env!("CARGO_PKG_VERSION").to_string(), mono(13.0), c.muted);
             let (r, _) = ui.allocate_exact_size(vec2(g.size().x, KEY), Sense::hover());
@@ -817,7 +817,7 @@ impl App {
         });
         match &self.update {
             Some(v) => {
-                let title = format!("Sylva Chat {v} is ready");
+                let title = format!("Moomu Chat {v} is ready");
                 let updating = self.updating;
                 g.row(ui, &title, Some("It restarts in a few seconds and opens your chat where it was."), |ui| {
                     let label = if updating { "Updating\u{2026}" } else { "Restart to update" };
@@ -845,7 +845,7 @@ impl App {
                 });
             }
         }
-        g.switch(ui, "Update when Sylva Chat closes", Some("A downloaded update installs as you close the window."), &mut s.auto_update);
+        g.switch(ui, "Update when Moomu Chat closes", Some("A downloaded update installs as you close the window."), &mut s.auto_update);
         g.end(ui);
     }
 
@@ -855,12 +855,12 @@ impl App {
             return;
         }
         let builder = egui::ViewportBuilder::default()
-            .with_title("Sylva Settings")
+            .with_title("Moomu Settings")
             .with_inner_size([760.0, 520.0])
             .with_min_inner_size([480.0, 400.0])
             .with_decorations(false)
             .with_resizable(true);
-        let id = egui::ViewportId::from_hash_of("sylva-settings");
+        let id = egui::ViewportId::from_hash_of("moomu-settings");
         ctx.show_viewport_immediate(id, builder, |ui, class| self.settings_ui(ui, class));
     }
 
@@ -880,7 +880,7 @@ impl App {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
         }
 
-        // Title bar: leaf, wordmark, "Settings", close. It drags the window.
+        // Title bar: mark, wordmark, "Settings", close. It drags the window.
         let bar = Rect::from_min_size(full.min, vec2(full.width(), TITLEBAR));
         let drag = ui.interact(bar, Id::unique("settings-titlebar"), Sense::click_and_drag());
         if !embedded && drag.drag_started_by(egui::PointerButton::Primary) {

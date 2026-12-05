@@ -1,4 +1,4 @@
-//! Sign-in: the Client ID, then the code to enter on Twitch while Sylva Chat waits.
+//! Sign-in: the Client ID, then the code to enter on Twitch while Moomu Chat waits.
 
 use super::widgets::{self, Tone};
 use super::*;
@@ -33,7 +33,7 @@ impl App {
                 ui.add_space(8.0);
                 let lede = widgets::wrapped(
                     &painter,
-                    "Sylva Chat reads your chat, sends messages as you, and deletes, times out and bans for you.",
+                    "Moomu Chat reads your chat, sends messages as you, and deletes, times out and bans for you.",
                     theme::text(14.0),
                     c.ink2,
                     w,
@@ -43,7 +43,7 @@ impl App {
                 painter.galley(r.min, lede, c.ink2);
                 ui.add_space(24.0);
                 if *prefilled {
-                    let g = widgets::wrapped(&painter, "Sylva Control's Client ID is filled in. Keep it, or paste another.", theme::text(13.0), c.muted, w, 4);
+                    let g = widgets::wrapped(&painter, "Moomu Control's Client ID is filled in. Keep it, or paste another.", theme::text(13.0), c.muted, w, 4);
                     let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
                     painter.galley(r.min, g, c.muted);
                     ui.add_space(16.0);

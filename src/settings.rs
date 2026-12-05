@@ -41,7 +41,7 @@ pub struct Settings {
     pub theme: u8,
     /// Stops the toast slide and the skeleton pulse.
     pub reduce_motion: bool,
-    /// Install a downloaded update when Sylva Chat closes.
+    /// Install a downloaded update when Moomu Chat closes.
     pub auto_update: bool,
     // Messages
     pub timestamps: bool,

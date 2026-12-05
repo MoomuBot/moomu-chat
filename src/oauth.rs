@@ -114,22 +114,22 @@ pub fn challenge(verifier: &str) -> String {
 }
 
 pub fn http_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder().user_agent(concat!("SylvaChat/", env!("CARGO_PKG_VERSION"))).timeout(Duration::from_secs(20)).build().map_err(|e| e.to_string())
+    reqwest::Client::builder().user_agent(concat!("MoomuChat/", env!("CARGO_PKG_VERSION"))).timeout(Duration::from_secs(20)).build().map_err(|e| e.to_string())
 }
 
 /// For answers that stay open, like YouTube's chat stream: no limit on the whole answer, only
 /// on a quiet connection.
 pub fn stream_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
-        .user_agent(concat!("SylvaChat/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("MoomuChat/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(Duration::from_secs(90))
         .build()
         .map_err(|e| e.to_string())
 }
 
-const DONE_PAGE: &str = "<!doctype html><meta charset=utf-8><title>Sylva Chat</title><body style=\"font-family:sans-serif;background:#14171c;color:#e8ebf0;display:grid;place-items:center;height:90vh\"><p>You're signed in. You can close this tab and go back to Sylva Chat.</p>";
-const FAIL_PAGE: &str = "<!doctype html><meta charset=utf-8><title>Sylva Chat</title><body style=\"font-family:sans-serif;background:#14171c;color:#e8ebf0;display:grid;place-items:center;height:90vh\"><p>That sign-in didn't finish. Go back to Sylva Chat and try again.</p>";
+const DONE_PAGE: &str = "<!doctype html><meta charset=utf-8><title>Moomu Chat</title><body style=\"font-family:sans-serif;background:#14171c;color:#e8ebf0;display:grid;place-items:center;height:90vh\"><p>You're signed in. You can close this tab and go back to Moomu Chat.</p>";
+const FAIL_PAGE: &str = "<!doctype html><meta charset=utf-8><title>Moomu Chat</title><body style=\"font-family:sans-serif;background:#14171c;color:#e8ebf0;display:grid;place-items:center;height:90vh\"><p>That sign-in didn't finish. Go back to Moomu Chat and try again.</p>";
 
 async fn respond(mut s: TcpStream, status: &str, body: &str) {
     let r = format!("HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
@@ -166,12 +166,12 @@ async fn listen(p: &Provider) -> Result<(Vec<TcpListener>, u16), String> {
                 }
             }
             if out.is_empty() {
-                return Err(format!("Sylva Chat couldn't listen for the {} sign-in on port {port}. Close whatever is using it and try again.", p.name));
+                return Err(format!("Moomu Chat couldn't listen for the {} sign-in on port {port}. Close whatever is using it and try again.", p.name));
             }
             Ok((out, port))
         }
         None => {
-            let l = TcpListener::bind("127.0.0.1:0").await.map_err(|e| format!("Sylva Chat couldn't listen for the {} sign-in: {e}", p.name))?;
+            let l = TcpListener::bind("127.0.0.1:0").await.map_err(|e| format!("Moomu Chat couldn't listen for the {} sign-in: {e}", p.name))?;
             let port = l.local_addr().map_err(|e| e.to_string())?.port();
             Ok((vec![l], port))
         }
@@ -197,7 +197,7 @@ pub async fn authorize(http: &reqwest::Client, p: &Provider, client_id: &str, cl
     params.extend(p.extra.iter().map(|(k, v)| (*k, v.to_string())));
     let url = Url::parse_with_params(p.auth_url, &params).map_err(|e| e.to_string())?;
     if open::that_detached(url.as_str()).is_err() {
-        return Err(format!("Sylva Chat couldn't open your browser for the {} sign-in.", p.name));
+        return Err(format!("Moomu Chat couldn't open your browser for the {} sign-in.", p.name));
     }
 
     let (tx, mut rx) = mpsc::channel::<TcpStream>(8);

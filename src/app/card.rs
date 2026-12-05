@@ -128,7 +128,7 @@ impl App {
             card.at = card_spot(ctx);
             card.placed = true;
         }
-        let title = format!("{} \u{b7} Sylva Chat", card.profile.as_ref().map_or(card.login.as_str(), |p| p.name.as_str()));
+        let title = format!("{} \u{b7} Moomu Chat", card.profile.as_ref().map_or(card.login.as_str(), |p| p.name.as_str()));
         let mut builder = egui::ViewportBuilder::default()
             .with_title(title)
             .with_inner_size(CARD_SIZE)
@@ -141,7 +141,7 @@ impl App {
         if self.pinned {
             builder = builder.with_window_level(egui::WindowLevel::AlwaysOnTop);
         }
-        let id = egui::ViewportId::from_hash_of("sylva-card");
+        let id = egui::ViewportId::from_hash_of("moomu-card");
         ctx.show_viewport_immediate(id, builder, |ui, class| self.card_ui(ui, class));
     }
 
@@ -168,7 +168,7 @@ impl App {
             self.edges(&ctx);
         }
 
-        // Title bar: leaf, wordmark, "Viewer card", close. It drags the window.
+        // Title bar: mark, wordmark, "Viewer card", close. It drags the window.
         let bar = Rect::from_min_size(full.min, vec2(full.width(), TITLEBAR));
         let drag = ui.interact(bar.shrink2(vec2(0.0, 6.0)).translate(vec2(0.0, 3.0)), Id::unique("card-titlebar"), Sense::click_and_drag());
         if !embedded && drag.drag_started_by(egui::PointerButton::Primary) {
@@ -215,7 +215,7 @@ impl App {
             if who.can_moderate || who.can_promote {
                 y = card_moderation(ui, &who, armed, left, y + 24.0, inner, &mut asks);
             }
-            y = section(ui, "Only in Sylva Chat", left, y + 24.0);
+            y = section(ui, "Only in Moomu Chat", left, y + 24.0);
             y = card_personal(ui, &who, card.notes_open, !note.is_empty(), left, y, inner, &mut asks);
             if card.notes_open {
                 let nr = Rect::from_min_size(pos2(left, y + 8.0), vec2(inner, 96.0));
@@ -554,7 +554,7 @@ fn card_header(ui: &mut egui::Ui, images: &Images, profile: Option<&Profile>, wh
     }
     let mut bottom = av.bottom();
 
-    // Their badges, as on Twitch, then Sylva Chat's own Blocked mark.
+    // Their badges, as on Twitch, then Moomu Chat's own Blocked mark.
     let mut x = left;
     let mut y = bottom + 16.0;
     let mut any = false;
@@ -604,7 +604,7 @@ fn sub_text(check: &SubCheck, badge: Option<&crate::emotes::Badge>, seen: bool) 
         (SubCheck::No, _) => ("Not subscribed".into(), ""),
         (_, Some(b)) if b.set == "founder" => ("Founder".into(), "One of the channel's first subscribers. Twitch doesn't share the tier."),
         (_, Some(b)) => (format!("Tier {}", b.tier().unwrap_or(1)), "From their subscriber badge in this chat"),
-        (SubCheck::NoScope, None) => ("Sign in again to see".into(), "Sign out and sign in again so Twitch lets Sylva Chat see who subscribes to you"),
+        (SubCheck::NoScope, None) => ("Sign in again to see".into(), "Sign out and sign in again so Twitch lets Moomu Chat see who subscribes to you"),
         (_, None) if seen => ("Not subscribed".into(), "Going by their badges in this chat"),
         (_, None) => ("Not known yet".into(), "Twitch shows this once they chat here"),
     }
@@ -760,14 +760,14 @@ fn even_row(ui: &mut egui::Ui, salt: &str, keys: Vec<CardKey>, left: f32, top: f
     top + KEY
 }
 
-/// Block, Ignore highlights and Notes: what Sylva Chat does with this person on this computer.
+/// Block, Ignore highlights and Notes: what Moomu Chat does with this person on this computer.
 #[allow(clippy::too_many_arguments)]
 fn card_personal(ui: &mut egui::Ui, who: &Who, notes_open: bool, has_note: bool, left: f32, top: f32, w: f32, asks: &mut Vec<Ask>) -> f32 {
     let keys = vec![
         CardKey::new(
             if who.blocked { "Blocked" } else { "Block" },
             None,
-            if who.blocked { "Show their messages again" } else { "Hide their messages in Sylva Chat" },
+            if who.blocked { "Show their messages again" } else { "Hide their messages in Moomu Chat" },
             Ask::Block,
         )
         .tone(Tone::Toggle(who.blocked)),

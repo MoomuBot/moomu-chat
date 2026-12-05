@@ -1,10 +1,10 @@
-//! The title bar (leaf, wordmark, window keys) and the channel row under it.
+//! The title bar (mark, wordmark, window keys) and the channel row under it.
 
 use super::widgets::{self, Tone};
 use super::*;
 
-/// The logo (leaf and Blade wordmark, both in ink) at 19 point type, then `name` in muted on
-/// the same baseline: the left of every title bar. The logo sits centred on `cy` by its capitals.
+/// The logo (Snout mark and moomu wordmark, both in ink) at 19 point type, then `name` in muted on
+/// the same baseline: the left of every title bar. The logo sits centred on `cy` by its mark.
 pub(super) fn brand(painter: &egui::Painter, left: f32, cy: f32, name: &str) {
     let c = p();
     let size = 19.0;

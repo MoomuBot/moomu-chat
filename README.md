@@ -1,6 +1,6 @@
-# Sylva Chat
+# Moomu Chat
 
-Twitch, Kick and YouTube chat as its own desktop app, in Sylva's look. Fully native Rust: the window is drawn on the GPU with [egui](https://github.com/emilk/egui), with no web view, so it starts fast and stays light in busy chats.
+Twitch, Kick and YouTube chat as its own desktop app, in Moomu's look. Fully native Rust: the window is drawn on the GPU with [egui](https://github.com/emilk/egui), with no web view, so it starts fast and stays light in busy chats.
 
 ## What it does
 
@@ -10,7 +10,7 @@ Twitch, Kick and YouTube chat as its own desktop app, in Sylva's look. Fully nat
 - Highlights drawn as Twitch does: the row tinted, a colored edge, and a label in the same color (Mentions you, Replying to you, First message, First this stream, Hype Chat, Suspicious, Restricted).
 - Live channel events above your own channel's chat, from Twitch EventSub: hype trains (regular, Golden Kappa, Treasure, Mythic and shared trains, with level, progress, time left and top contributors), polls, predictions (with lock, winner and refunds), and Shared Chat (which channels are in it, and a tag on messages from the other channels). Whatever is running when the app opens shows straight away.
 - Announcements in their color, raids, subs and gifts as cards in chat, and Hype Chat amounts on paid messages.
-- Pin any message above chat from its right-click menu. Twitch has no public API for its own pinned messages, so these pins live in Sylva Chat.
+- Pin any message above chat from its right-click menu. Twitch has no public API for its own pinned messages, so these pins live in Moomu Chat.
 - Sends as you (Helix Send Chat Message), with replies, Tab completion of emotes and names, and Up/Down for what you sent. Typing `:` and two letters lists matching emotes and emoji (arrows or the mouse to pick, Tab or Enter to put one in, Esc to close), and emotes show as pictures in the message box once a space follows them.
 - Each tab shows whether that channel is live, offline or still joining.
 - Moderation shows only in chats where Twitch says you are a mod, and in your own. Right-click a message to copy, reply, pin or delete it. Click a name for their card, which opens as its own window beside chat: followers, account age and follow date, mention and Open on Twitch, timeouts from 1s to 1w, ban (it asks once), unban, shoutout, mod and VIP in your own chat, and their messages in that chat. Typed commands: `/ban`, `/unban`, `/timeout name [10m] [reason]`, `/untimeout`, `/clear`.
@@ -20,11 +20,11 @@ Twitch, Kick and YouTube chat as its own desktop app, in Sylva's look. Fully nat
 
 ## Sign in
 
-Sylva Chat uses Twitch's device sign-in, so it needs a Twitch application with Client Type **Public**. If Sylva Control is signed in to Twitch on the same computer, its Client ID is filled in for you. Scopes: `chat:read user:write:chat moderator:manage:banned_users moderator:manage:chat_messages channel:read:hype_train channel:read:polls channel:read:predictions`. Tokens live in the operating system's credential store under `app.sylva.chat`. If you signed in before the last three scopes were added, chat says so; sign out and in again.
+Moomu Chat uses Twitch's device sign-in, so it needs a Twitch application with Client Type **Public**. If Moomu Control is signed in to Twitch on the same computer, its Client ID is filled in for you. Scopes: `chat:read user:write:chat moderator:manage:banned_users moderator:manage:chat_messages channel:read:hype_train channel:read:polls channel:read:predictions`. Tokens live in the operating system's credential store under `app.moomu.chat` (copied from `app.sylva.chat` the first time Moomu Chat opens). If you signed in before the last three scopes were added, chat says so; sign out and in again.
 
 ### Kick
 
-Make an app at [kick.com/settings/developer](https://kick.com/settings/developer) with the redirect URL `http://localhost:51743/kick`, then paste its Client ID and Client secret into Settings > Account > Kick and press Sign in with Kick. Scopes: `user:read channel:read chat:write moderation:ban moderation:chat_message:manage events:subscribe`. Sending and moderation use Kick's public API. Kick only delivers chat messages to webhooks, so lines from Kick show once Sylva relays its `chat.message.sent` and `moderation.banned` events to the app (parsed in `src/kick.rs`).
+Make an app at [kick.com/settings/developer](https://kick.com/settings/developer) with the redirect URL `http://localhost:51743/kick`, then paste its Client ID and Client secret into Settings > Account > Kick and press Sign in with Kick. Scopes: `user:read channel:read chat:write moderation:ban moderation:chat_message:manage events:subscribe`. Sending and moderation use Kick's public API. Kick only delivers chat messages to webhooks, so lines from Kick show once Moomu relays its `chat.message.sent` and `moderation.banned` events to the app (parsed in `src/kick.rs`).
 
 ### YouTube
 
@@ -35,7 +35,7 @@ Kick and YouTube tokens and secrets live in the same credential store as Twitch'
 ## Develop
 
 ```sh
-cargo run                      # SYLVA_CHAT_DEMO=1 cargo run shows sample chat without signing in
+cargo run                      # MOOMU_CHAT_DEMO=1 cargo run shows sample chat without signing in
 cargo test && cargo clippy --all-targets
 ```
 
@@ -45,4 +45,4 @@ On Linux you need `libxkbcommon-dev libgl1-mesa-dev libwayland-dev libx11-dev li
 
 Bump `version` in `Cargo.toml`, then run the Release workflow (or push a tag `v<version>`). It builds installers with [cargo-packager](https://github.com/crabnebula-dev/cargo-packager). With the `TAURI_SIGNING_PRIVATE_KEY` secret set, it signs the update files and publishes `latest.json`, and installed copies offer "Restart to update" in a toast and in Settings > About. The matching public key is `UPDATE_PUBKEY` in `src/backend.rs`.
 
-Fonts: Stack Sans Text, Headline and Notch (SIL Open Font License, `assets/fonts/LICENSE-StackSans.txt`) and Geist Mono (SIL Open Font License, `assets/fonts/LICENSE-Geist.txt`). Icons are the Sylva design guide's own, drawn in `src/icons.rs`.
+Fonts: Stack Sans Text, Headline and Notch (SIL Open Font License, `assets/fonts/LICENSE-StackSans.txt`) and Geist Mono (SIL Open Font License, `assets/fonts/LICENSE-Geist.txt`). Icons are the design guide's own, drawn in `src/icons.rs`.

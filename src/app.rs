@@ -1032,9 +1032,9 @@ const RECENT_KEY: &str = "recent-emotes";
 
 /// Whether the window draws dark: the setting, or the system's when it follows the system.
 fn wants_dark(ctx: &egui::Context, theme_setting: u8) -> bool {
-    // The sample chat can be shown in either theme for checking the look (SYLVA_CHAT_DEMO_THEME=light).
-    if std::env::var_os("SYLVA_CHAT_DEMO").is_some() {
-        if let Ok(t) = std::env::var("SYLVA_CHAT_DEMO_THEME") {
+    // The sample chat can be shown in either theme for checking the look (MOOMU_CHAT_DEMO_THEME=light).
+    if std::env::var_os("MOOMU_CHAT_DEMO").is_some() {
+        if let Ok(t) = std::env::var("MOOMU_CHAT_DEMO_THEME") {
             return t != "light";
         }
     }
@@ -1399,7 +1399,7 @@ impl App {
                         self.update_toasted = Some(v.clone());
                         self.push_toast(
                             ctx,
-                            format!("Sylva Chat {v} is ready"),
+                            format!("Moomu Chat {v} is ready"),
                             Some("dl"),
                             Some(Hue::Moss),
                             false,
@@ -1619,7 +1619,7 @@ impl App {
             (Some((Problem::Offline, t)), _) => ("warn", Hue::Sun.text(), "Can't reach Twitch", t.clone(), &[("Reconnect chat", 0), ("Sign out", 1)]),
             (Some((Problem::Rejected, t)), _) => ("alert", c.danger, "Twitch signed you out", t.clone(), &[("Reconnect account", 2), ("Sign out", 1)]),
             (Some((Problem::Scopes, t)), _) => {
-                ("info", Hue::Lilac.text(), "Sylva Chat needs more permissions", t.clone(), &[("Reconnect account", 2), ("Sign out", 1), ("Dismiss", 3)])
+                ("info", Hue::Lilac.text(), "Moomu Chat needs more permissions", t.clone(), &[("Reconnect account", 2), ("Sign out", 1), ("Dismiss", 3)])
             }
             (None, false) => return 0.0,
         };
@@ -2227,7 +2227,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        // Update when Sylva Chat closes: install a waiting update without opening it again.
+        // Update when Moomu Chat closes: install a waiting update without opening it again.
         if self.update.is_some() && !self.updating && crate::settings::get().auto_update {
             self.backend.install_on_close();
         }

@@ -190,7 +190,7 @@ pub fn participants(e: &Value) -> Vec<Participant> {
         .collect()
 }
 
-/// An EventSub notification as live state, for the subscription types Sylva Chat follows.
+/// An EventSub notification as live state, for the subscription types Moomu Chat follows.
 pub fn from_notification(kind: &str, e: &Value, me_id: &str) -> Option<Live> {
     Some(match kind {
         "channel.hype_train.begin" | "channel.hype_train.progress" => Live::Train(train(e, me_id, false)),

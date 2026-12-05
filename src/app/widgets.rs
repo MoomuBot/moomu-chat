@@ -114,7 +114,7 @@ pub fn tip(ctx: &egui::Context, resp: &Response, text: &str) {
         return;
     }
     let c = p();
-    let painter = ctx.layer_painter(egui::LayerId::new(Order::Tooltip, Id::unique("sylva-tip")));
+    let painter = ctx.layer_painter(egui::LayerId::new(Order::Tooltip, Id::unique("moomu-tip")));
     let g = painter.layout(text.to_string(), theme::text(13.0), c.surface, 240.0);
     let size = g.size() + vec2(16.0, 8.0);
     let screen = ctx.content_rect();
