@@ -1,7 +1,7 @@
 //! How Moomu Chat tells you things. Nothing floats over chat and nothing moves it: everything
 //! lives in the title bar.
 //!
-//! * The status line: one quiet line before the bell for what just happened ("Copied",
+//! * The status line: one quiet line in place of the logo and the app's name for what just happened ("Copied",
 //!   "Timed out viewer"), gone after a few seconds. An error shows there in red for a moment.
 //! * The bell: what needs you, or waits for you, stays in its list until you act on it or it
 //!   stops being true. A dot on the bell says something in it is new: red when it needs you,

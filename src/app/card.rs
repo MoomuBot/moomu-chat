@@ -174,7 +174,7 @@ impl App {
         if !embedded && drag.drag_started_by(egui::PointerButton::Primary) {
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
         }
-        let _ = super::chrome::brand(ui.painter(), bar.left() + 16.0, bar.center().y, "Viewer card");
+        super::chrome::brand(ui.painter(), bar.left() + 16.0, bar.center().y, "Viewer card");
         let xr = Rect::from_min_size(pos2(bar.right() - KEY - 2.0, bar.top() + (bar.height() - KEY) / 2.0), vec2(KEY, KEY));
         if widgets::icon_key(ui, xr, Id::unique("card-close"), "win-close", 16.0, "Close", Tone::Quiet).clicked() {
             asks.push(Ask::Close);

@@ -6,16 +6,14 @@ use super::*;
 /// The logo (Snout mark and moomu wordmark, both in ink) at 19 point type, then `name` in muted on
 /// the same baseline: the left of every title bar. The logo sits centred on `cy` by its mark.
 /// Returns where the name ends.
-pub(super) fn brand(painter: &egui::Painter, left: f32, cy: f32, name: &str) -> f32 {
+pub(super) fn brand(painter: &egui::Painter, left: f32, cy: f32, name: &str) {
     let c = p();
     let size = 19.0;
     let baseline = (cy + icons::LOGO_TOP * size / 1000.0 / 2.0).round();
     let right = icons::paint_logo(painter, left, baseline, size, c.ink);
     let g = painter.layout_no_wrap(name.to_string(), head(14.0), c.muted);
     let first = g.rows.first().map_or(g.size().y * 0.8, |r| r.pos.y + r.row.glyphs.first().map_or(g.size().y * 0.8, |gl| gl.pos.y));
-    let end = right + 8.0 + g.size().x;
     painter.galley(pos2(right + 8.0, baseline - first), g, c.muted);
-    end
 }
 
 impl App {
@@ -48,10 +46,12 @@ impl App {
         } else if drag.drag_started_by(egui::PointerButton::Primary) {
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
         }
-        // While the status line has something to say it takes the app name's place, so it has
-        // room in a narrow window.
+        // While the status line has something to say it takes the place of the logo and the app
+        // name, so it has room in a narrow window.
         let speaking = self.speaking(&ctx);
-        let brand_end = brand(&painter, rect.left() + 16.0, rect.center().y, if speaking { "" } else { "Chat" });
+        if !speaking {
+            brand(&painter, rect.left() + 16.0, rect.center().y, "Chat");
+        }
 
         let key = |i: f32| Rect::from_min_size(pos2(rect.right() - KEY * (i + 1.0), rect.top() + (rect.height() - KEY) / 2.0), vec2(KEY, KEY));
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
@@ -67,7 +67,7 @@ impl App {
         // The bell and the status line: the one place the app speaks up (see notices.rs).
         let bell = key(3.0).translate(vec2(-8.0, 0.0));
         self.bell(ui, bell);
-        self.status_line(&ctx, &painter, brand_end + 8.0, bell.left() - 8.0, rect.center().y);
+        self.status_line(&ctx, &painter, rect.left() + 16.0, bell.left() - 8.0, rect.center().y);
         self.notices_panel(&ctx, bell);
     }
 
