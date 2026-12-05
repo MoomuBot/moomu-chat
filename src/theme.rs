@@ -1,4 +1,4 @@
-//! Sylva's look for Chat: the dashboard's neutral tokens in light and dark, the Stack Sans type
+//! Moomu's look for Chat: the dashboard's neutral tokens in light and dark, the Stack Sans type
 //! roles, radii, motion timings and the contrast lift for name colours.
 //!
 //! Colours are read through [`p()`] so the whole window can switch theme at runtime.
@@ -44,7 +44,7 @@ const fn rgba(r: u8, g: u8, b: u8, a: f32) -> Color32 {
     Color32::from_rgba_premultiplied(((r as u32 * k) / 255) as u8, ((g as u32 * k) / 255) as u8, ((b as u32 * k) / 255) as u8, k as u8)
 }
 
-// The dashboard's neutral greys (sylva web/src/app.css, Dec 4): white paper in light, the same
+// The dashboard's neutral greys (the website's web/src/app.css, Dec 4): white paper in light, the same
 // greys turned down in dark. Colour is kept for what means something: the category hues, the
 // field focus bar and danger.
 pub const LIGHT: Palette = Palette {

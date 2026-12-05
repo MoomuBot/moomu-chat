@@ -34,7 +34,7 @@ pub enum SubCheck {
     /// Not asked: someone else's channel, or the answer hasn't come yet.
     #[default]
     Unknown,
-    /// The sign-in is from before Sylva Chat asked for subscriber lists.
+    /// The sign-in is from before Moomu Chat asked for subscriber lists.
     NoScope,
     No,
     Yes {
@@ -106,7 +106,7 @@ pub enum Ui {
         channel: String,
         live: crate::live::Live,
     },
-    /// Sylva Chat is in a channel's chat now: its id and display name.
+    /// Moomu Chat is in a channel's chat now: its id and display name.
     Joined {
         channel: String,
         id: String,

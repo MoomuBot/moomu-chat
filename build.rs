@@ -5,12 +5,12 @@ fn main() {
     {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("icons/icon.ico");
-        res.set("ProductName", "Sylva Chat");
-        res.set("FileDescription", "Sylva Chat");
-        res.set("CompanyName", "Sylva");
+        res.set("ProductName", "Moomu Chat");
+        res.set("FileDescription", "Moomu Chat");
+        res.set("CompanyName", "Moomu");
         res.set("LegalCopyright", "Copyright 2026 haruxee");
-        res.set("OriginalFilename", "sylva-chat.exe");
-        res.set("InternalName", "sylva-chat");
+        res.set("OriginalFilename", "moomu-chat.exe");
+        res.set("InternalName", "moomu-chat");
         res.set_manifest(MANIFEST);
         res.compile().expect("could not embed the Windows resources");
     }
@@ -19,7 +19,7 @@ fn main() {
 #[cfg(windows)]
 const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity type="win32" name="Sylva.SylvaChat" version="1.0.0.0"/>
+  <assemblyIdentity type="win32" name="Moomu.MoomuChat" version="1.0.0.0"/>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security><requestedPrivileges><requestedExecutionLevel level="asInvoker" uiAccess="false"/></requestedPrivileges></security>
   </trustInfo>

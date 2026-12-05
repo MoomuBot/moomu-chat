@@ -2235,6 +2235,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "moomu-chat"
+version = "0.13.0"
+dependencies = [
+ "base64 0.22.1",
+ "cargo-packager-updater",
+ "chrono",
+ "eframe",
+ "emojis",
+ "futures-util",
+ "getrandom 0.2.17",
+ "image",
+ "keyring",
+ "log",
+ "open",
+ "regex",
+ "reqwest",
+ "resvg",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tokio-tungstenite",
+ "tokio-util",
+ "unicode-segmentation",
+ "winresource",
+]
+
+[[package]]
 name = "moxcms"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3931,35 +3960,6 @@ checksum = "68c7541fff44b35860c1a7a47a7cadf3e4a304c457b58f9870d9706ece028afc"
 dependencies = [
  "kurbo 0.11.3",
  "siphasher",
-]
-
-[[package]]
-name = "sylva-chat"
-version = "0.12.0"
-dependencies = [
- "base64 0.22.1",
- "cargo-packager-updater",
- "chrono",
- "eframe",
- "emojis",
- "futures-util",
- "getrandom 0.2.17",
- "image",
- "keyring",
- "log",
- "open",
- "regex",
- "reqwest",
- "resvg",
- "semver",
- "serde",
- "serde_json",
- "sha2",
- "tokio",
- "tokio-tungstenite",
- "tokio-util",
- "unicode-segmentation",
- "winresource",
 ]
 
 [[package]]

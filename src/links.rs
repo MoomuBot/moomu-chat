@@ -153,7 +153,7 @@ async fn fetch_page(http: &reqwest::Client, url: &str) -> Result<Preview, String
 /// Links to this computer or the local network are never fetched.
 pub fn is_public(url: &str) -> bool {
     // Only for trying the feature against a page on this computer, never in a release build.
-    if cfg!(debug_assertions) && std::env::var_os("SYLVA_CHAT_LOCAL_LINKS").is_some() {
+    if cfg!(debug_assertions) && std::env::var_os("MOOMU_CHAT_LOCAL_LINKS").is_some() {
         return url.starts_with("http://") || url.starts_with("https://");
     }
     if !(url.starts_with("http://") || url.starts_with("https://")) {

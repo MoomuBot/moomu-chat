@@ -116,7 +116,7 @@ struct ValidateResponse {
 }
 
 pub fn http_client() -> Result<reqwest::Client> {
-    Ok(reqwest::Client::builder().user_agent(concat!("SylvaChat/", env!("CARGO_PKG_VERSION"))).timeout(Duration::from_secs(20)).build()?)
+    Ok(reqwest::Client::builder().user_agent(concat!("MoomuChat/", env!("CARGO_PKG_VERSION"))).timeout(Duration::from_secs(20)).build()?)
 }
 
 /// Step 1 of sign-in: ask Twitch for a code the user enters at `verification_uri`.

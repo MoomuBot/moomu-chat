@@ -400,7 +400,7 @@ fn paid(m: &Message) -> Option<String> {
     Some(if sym.is_empty() { format!("{value:.*} {cur}", exp as usize) } else { format!("{sym}{value:.*}", exp as usize) })
 }
 
-/// Twitch's announcement colours, as Sylva's hues. Primary is the channel's own, so blue.
+/// Twitch's announcement colours, as Moomu's hues. Primary is the channel's own, so blue.
 fn announcement_accent(color: &str) -> String {
     match color {
         "GREEN" => "moss",

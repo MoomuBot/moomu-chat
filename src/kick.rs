@@ -1,9 +1,9 @@
 //! Kick through its public API (api.kick.com/public/v1): sign-in, finding a channel, sending,
 //! deleting and bans.
 //!
-//! Kick delivers chat only as webhooks to a web server (`chat.message.sent`), so Sylva Chat
+//! Kick delivers chat only as webhooks to a web server (`chat.message.sent`), so Moomu Chat
 //! can't read Kick chat by itself. [`webhook`] turns those payloads into chat lines for when
-//! Sylva relays them.
+//! Moomu relays them.
 
 use crate::lines::{self, ChatEvent, Part};
 use crate::oauth::{Account, ApiError, Provider};
@@ -80,7 +80,7 @@ pub struct Shared {
     pub broadcaster_id: String,
     pub own: bool,
     pub moderator: AtomicBool,
-    /// Kick user ids and names by login, from lines Sylva relayed.
+    /// Kick user ids and names by login, from lines Moomu relayed.
     pub users: Mutex<HashMap<String, (String, String)>>,
 }
 
@@ -106,13 +106,13 @@ pub async fn open(notify: &Notify, acct: &Account, key: &str, route: &str, merge
     let shared = Arc::new(Shared { broadcaster_id: ch.broadcaster_id.clone(), own, moderator: AtomicBool::new(own), users: Mutex::new(HashMap::new()) });
     let say = |text: &str| notify(Ui::Chat { channel: route.into(), batch: vec![ChatEvent::Sys { text: text.into() }] });
     if merged {
-        say("Messages you send here also go to your Kick chat. Kick only hands chat to web servers, so Kick lines show here once Sylva relays them.");
+        say("Messages you send here also go to your Kick chat. Kick only hands chat to web servers, so Kick lines show here once Moomu relays them.");
     } else {
         notify(Ui::Joined { channel: route.into(), id: ch.broadcaster_id.clone(), name: ch.slug.clone() });
         notify(Ui::Role { channel: route.into(), moderator: own, broadcaster: own });
         notify(Ui::ChatReady { channel: route.into() });
         notify(Ui::OnAir { checked: vec![route.into()], live: if ch.live { vec![route.into()] } else { Vec::new() } });
-        say("You can send and moderate here. Kick only hands chat to web servers, so Kick lines show here once Sylva relays them.");
+        say("You can send and moderate here. Kick only hands chat to web servers, so Kick lines show here once Moomu relays them.");
     }
     Ok(Session { shared })
 }
@@ -144,7 +144,7 @@ fn user_id(shared: &Shared, login: &str) -> Result<u64, String> {
     users
         .get(login)
         .and_then(|(id, _)| id.parse().ok())
-        .ok_or_else(|| format!("Sylva Chat hasn't seen {} in this Kick chat yet, so it can't tell Kick who they are.", crate::platform::bare(login)))
+        .ok_or_else(|| format!("Moomu Chat hasn't seen {} in this Kick chat yet, so it can't tell Kick who they are.", crate::platform::bare(login)))
 }
 
 /// Times out for `seconds` (Kick counts whole minutes, a week at most), or bans when 0.
@@ -299,7 +299,7 @@ pub fn webhook(kind: &str, v: &Value, me: &str) -> Vec<ChatEvent> {
 }
 
 /// Keeps who a relayed line came from, so moderation can name them to Kick.
-#[allow(dead_code)] // used once Sylva relays Kick chat to the app
+#[allow(dead_code)] // used once Moomu relays Kick chat to the app
 pub fn remember(shared: &Shared, v: &Value) {
     let s = &v["sender"];
     if let (Some(name), id) = (s["username"].as_str(), id_str(&s["user_id"])) {

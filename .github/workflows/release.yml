@@ -1,6 +1,6 @@
 name: Release
 
-# Builds the Sylva Chat installers with cargo-packager and publishes them as a GitHub Release
+# Builds the Moomu Chat installers with cargo-packager and publishes them as a GitHub Release
 # named after the version in Cargo.toml. Run it by pushing a tag like v0.2.0, or by hand from
 # the Actions tab (it then tags the commit it built). With the TAURI_SIGNING_PRIVATE_KEY secret
 # set, it signs the update files and writes latest.json so installed copies update themselves.
@@ -68,7 +68,7 @@ jobs:
           cargo build --release --target ${{ matrix.target }}
           # cargo-packager reads the app from target/release.
           mkdir -p target/release
-          exe=sylva-chat; [ "$RUNNER_OS" = Windows ] && exe=sylva-chat.exe
+          exe=moomu-chat; [ "$RUNNER_OS" = Windows ] && exe=moomu-chat.exe
           cp "target/${{ matrix.target }}/release/$exe" "target/release/$exe"
       - name: Fetch AppImage's AppRun readable by everyone
         if: runner.os == 'Linux'
@@ -91,17 +91,20 @@ jobs:
           mkdir out
           case "${{ matrix.target }}" in
             x86_64-pc-windows-msvc)
-              cp dist/*-setup.exe "out/Sylva-Chat_${v}_x64-setup.exe"
-              update="out/Sylva-Chat_${v}_x64-setup.exe" ;;
+              cp dist/*-setup.exe "out/Moomu-Chat_${v}_x64-setup.exe"
+              update="out/Moomu-Chat_${v}_x64-setup.exe" ;;
             *-apple-darwin)
               arch=$([ "${{ matrix.target }}" = aarch64-apple-darwin ] && echo aarch64 || echo x64)
-              cp dist/*.dmg "out/Sylva-Chat_${v}_${arch}.dmg"
-              tar -czf "out/Sylva-Chat_${arch}.app.tar.gz" -C dist "Sylva Chat.app"
-              update="out/Sylva-Chat_${arch}.app.tar.gz" ;;
+              cp dist/*.dmg "out/Moomu-Chat_${v}_${arch}.dmg"
+              # Copies from before the rename reopen the app by its old program name after
+              # updating, so leave that name in the app as a link to the new one.
+              ln -s moomu-chat "dist/Moomu Chat.app/Contents/MacOS/sylva-chat"
+              tar -czf "out/Moomu-Chat_${arch}.app.tar.gz" -C dist "Moomu Chat.app"
+              update="out/Moomu-Chat_${arch}.app.tar.gz" ;;
             *-linux-gnu)
-              cp dist/*.deb "out/Sylva-Chat_${v}_amd64.deb"
-              cp dist/*.AppImage "out/Sylva-Chat_${v}_amd64.AppImage"
-              update="out/Sylva-Chat_${v}_amd64.AppImage" ;;
+              cp dist/*.deb "out/Moomu-Chat_${v}_amd64.deb"
+              cp dist/*.AppImage "out/Moomu-Chat_${v}_amd64.AppImage"
+              update="out/Moomu-Chat_${v}_amd64.AppImage" ;;
           esac
           if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
             npx --yes @tauri-apps/cli@2 signer sign "$update"
@@ -109,7 +112,7 @@ jobs:
           ls -la out
       - uses: actions/upload-artifact@v4
         with:
-          name: sylva-chat-${{ matrix.target }}
+          name: moomu-chat-${{ matrix.target }}
           path: out/*
           if-no-files-found: error
 
@@ -138,8 +141,8 @@ jobs:
           base = f"https://github.com/{repo}/releases/download/{tag}/"
           files = {
               "windows-x86_64": ("*_x64-setup.exe", "nsis"),
-              "macos-aarch64": ("Sylva-Chat_aarch64.app.tar.gz", "app"),
-              "macos-x86_64": ("Sylva-Chat_x64.app.tar.gz", "app"),
+              "macos-aarch64": ("Moomu-Chat_aarch64.app.tar.gz", "app"),
+              "macos-x86_64": ("Moomu-Chat_x64.app.tar.gz", "app"),
               "linux-x86_64": ("*.AppImage", "appimage"),
           }
           platforms = {}
@@ -155,7 +158,7 @@ jobs:
           platforms["darwin-x86_64"] = platforms["macos-x86_64"]
           latest = {
               "version": tag.lstrip("v"),
-              "notes": f"Sylva Chat {tag.lstrip('v')}",
+              "notes": f"Moomu Chat {tag.lstrip('v')}",
               "pub_date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
               "platforms": platforms,
           }
@@ -168,11 +171,12 @@ jobs:
         with:
           tag_name: ${{ github.ref_type == 'tag' && github.ref_name || steps.version.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          name: Sylva Chat ${{ github.ref_type == 'tag' && github.ref_name || steps.version.outputs.tag }}
+          name: Moomu Chat ${{ github.ref_type == 'tag' && github.ref_name || steps.version.outputs.tag }}
           body: |
-            Windows: download `Sylva-Chat_*_x64-setup.exe` and run it. It is not code signed yet, so if SmartScreen warns, click More info, then Run anyway.
-            macOS: the `.dmg` (`aarch64` for Apple Silicon, `x64` for Intel). Not notarized yet: the first time, right click Sylva Chat in Applications and choose Open.
+            Windows: download `Moomu-Chat_*_x64-setup.exe` and run it. It is not code signed yet, so if SmartScreen warns, click More info, then Run anyway.
+            macOS: the `.dmg` (`aarch64` for Apple Silicon, `x64` for Intel). Not notarized yet: the first time, right click Moomu Chat in Applications and choose Open.
             Linux: the `.AppImage` or `.deb`.
             Installed copies update themselves: click Update at the top when it appears.
+            Sylva Chat is now Moomu Chat. Copies of Sylva Chat update to it and keep their settings and sign-ins. If you installed the Sylva Chat `.deb`, remove it after installing this one: `sudo apt remove sylva-chat`.
           files: out/*
           fail_on_unmatched_files: true
