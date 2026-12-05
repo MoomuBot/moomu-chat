@@ -24,6 +24,23 @@ pub struct Profile {
     pub following_since: Option<String>,
     /// The channel the card was opened in.
     pub channel: String,
+    /// Their subscription to that channel, where Twitch tells you: your own channel only.
+    pub sub: SubCheck,
+}
+
+/// What Twitch said when asked whether someone subscribes to your channel.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum SubCheck {
+    /// Not asked: someone else's channel, or the answer hasn't come yet.
+    #[default]
+    Unknown,
+    /// The sign-in is from before Sylva Chat asked for subscriber lists.
+    NoScope,
+    No,
+    Yes {
+        tier: u8,
+        gift_from: Option<String>,
+    },
 }
 
 /// What went wrong with the Twitch account or connection.
@@ -89,6 +106,8 @@ pub enum Ui {
     },
     /// Who someone is, for their card.
     Profile(Profile),
+    /// Channel pictures by channel id, for Shared Chat.
+    Avatars(Vec<(String, String)>),
     /// Which of the `checked` channels are streaming now.
     OnAir {
         checked: Vec<String>,

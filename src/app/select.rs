@@ -132,6 +132,9 @@ impl App {
                         line.push_str(&t.name);
                         line.push(' ');
                     }
+                    ItemKind::Gif { tip: Some(t), .. } => {
+                        line.push_str(&format!("[{}] ", t.name));
+                    }
                     _ => {}
                 }
             }

@@ -69,6 +69,8 @@ pub struct Settings {
     pub emote_size: u8,
     pub hover_cards: bool,
     pub twemoji: bool,
+    /// GIFs from Twitch's GIF keyboard as pictures; off shows their titles.
+    pub gifs: bool,
     // Badges
     pub badge_authority: bool,
     pub badge_prediction: bool,
@@ -147,6 +149,7 @@ impl Default for Settings {
             emote_size: 1,
             hover_cards: true,
             twemoji: true,
+            gifs: true,
             badge_authority: true,
             badge_prediction: true,
             badge_subscriber: true,

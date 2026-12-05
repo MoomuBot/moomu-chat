@@ -26,6 +26,12 @@ pub enum Part {
         v: String,
         login: String,
     },
+    /// A GIF from Twitch's GIF keyboard (Tier 2 and 3 subscribers), by the URL Twitch sends.
+    /// `title` is the text Twitch puts in the message for it, without the brackets.
+    Gif {
+        title: String,
+        url: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -68,6 +74,10 @@ pub enum ChatEvent {
         old: bool,
         /// Shared Chat: the channel it was sent in, when that is not this one.
         source: Option<String>,
+        /// Shared Chat: the id of the channel it was sent in, this one included. None outside
+        /// Shared Chat.
+        #[serde(skip)]
+        origin: Option<String>,
         /// A paid Hype Chat, like "$5.00".
         paid: Option<String>,
     },
@@ -156,13 +166,60 @@ pub fn mentions(text: &str, login: &str) -> bool {
 enum Token {
     Word(String),
     Twitch { code: String, id: String },
+    Gif { title: String, url: String },
+}
+
+/// Where Twitch's `gifs` tag puts its GIFs: `start-end|id|url`, comma separated, positions in
+/// code points like the `emotes` tag. A URL may hold commas of its own, so an entry only starts
+/// where a piece opens with `start-end|`. Only https URLs are kept, used exactly as sent.
+pub fn gif_ranges(tag: &str) -> Vec<(usize, usize, String)> {
+    let mut entries: Vec<String> = Vec::new();
+    for piece in tag.split(',') {
+        let opens = piece.split_once('|').is_some_and(|(pos, _)| {
+            pos.split_once('-').is_some_and(|(a, b)| !a.is_empty() && !b.is_empty() && a.bytes().chain(b.bytes()).all(|c| c.is_ascii_digit()))
+        });
+        match entries.last_mut() {
+            Some(last) if !opens => {
+                last.push(',');
+                last.push_str(piece);
+            }
+            _ if opens => entries.push(piece.to_string()),
+            _ => {}
+        }
+    }
+    entries
+        .iter()
+        .filter_map(|e| {
+            let mut it = e.splitn(3, '|');
+            let (pos, _id, url) = (it.next()?, it.next()?, it.next()?);
+            let (a, b) = pos.split_once('-')?;
+            let (a, b) = (a.parse::<usize>().ok()?, b.parse::<usize>().ok()?);
+            (a <= b && url.starts_with("https://") && !url.chars().any(char::is_whitespace)).then(|| (a, b, url.to_string()))
+        })
+        .collect()
+}
+
+/// The title Twitch writes for a GIF, like "Yes GIF by Someone", from "[Yes GIF by Someone]".
+fn gif_title(s: &str) -> String {
+    let t = s.trim();
+    t.strip_prefix('[').and_then(|t| t.strip_suffix(']')).unwrap_or(t).trim().to_string()
 }
 
 /// Message text into parts. Twitch emotes come by position (in code points) from the
 /// `emotes` tag; everything else by word. Runs of spaces collapse, as they do on Twitch.
 pub fn parts(text: &str, emote_tag: &str, third_party: &HashMap<String, Emote>, skip_words: usize) -> Vec<Part> {
+    parts_with_gifs(text, emote_tag, "", third_party, skip_words)
+}
+
+/// [`parts`], with the GIFs from Twitch's `gifs` tag in place of their bracketed titles.
+pub fn parts_with_gifs(text: &str, emote_tag: &str, gif_tag: &str, third_party: &HashMap<String, Emote>, skip_words: usize) -> Vec<Part> {
     let chars: Vec<char> = text.chars().collect();
-    let mut ranges: Vec<(usize, usize, &str)> = Vec::new();
+    let mut gifs = gif_ranges(gif_tag);
+    // Positions past the end: the message is the GIF's title alone, so take all of it.
+    if gifs.iter().any(|g| g.1 >= chars.len()) {
+        gifs = gifs.into_iter().take(1).map(|(_, _, url)| (0, chars.len().saturating_sub(1), url)).filter(|_| !chars.is_empty()).collect();
+    }
+    let mut ranges: Vec<(usize, usize, Result<&str, String>)> = gifs.into_iter().map(|(a, b, url)| (a, b, Err(url))).collect();
     for part in emote_tag.split('/').filter(|p| !p.is_empty()) {
         let Some((id, positions)) = part.split_once(':') else {
             continue;
@@ -171,7 +228,7 @@ pub fn parts(text: &str, emote_tag: &str, third_party: &HashMap<String, Emote>, 
             if let Some((a, b)) = r.split_once('-') {
                 if let (Ok(a), Ok(b)) = (a.parse::<usize>(), b.parse::<usize>()) {
                     if a <= b && b < chars.len() {
-                        ranges.push((a, b, id));
+                        ranges.push((a, b, Ok(id)));
                     }
                 }
             }
@@ -184,12 +241,16 @@ pub fn parts(text: &str, emote_tag: &str, third_party: &HashMap<String, Emote>, 
         tokens.extend(s.split(' ').filter(|w| !w.is_empty()).map(|w| Token::Word(w.to_string())));
     };
     let mut i = 0;
-    for (a, b, id) in ranges {
+    for (a, b, what) in ranges {
         if a < i {
             continue;
         }
         words(chars[i..a].iter().collect(), &mut tokens);
-        tokens.push(Token::Twitch { code: chars[a..=b].iter().collect(), id: id.to_string() });
+        let code: String = chars[a..=b].iter().collect();
+        tokens.push(match what {
+            Ok(id) => Token::Twitch { code, id: id.to_string() },
+            Err(url) => Token::Gif { title: gif_title(&code), url },
+        });
         i = b + 1;
     }
     words(chars[i..].iter().collect(), &mut tokens);
@@ -200,6 +261,16 @@ pub fn parts(text: &str, emote_tag: &str, third_party: &HashMap<String, Emote>, 
     let mut last_was_emote = false;
     for tok in tokens.into_iter().skip(skip_words) {
         let (code, emote) = match tok {
+            Token::Gif { title, url } => {
+                if !text_run.trim().is_empty() {
+                    out.push(Part::Text { v: std::mem::take(&mut text_run) });
+                }
+                text_run.clear();
+                out.push(Part::Gif { title, url });
+                first = true;
+                last_was_emote = false;
+                continue;
+            }
             Token::Twitch { code, id } => (code, Some(twitch_emote(&id))),
             Token::Word(w) => {
                 let e = third_party.get(&w).cloned();
@@ -254,8 +325,22 @@ pub fn parts(text: &str, emote_tag: &str, third_party: &HashMap<String, Emote>, 
     out
 }
 
-pub fn badges(tag: &str, all: &HashMap<String, Badge>) -> Vec<Badge> {
-    tag.split(',').filter_map(|b| all.get(b).cloned()).collect()
+/// The badges in a `badges` tag, with the months from `badge-info` on the subscriber and
+/// founder badges.
+pub fn badges(tag: &str, info: &str, all: &HashMap<String, Badge>) -> Vec<Badge> {
+    let months = info.split(',').find_map(|i| {
+        let (set, n) = i.split_once('/')?;
+        (set == "subscriber" || set == "founder").then(|| n.parse::<u32>().ok()).flatten()
+    });
+    tag.split(',')
+        .filter_map(|b| all.get(b).cloned())
+        .map(|mut b| {
+            if b.set == "subscriber" || b.set == "founder" {
+                b.months = months;
+            }
+            b
+        })
+        .collect()
 }
 
 /// A PRIVMSG as a chat line.
@@ -283,8 +368,8 @@ pub fn message(m: &Message, old: bool, me: &str, emotes: &HashMap<String, Emote>
     ChatEvent::Msg {
         id: m.tag("id").to_string(),
         color: name_color(m.tag("color"), &login),
-        badges: badges(m.tag("badges"), all_badges),
-        parts: parts(text, m.tag("emotes"), emotes, skip),
+        badges: badges(m.tag("badges"), m.tag("badge-info"), all_badges),
+        parts: parts_with_gifs(text, m.tag("emotes"), m.tag("gifs"), emotes, skip),
         hl: login != me && mentions(text, me),
         reply_me,
         first: m.tag("first-msg") == "1",
@@ -295,6 +380,7 @@ pub fn message(m: &Message, old: bool, me: &str, emotes: &HashMap<String, Emote>
         reply,
         old,
         source: Some(m.tag("source-room-id")).filter(|s| !s.is_empty() && *s != m.tag("room-id")).map(str::to_string),
+        origin: Some(m.tag("source-room-id")).filter(|s| !s.is_empty()).map(str::to_string),
         paid: paid(m),
     }
 }
@@ -378,8 +464,8 @@ pub fn event(m: &Message, old: bool, emotes: &HashMap<String, Emote>, all_badges
         head,
         name: if m.tag("display-name").is_empty() { login.clone() } else { m.tag("display-name").to_string() },
         color: name_color(m.tag("color"), &login),
-        badges: badges(m.tag("badges"), all_badges),
-        parts: parts(text, m.tag("emotes"), emotes, 0),
+        badges: badges(m.tag("badges"), m.tag("badge-info"), all_badges),
+        parts: parts_with_gifs(text, m.tag("emotes"), m.tag("gifs"), emotes, 0),
         login,
         old,
         amount: event_amount(m, kind),
@@ -432,9 +518,54 @@ mod tests {
                 Part::Emote { code, layers, .. } => format!("e:{code}+{}", layers.len()),
                 Part::Link { url, .. } => format!("l:{url}"),
                 Part::Mention { login, .. } => format!("m:{login}"),
+                Part::Gif { title, .. } => format!("g:{title}"),
             })
             .collect();
         assert_eq!(kinds, vec!["t:hi ", "e:Kappa+0", "t: ", "e:KEKW+1", "t: see ", "l:https://twitch.tv/x", "t: ", "m:bob", "t: ok"]);
+    }
+
+    #[test]
+    fn gif_tags_give_positions_and_urls() {
+        let tag = "0-33|abc123|https://media.giphy.com/media/abc123/giphy.gif";
+        assert_eq!(gif_ranges(tag), vec![(0, 33, "https://media.giphy.com/media/abc123/giphy.gif".to_string())]);
+        // A comma inside a URL belongs to that URL, not to a new GIF.
+        let tag = "0-4|a|https://x.example/a,b.gif,6-9|b|https://x.example/b.gif";
+        let r = gif_ranges(tag);
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[0].2, "https://x.example/a,b.gif");
+        assert_eq!(r[1], (6, 9, "https://x.example/b.gif".to_string()));
+        // Only https addresses are loaded.
+        assert!(gif_ranges("0-4|a|http://x.example/a.gif").is_empty());
+        assert!(gif_ranges("").is_empty());
+    }
+
+    #[test]
+    fn a_gif_message_becomes_the_gif() {
+        let text = "[Never Forget Beach GIF by Jan Metternich]";
+        let n = text.chars().count() - 1;
+        let tag = format!("0-{n}|g1|https://media.giphy.com/media/g1/giphy.gif");
+        let p = parts_with_gifs(text, "", &tag, &HashMap::new(), 0);
+        assert_eq!(p.len(), 1);
+        assert!(matches!(&p[0], Part::Gif { title, url } if title == "Never Forget Beach GIF by Jan Metternich" && url.ends_with("giphy.gif")));
+        // Positions past the end still give the GIF, not a broken slice.
+        let p = parts_with_gifs(text, "", "0-999|g1|https://media.giphy.com/media/g1/giphy.gif", &HashMap::new(), 0);
+        assert!(matches!(&p[..], [Part::Gif { .. }]));
+        // No tag: plain text, as before.
+        assert!(matches!(&parts_with_gifs(text, "", "", &HashMap::new(), 0)[..], [Part::Text { .. }]));
+    }
+
+    #[test]
+    fn badge_info_gives_subscriber_months() {
+        let mut all = HashMap::new();
+        for (key, set, version) in [("subscriber/2012", "subscriber", "2012"), ("moderator/1", "moderator", "1")] {
+            all.insert(key.to_string(), Badge { set: set.into(), version: version.into(), ..Badge::default() });
+        }
+        let b = badges("moderator/1,subscriber/2012", "subscriber/14", &all);
+        assert_eq!(b.len(), 2);
+        assert_eq!(b[0].months, None);
+        assert_eq!(b[1].months, Some(14));
+        assert_eq!(b[1].tier(), Some(2));
+        assert_eq!(b[0].tier(), None);
     }
 
     #[test]

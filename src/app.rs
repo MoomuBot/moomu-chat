@@ -46,6 +46,8 @@ const PAD_X: f32 = 16.0;
 const LINE_H: f32 = 20.0;
 const EMOTE_H: f32 = 28.0;
 const BADGE: f32 = 20.0;
+/// How tall a chat GIF is drawn, at the default emote size.
+const GIF_H: f32 = 112.0;
 const TEXT_SIZE: f32 = 14.0;
 
 // ---------- Layout of one line ----------
@@ -55,6 +57,16 @@ enum ItemKind {
     Image {
         url: String,
         layers: Vec<(String, egui::Vec2)>,
+        tip: Option<Arc<Tip>>,
+    },
+    /// A GIF from Twitch's GIF keyboard, on a line of its own, by its URL.
+    Gif {
+        url: String,
+        tip: Option<Arc<Tip>>,
+    },
+    /// Shared Chat: the round picture of the channel a message was sent in.
+    Avatar {
+        url: String,
         tip: Option<Arc<Tip>>,
     },
     /// A small line icon, like the reply arrow.
@@ -316,6 +328,7 @@ fn plain(parts: &[Part]) -> String {
                 }
                 s
             }
+            Part::Gif { title, .. } => format!("[{title}]"),
         })
         .collect()
 }
@@ -331,6 +344,11 @@ fn clock(ms: u64) -> String {
 struct LayoutCx<'a> {
     colors: &'a HashMap<String, String>,
     shared: &'a [crate::live::Participant],
+    /// Channel pictures by channel id, for Shared Chat.
+    avatars: &'a HashMap<String, String>,
+    /// The chat's own channel: its id and display name.
+    room_id: &'a str,
+    room_name: &'a str,
 }
 
 /// Lays out words, emotes and badges in lines that wrap at `right`.
@@ -358,7 +376,7 @@ impl<'a> Flow<'a> {
         let h = self
             .line
             .iter()
-            .map(|i| if matches!(i.kind, ItemKind::Image { .. }) { i.rect.height().min(LINE_H) } else { i.rect.height() })
+            .map(|i| if matches!(i.kind, ItemKind::Image { .. } | ItemKind::Avatar { .. }) { i.rect.height().min(LINE_H) } else { i.rect.height() })
             .fold(LINE_H, f32::max);
         for mut it in self.line.drain(..) {
             let dy = self.y + (h - it.rect.height()) / 2.0 - it.rect.top();
@@ -440,6 +458,41 @@ impl<'a> Flow<'a> {
         }
     }
 
+    /// A chat GIF on a line of its own, as tall as GIF_H (scaled with emotes) and no wider than
+    /// the line. Until it has loaded it holds a 16:9 space; if it can't be loaded its title shows
+    /// instead, in brackets as Twitch writes it.
+    fn gif(&mut self, url: &str, title: &str, format: TextFormat) {
+        if self.images.gif_failed(url) {
+            self.text(&format!("[{title}]"), format, None);
+            return;
+        }
+        if self.x > self.left || !self.line.is_empty() {
+            self.break_line();
+        }
+        self.y += 4.0;
+        let h = GIF_H * crate::settings::get().emote_scale();
+        let max_w = (self.right - self.left).max(1.0);
+        let size = match self.images.gif(url) {
+            Some(a) if a.size.x > 0.0 && a.size.y > 0.0 => {
+                let w = h * a.size.x / a.size.y;
+                if w > max_w {
+                    vec2(max_w, max_w * a.size.y / a.size.x)
+                } else {
+                    vec2(w, h)
+                }
+            }
+            _ => {
+                self.provisional.push(Images::gif_key(url));
+                vec2((h * 16.0 / 9.0).min(max_w), h)
+            }
+        };
+        let tip = Some(Arc::new(Tip { name: title.to_string(), by: "GIF".into(), big: String::new() }));
+        let rect = Rect::from_min_size(pos2(self.left, 0.0), size);
+        self.line.push(Item { rect, kind: ItemKind::Gif { url: url.to_string(), tip }, hit: None, dim: self.dim });
+        self.break_line();
+        self.y += 4.0;
+    }
+
     fn finish(mut self) -> (Vec<Item>, f32, Vec<String>) {
         if !self.line.is_empty() {
             self.break_line();
@@ -501,6 +554,14 @@ fn layout_parts(flow: &mut Flow, parts: &[Part], color: Color32, gone: bool, cx:
                 flow.emote(&e.src, e.w, e.h, layers, if prefs.emote_gap { 4.0 } else { 0.0 }, tip);
                 flow.dim = false;
             }
+            Part::Gif { title, url } => {
+                let f = strike(fmt(theme::text(TEXT_SIZE), text_color));
+                if prefs.gifs && !gone {
+                    flow.gif(url, title, f);
+                } else {
+                    flow.text(&format!("[{title}] "), f, None);
+                }
+            }
         }
     }
 }
@@ -526,7 +587,7 @@ fn shorten(parts: &[Part], n: usize) -> Vec<Part> {
     for p in parts {
         let len = match p {
             Part::Text { v } | Part::Link { v, .. } | Part::Mention { v, .. } => v.chars().count(),
-            Part::Emote { .. } => 2,
+            Part::Emote { .. } | Part::Gif { .. } => 2,
         };
         if len <= left {
             left -= len;
@@ -572,17 +633,13 @@ fn layout_row(row: &Row, width: f32, painter: &egui::Painter, images: &Images, c
     }
     let pad_y = if prefs.separators { 8.0 } else { 4.0 };
     match &row.ev {
-        ChatEvent::Msg { login, name, color, badges, parts, action, reply, ts, source, paid, .. } => {
+        ChatEvent::Msg { login, name, color, badges, parts, action, reply, ts, origin, paid, .. } => {
             let mut items: Vec<Item> = Vec::new();
             let mut y = pad_y;
             // The label line: highlight labels on the right, most important last so it sits at
-            // the edge; where a Shared Chat message came from on the left, muted.
+            // the edge.
             let flags = row_flags(row, &prefs);
-            let from = source.as_ref().filter(|_| prefs.shared_badge).map(|src| {
-                let who = cx.shared.iter().find(|s| &s.id == src).map_or_else(|| "Shared Chat".to_string(), |s| s.name.clone());
-                format!("From {who}")
-            });
-            if !flags.is_empty() || from.is_some() {
+            if !flags.is_empty() {
                 let mut x = right;
                 for f in flags.iter().rev() {
                     let text = match (f, paid) {
@@ -602,18 +659,6 @@ fn layout_row(row: &Row, width: f32, painter: &egui::Painter, images: &Images, c
                     });
                     x = lx - 16.0;
                 }
-                if let Some(from) = from {
-                    let room = (x - PAD_X).max(0.0);
-                    if room >= 48.0 {
-                        let g = widgets::one_line(painter, from, theme::text(12.0), c.muted, room);
-                        items.push(Item {
-                            rect: Rect::from_min_size(pos2(PAD_X, y + (16.0 - g.size().y) / 2.0), g.size()),
-                            kind: ItemKind::Galley(g),
-                            hit: None,
-                            dim: false,
-                        });
-                    }
-                }
                 y += 16.0 + 4.0;
             }
             if let Some(r) = reply.as_ref().filter(|_| prefs.reply_context) {
@@ -632,6 +677,16 @@ fn layout_row(row: &Row, width: f32, painter: &egui::Painter, images: &Images, c
             if prefs.timestamps {
                 let g = painter.layout_no_wrap(clock(*ts), mono(13.0), c.muted);
                 flow.place(g.size(), ItemKind::Galley(g), None, 8.0);
+            }
+            // Shared Chat: the picture of the channel it was sent in, this one's included.
+            if prefs.shared_badge {
+                let from = origin.as_deref().or((!cx.shared.is_empty()).then_some(cx.room_id)).filter(|id| !id.is_empty());
+                if let Some(id) = from {
+                    let who = cx.shared.iter().find(|s| s.id == id).map(|s| s.name.as_str()).or((id == cx.room_id).then_some(cx.room_name));
+                    let url = cx.avatars.get(id).cloned().unwrap_or_default();
+                    let tip = Some(Arc::new(Tip { name: who.unwrap_or("Shared Chat").to_string(), by: "Shared Chat".into(), big: url.clone() }));
+                    flow.place(vec2(BADGE, BADGE), ItemKind::Avatar { url, tip }, None, 4.0);
+                }
             }
             for b in badges.iter().filter(|b| badge_visible(&prefs, &b.title)) {
                 let tip = Some(Arc::new(Tip { name: b.title.clone(), by: "Badge".into(), big: big_url(&b.src, &b.srcset) }));
@@ -906,6 +961,9 @@ pub struct App {
     /// The settings and theme the rows were laid out with.
     shown_settings: Option<Arc<crate::settings::Settings>>,
     shown_dark: Option<bool>,
+    /// Shared Chat: channel pictures by channel id, and the ids already asked for.
+    avatars: HashMap<String, String>,
+    avatars_asked: HashSet<String>,
 }
 
 const PINNED_KEY: &str = "pinned";
@@ -1021,6 +1079,8 @@ impl App {
             focus_composer: false,
             shown_settings: None,
             shown_dark: None,
+            avatars: HashMap::new(),
+            avatars_asked: HashSet::new(),
         }
     }
 
@@ -1074,6 +1134,16 @@ impl App {
     }
 
     /// Lays everything out again after a theme or setting change.
+    /// Asks Twitch for the pictures of Shared Chat channels not asked for yet.
+    fn ask_avatars(&mut self, ids: Vec<String>) {
+        let new: Vec<String> = ids.into_iter().filter(|id| !id.is_empty() && !id.starts_with("demo") && self.avatars_asked.insert(id.clone())).collect();
+        if new.is_empty() {
+            return;
+        }
+        let b = self.backend.clone();
+        self.spawn(async move { b.channel_avatars(new).await });
+    }
+
     fn relayout_all(&mut self) {
         for r in self.rooms.iter_mut().flat_map(|room| room.rows.iter_mut().chain(room.held.iter_mut())) {
             r.layout = None;
@@ -1220,8 +1290,27 @@ impl App {
                 Event::Chat { channel, batch } => {
                     let Some(i) = self.room_index(&channel) else { continue };
                     self.rooms[i].loading = false;
+                    let mut ids: Vec<String> = Vec::new();
+                    for ev in &batch {
+                        if let ChatEvent::Msg { origin: Some(id), .. } = ev {
+                            ids.push(id.clone());
+                        }
+                    }
+                    if !ids.is_empty() {
+                        ids.push(self.rooms[i].id.clone());
+                    }
+                    self.ask_avatars(ids);
                     for ev in batch {
                         self.apply(i, ev);
+                    }
+                }
+                Event::Avatars(found) => {
+                    let mut changed = false;
+                    for (id, url) in found {
+                        changed |= self.avatars.insert(id, url.clone()).as_ref() != Some(&url);
+                    }
+                    if changed {
+                        self.relayout_all();
                     }
                 }
                 Event::Toast { text, bad } => self.toast(ctx, text, bad),
@@ -1240,6 +1329,13 @@ impl App {
                     self.update = Some(v);
                 }
                 Event::Live { channel, live } => {
+                    if let crate::live::Live::Shared(people) = &live {
+                        let mut ids: Vec<String> = people.iter().map(|p| p.id.clone()).collect();
+                        if let Some(i) = self.room_index(&channel) {
+                            ids.push(self.rooms[i].id.clone());
+                        }
+                        self.ask_avatars(ids);
+                    }
                     if let Some(i) = self.room_index(&channel) {
                         self.live_event(i, live);
                     }
@@ -1530,7 +1626,7 @@ impl App {
         let ri = self.active.min(self.rooms.len() - 1);
         {
             let room = &mut self.rooms[ri];
-            let cx = LayoutCx { colors: &room.name_colors, shared: &room.live.shared };
+            let cx = LayoutCx { colors: &room.name_colors, shared: &room.live.shared, avatars: &self.avatars, room_id: &room.id, room_name: &room.name };
             lay_out(&self.images, &mut room.rows, width, &ui.painter_at(list_rect), &cx);
         }
         let room = &self.rooms[ri];
@@ -1754,7 +1850,7 @@ impl App {
                                             ui.painter().rect_filled(b.translate(r.min.to_vec2()).expand2(vec2(0.0, 1.0)), 2.0, c.selection);
                                         }
                                     }
-                                    ItemKind::Image { .. } => {
+                                    ItemKind::Image { .. } | ItemKind::Gif { .. } | ItemKind::Avatar { .. } => {
                                         ui.painter().rect_filled(r.expand(1.0), 2.0, c.selection);
                                     }
                                     _ => {}
@@ -1781,6 +1877,44 @@ impl App {
                             ItemKind::Preview(card) => {
                                 if linkcard::paint_card(ui.painter(), &self.images, r.min, card) {
                                     next_frame = Some(next_frame.map_or(100, |m| m.min(100)));
+                                }
+                            }
+                            ItemKind::Gif { url, tip } => {
+                                if let Some(t) = tip {
+                                    if over {
+                                        hover_tip = Some((t.clone(), r, String::new()));
+                                    }
+                                }
+                                match self.images.gif(url) {
+                                    Some(a) => {
+                                        let (tex, next) = if animate { a.frame(now_ms) } else { (a.frame(0).0, None) };
+                                        egui::Image::new((tex.id(), r.size()))
+                                            .corner_radius(R_SM)
+                                            .tint(if it.dim { Color32::from_white_alpha(90) } else { Color32::WHITE })
+                                            .paint_at(ui, r);
+                                        if let Some(n) = next {
+                                            next_frame = Some(next_frame.map_or(n, |m| m.min(n)));
+                                        }
+                                    }
+                                    None => {
+                                        ui.painter().rect_filled(r, R_SM, c.sunk);
+                                        next_frame = Some(next_frame.map_or(100, |m| m.min(100)));
+                                    }
+                                }
+                            }
+                            ItemKind::Avatar { url, tip } => {
+                                if let Some(t) = tip.as_ref().filter(|_| crate::settings::get().hover_cards) {
+                                    if over {
+                                        hover_tip = Some((t.clone(), r, url.clone()));
+                                    }
+                                }
+                                match Some(url).filter(|u| !u.is_empty()).and_then(|u| self.images.get(u)) {
+                                    Some(a) => {
+                                        egui::Image::new((a.frame(0).0.id(), r.size())).corner_radius(r.height() / 2.0).paint_at(ui, r);
+                                    }
+                                    None => {
+                                        ui.painter().circle_filled(r.center(), r.height() / 2.0, c.sunk);
+                                    }
                                 }
                             }
                             ItemKind::Image { url, layers, tip } => {
@@ -1845,9 +1979,12 @@ impl App {
         const BIG: f32 = 96.0;
         let c = p();
         let screen = ctx.content_rect();
-        let pic = self.images.get(&tip.big).or_else(|| self.images.get(small));
+        // No picture (a GIF, which is already big in chat): just the name and where it is from.
+        let text_only = tip.big.is_empty() && small.is_empty();
+        let pic = if text_only { None } else { self.images.get(&tip.big).or_else(|| self.images.get(small)) };
         let painter = ctx.layer_painter(egui::LayerId::new(Order::Tooltip, Id::unique("emote-card")));
         let size = match &pic {
+            _ if text_only => vec2(0.0, -8.0),
             Some(a) if a.size.y > 0.0 => vec2((a.size.x * BIG / a.size.y).min(BIG * 3.0), BIG),
             _ => vec2(BIG, BIG),
         };
@@ -1865,6 +2002,7 @@ impl App {
         painter.rect_filled(rect, R_MD, c.raised);
         let slot = Rect::from_min_size(pos2(rect.center().x - size.x / 2.0, rect.top() + 16.0), size);
         match pic {
+            _ if text_only => {}
             Some(a) => {
                 let (tex, next) = a.frame(now_ms);
                 painter.image(tex.id(), fit_rect(slot, a.size), uv(), Color32::WHITE);
@@ -2128,6 +2266,7 @@ mod tests {
             ts: 0,
             old: false,
             source: Some("123".into()),
+            origin: Some("123".into()),
             paid: Some("$5.00".into()),
         }
     }
@@ -2190,7 +2329,7 @@ mod tests {
                 let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 800.0))), ..Default::default() };
                 let mut out = ctx.run_ui(input, |ui| {
                     let colors = HashMap::new();
-                    let cx = LayoutCx { colors: &colors, shared: &[] };
+                    let cx = LayoutCx { colors: &colors, shared: &[], avatars: &HashMap::new(), room_id: "", room_name: "" };
                     for (i, ev) in rows.iter().enumerate() {
                         let mut row = Row::new(i as u64, ev.clone());
                         row.mark = Mark::FirstEver;
