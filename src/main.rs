@@ -9,14 +9,18 @@ mod eventsub;
 mod icons;
 mod images;
 mod irc;
+mod kick;
 mod lines;
 mod links;
 mod live;
+mod oauth;
+mod platform;
 mod secrets;
 mod settings;
 mod theme;
 mod twitch;
 mod ui_events;
+mod youtube;
 
 use eframe::egui;
 

@@ -32,7 +32,7 @@ pub fn item_len(it: &Item) -> usize {
 pub fn point_at(seq: u64, l: &Layout, rrect: Rect, p: Pos2) -> Option<SelPoint> {
     let mut best: Option<(f32, usize, Rect)> = None;
     for (i, it) in l.items.iter().enumerate() {
-        if matches!(it.kind, ItemKind::Preview(_) | ItemKind::Icon(_) | ItemKind::Square { .. } | ItemKind::Rule) {
+        if matches!(it.kind, ItemKind::Preview(_) | ItemKind::Icon(_) | ItemKind::Square { .. } | ItemKind::Mark { .. } | ItemKind::Rule) {
             continue;
         }
         let r = it.rect.translate(rrect.min.to_vec2());

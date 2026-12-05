@@ -118,6 +118,14 @@ pub struct Settings {
     pub active_channel: String,
     /// A dot on tabs with messages you haven't seen.
     pub unread_dots: bool,
+    // Platforms
+    /// Your own Kick and YouTube chats show in your Twitch tab.
+    pub merge_own: bool,
+    /// What you send in your own tab goes to every platform joined into it, not Twitch alone.
+    pub send_everywhere: bool,
+    /// A small square on each line from Kick or YouTube, and on Twitch lines in a tab that mixes
+    /// platforms.
+    pub platform_marks: bool,
 }
 
 impl Default for Settings {
@@ -126,6 +134,9 @@ impl Default for Settings {
             channels: None,
             active_channel: String::new(),
             unread_dots: true,
+            merge_own: true,
+            send_everywhere: true,
+            platform_marks: true,
             theme: 2,
             reduce_motion: false,
             auto_update: true,

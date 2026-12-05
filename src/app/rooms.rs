@@ -45,11 +45,13 @@ pub struct Room {
     pub mentioned: bool,
     /// Whether the channel is streaming, once Twitch has said.
     pub on_air: Option<bool>,
+    /// Lines from more than one platform have shown here.
+    pub mixed: bool,
 }
 
 impl Room {
     pub fn new(login: String) -> Self {
-        Self { name: login.clone(), login, at_bottom: true, loading: true, ..Self::default() }
+        Self { name: crate::platform::label(&login), login, at_bottom: true, loading: true, ..Self::default() }
     }
 
     /// Takes the emotes the picker and the message box offer here.
@@ -88,7 +90,7 @@ pub fn saved_channels(me: &str) -> Vec<String> {
     match &crate::settings::get().channels {
         Some(list) => {
             let mut out: Vec<String> = Vec::new();
-            for c in list.iter().filter_map(|c| crate::settings::channel_login(c)) {
+            for c in list.iter().filter_map(|c| crate::platform::room_key(c)) {
                 if !out.contains(&c) {
                     out.push(c);
                 }
@@ -192,7 +194,7 @@ impl App {
 
     /// Adds a tab for `input` and joins its chat; opens it when it is already there.
     pub(super) fn join_channel(&mut self, input: &str) -> Result<(), String> {
-        let login = crate::settings::channel_login(input).ok_or_else(|| "Type a Twitch channel name, like haruxee.".to_string())?;
+        let login = crate::platform::room_key(input).ok_or_else(|| "Type a Twitch name, or paste a Kick or YouTube link.".to_string())?;
         if let Some(i) = self.room_index(&login) {
             self.open_tab(i);
             return Ok(());
@@ -328,6 +330,11 @@ impl App {
                 painter.rect_stroke(r.expand(2.0), R_MD + 2, Stroke::new(2.0, c.ink), egui::StrokeKind::Outside);
             }
             let mut tip = room.name.clone();
+            let plat = crate::platform::Platform::of(&room.login);
+            if plat != crate::platform::Platform::Twitch {
+                tip.push_str(" on ");
+                tip.push_str(plat.name());
+            }
             if !state.is_empty() {
                 tip.push_str(", ");
                 tip.push_str(state);
@@ -430,7 +437,14 @@ impl App {
                 let (hr, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
                 ui.painter().text(pos2(hr.left(), hr.center().y), Align2::LEFT_CENTER, "Join a chat", head(16.0), c.ink);
                 ui.add_space(4.0);
-                let note = widgets::wrapped(ui.painter(), "Any Twitch channel. Moderator tools show where you moderate.", theme::text(13.0), c.muted, w, 3);
+                let note = widgets::wrapped(
+                    ui.painter(),
+                    "A Twitch name, or a Kick or YouTube link. Moderator tools show where you moderate.",
+                    theme::text(13.0),
+                    c.muted,
+                    w,
+                    3,
+                );
                 let (nr, _) = ui.allocate_exact_size(vec2(w, note.size().y), Sense::hover());
                 ui.painter().galley(nr.min, note, c.muted);
                 ui.add_space(16.0);
@@ -508,7 +522,8 @@ impl App {
                 if i + 1 < n && widgets::menu_row(ui, None, "Move right", false, false).clicked() {
                     picked = Some(1);
                 }
-                if widgets::menu_row(ui, Some("ext"), "Open on Twitch", false, false).clicked() {
+                let open_label = format!("Open on {}", crate::platform::Platform::of(&self.rooms[i].login).name());
+                if widgets::menu_row(ui, Some("ext"), &open_label, false, false).clicked() {
                     picked = Some(3);
                 }
                 widgets::menu_sep(ui);
@@ -522,7 +537,7 @@ impl App {
             Some(1) => self.move_tab(i, 1),
             Some(2) => self.leave_channel(i),
             Some(3) => {
-                let _ = open::that_detached(format!("https://www.twitch.tv/{}", self.rooms[i].login));
+                let _ = open::that_detached(crate::platform::chat_url(&self.rooms[i].login));
             }
             _ => {}
         }

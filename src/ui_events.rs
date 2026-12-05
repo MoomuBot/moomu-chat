@@ -54,7 +54,30 @@ pub enum Problem {
     Offline,
 }
 
+/// Where a Kick or YouTube sign-in stands.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum AccountState {
+    #[default]
+    Off,
+    /// The browser is open for the sign-in.
+    Waiting,
+    On {
+        name: String,
+        avatar: String,
+    },
+    /// The sign-in didn't work, and why.
+    Failed(String),
+}
+
 pub enum Ui {
+    /// A Kick or YouTube sign-in changed. `client_id` is the app it uses or would use, and
+    /// `has_secret` says whether its secret is saved.
+    Account {
+        platform: crate::platform::Platform,
+        state: AccountState,
+        client_id: String,
+        has_secret: bool,
+    },
     /// Something the person can fix by reconnecting or signing out.
     Problem {
         kind: Problem,

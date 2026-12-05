@@ -168,6 +168,17 @@ fn group_name(g: emojis::Group) -> &'static str {
 }
 
 impl App {
+    /// The longest message the open tab's platform takes.
+    fn max_len(&self) -> usize {
+        match crate::platform::Platform::of(&self.room().login) {
+            crate::platform::Platform::YouTube => crate::youtube::MAX_LEN,
+            crate::platform::Platform::Kick => crate::kick::MAX_LEN,
+            crate::platform::Platform::Twitch => 500,
+        }
+    }
+}
+
+impl App {
     /// The picker's groups for the open tab, or for a search across everything.
     fn picker_sections(&self) -> Vec<(String, Vec<Cell>)> {
         let room = self.room();
@@ -327,7 +338,8 @@ impl App {
         // The field, then the counter and the emote key inside it.
         let show_len = crate::settings::get().show_length && !self.composer.is_empty() && !offline;
         let count = self.inline.sent_len(&self.composer);
-        let counter = show_len.then(|| ui.painter().layout_no_wrap(format!("{count}/500"), mono(13.0), if count > 500 { c.danger } else { c.muted }));
+        let max = self.max_len();
+        let counter = show_len.then(|| ui.painter().layout_no_wrap(format!("{count}/{max}"), mono(13.0), if count > max { c.danger } else { c.muted }));
         let text_right = key_rect.left() - counter.as_ref().map_or(0.0, |g| g.size().x + 8.0);
         let mut submit = false;
         let before = self.composer.clone();
@@ -381,8 +393,8 @@ impl App {
             }
         }
         if self.composer != before {
-            // Twitch takes 500 characters, counting each emote by its name.
-            if self.inline.sent_len(&self.composer) > 500 {
+            // Twitch and Kick take 500 characters and YouTube 200, counting each emote by its name.
+            if self.inline.sent_len(&self.composer) > self.max_len() {
                 self.composer = before;
                 if let Some(s) = before_state {
                     s.store(&ctx, id);
@@ -649,7 +661,7 @@ impl App {
         let tail: String = chars[end..].iter().collect();
         let trail = if tail.starts_with(' ') { "" } else { " " };
         let text = format!("{head}{}{trail}{tail}", cell.insert);
-        if self.inline.sent_len(&text) > 500 {
+        if self.inline.sent_len(&text) > self.max_len() {
             self.suggest.close();
             return;
         }
@@ -769,7 +781,7 @@ impl App {
             self.composer.clear();
             self.suggest.close();
             self.suggest.closed_at = None;
-            let reply = self.reply.take().map(|r| r.0);
+            let reply = self.reply.take();
             let (b, ch) = (self.backend.clone(), self.room().login.clone());
             self.act(async move { b.send_chat(ch, text, reply).await });
         }
@@ -783,7 +795,7 @@ impl App {
         let lead = if head.is_empty() || head.ends_with(' ') { "" } else { " " };
         let trail = if tail.starts_with(' ') { "" } else { " " };
         let ins = format!("{lead}{code}{trail}");
-        if self.inline.sent_len(&self.composer) + ins.chars().count() > 500 {
+        if self.inline.sent_len(&self.composer) + ins.chars().count() > self.max_len() {
             return;
         }
         let pos = head.chars().count() + ins.chars().count();

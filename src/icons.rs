@@ -72,11 +72,15 @@ const ICONS: &[(&str, &str)] = &[
         "dollar",
         r#"<path fill="currentColor" stroke="none" d="M5 4.5h14V7H5ZM5 4.5h2.5v8.75H5ZM5 10.75h14v2.5H5ZM16.5 10.75H19v8.75h-2.5ZM5 17h14v2.5H5ZM10.75 2h2.5v20h-2.5Z"/>"#,
     ),
+    // Platform marks: where a line, tab or chatter comes from.
+    ("p-twitch", r#"<path d="M5 4h14v10l-4 4h-4l-3 3v-3H5z"/><path d="M11 8v4M15 8v4"/>"#),
+    ("p-kick", r#"<path fill="currentColor" stroke="none" d="M4 3h5v5h2V6h2V3h5v6h-2v2h-2v2h2v2h2v6h-5v-3h-2v-2H9v5H4Z"/>"#),
+    ("p-yt", r#"<path fill="currentColor" stroke="none" d="M8.5 6.5l9 5.5-9 5.5z"/>"#),
 ];
 
 /// Solid glyphs: filled, drawn larger in event squares.
 pub fn is_solid(name: &str) -> bool {
-    matches!(name, "sstar" | "crown" | "gem" | "dollar")
+    matches!(name, "sstar" | "crown" | "gem" | "dollar" | "p-kick" | "p-yt")
 }
 
 /// The window keys' own 16px glyphs, with square caps.
