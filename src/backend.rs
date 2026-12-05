@@ -5,7 +5,7 @@ use crate::chat::{self, Session as ChatSession};
 use crate::lines::duration;
 use crate::secrets;
 use crate::twitch::{self, Error, TwitchClient, TwitchTokens};
-use crate::ui_events::{Notify, Problem, Profile, Ui, User};
+use crate::ui_events::{Notify, Problem, Profile, SubCheck, Ui, User};
 use reqwest::Method;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 type CmdResult<T> = Result<T, String>;
 
 /// Reading chat, sending as yourself, deleting messages, timeouts and bans.
-const SCOPES: &str = "chat:read user:write:chat moderator:manage:banned_users moderator:manage:chat_messages channel:read:hype_train channel:read:polls channel:read:predictions channel:manage:vips channel:manage:moderators moderator:manage:shoutouts channel:read:redemptions moderator:read:followers moderator:read:suspicious_users";
+const SCOPES: &str = "chat:read user:write:chat moderator:manage:banned_users moderator:manage:chat_messages channel:read:hype_train channel:read:polls channel:read:predictions channel:manage:vips channel:manage:moderators moderator:manage:shoutouts channel:read:redemptions moderator:read:followers moderator:read:suspicious_users channel:read:subscriptions";
 
 pub struct Backend {
     notify: Notify,
@@ -25,6 +25,20 @@ pub struct Backend {
     /// One chat per channel, by login.
     chats: Mutex<HashMap<String, ChatSession>>,
     demo: AtomicBool,
+}
+
+/// One row of Twitch's subscriber list, or nothing when they don't subscribe.
+fn sub_check(row: &serde_json::Value) -> SubCheck {
+    let Some(tier) = row["tier"].as_str() else {
+        return SubCheck::No;
+    };
+    let tier = match tier {
+        "3000" => 3,
+        "2000" => 2,
+        _ => 1,
+    };
+    let gift_from = row["is_gift"].as_bool().unwrap_or(false).then(|| row["gifter_name"].as_str().unwrap_or_default().to_string());
+    SubCheck::Yes { tier, gift_from }
 }
 
 fn twitch_err(e: Error) -> String {
@@ -396,7 +410,40 @@ impl Backend {
             let since = client.helix(Method::GET, "/channels/followers", &q_since, None).await;
             p.following_since = Some(since.ok().and_then(|v| day(&v["data"][0]["followed_at"])).unwrap_or_default());
         }
+        // Who subscribes is for the broadcaster alone to see.
+        if let Some(shared) = self.running(&p.channel).await.ok().filter(|s| s.is_own()) {
+            let q = [("broadcaster_id", shared.channel_id.clone()), ("user_id", id.clone())];
+            p.sub = match client.helix(Method::GET, "/subscriptions", &q, None).await {
+                Ok(v) => sub_check(&v["data"][0]),
+                Err(e) if e.to_string().to_lowercase().contains("missing scope") => SubCheck::NoScope,
+                Err(_) => SubCheck::Unknown,
+            };
+        }
         (self.notify)(Ui::Profile(p));
+    }
+
+    /// The profile pictures of channels by id, for Shared Chat, a hundred to a request as Twitch
+    /// allows.
+    pub async fn channel_avatars(&self, ids: Vec<String>) {
+        let Ok(client) = self.client().await else {
+            return;
+        };
+        for chunk in ids.chunks(100) {
+            let query: Vec<(&str, String)> = chunk.iter().map(|id| ("id", id.clone())).collect();
+            let Ok(v) = client.helix(Method::GET, "/users", &query, None).await else {
+                continue;
+            };
+            let found: Vec<(String, String)> = v["data"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|u| Some((u["id"].as_str()?.to_string(), u["profile_image_url"].as_str()?.to_string())))
+                .filter(|(_, url)| url.starts_with("https://"))
+                .collect();
+            if !found.is_empty() {
+                (self.notify)(Ui::Avatars(found));
+            }
+        }
     }
 
     /// Every emote the picker offers: the channel's and Twitch's global emotes, then 7TV, BTTV

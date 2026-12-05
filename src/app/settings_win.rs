@@ -278,7 +278,7 @@ fn general(ui: &mut egui::Ui, s: &mut Settings, q: &str) {
     g.switch(ui, "Show the message a reply answers", None, &mut s.reply_context);
     g.switch(ui, "Hide deleted messages", None, &mut s.hide_deleted);
     g.stepper(ui, "Deleted messages shown up to", Some("0 shows the whole message."), &mut s.deleted_len, 0, 500, 10, "chars");
-    g.switch(ui, "Show the Shared Chat tag", None, &mut s.shared_badge);
+    g.switch(ui, "Show Shared Chat channel pictures", Some("Each message shows the picture of the channel it was sent in."), &mut s.shared_badge);
     g.end(ui);
 
     let mut g = Group::new("Mentions and completion", q);
@@ -297,6 +297,7 @@ fn general(ui: &mut egui::Ui, s: &mut Settings, q: &str) {
     g.choice(ui, "Emote size", &["Small", "Default", "Large"], &mut s.emote_size);
     g.switch(ui, "Enlarge emotes, emoji and badges on hover", None, &mut s.hover_cards);
     g.switch(ui, "Show emoji as color pictures", None, &mut s.twemoji);
+    g.switch(ui, "Show GIFs", Some("GIFs that Tier 2 and 3 subscribers send. Off shows their titles."), &mut s.gifs);
     g.end(ui);
 
     let mut g = Group::new("Visible badges", q);

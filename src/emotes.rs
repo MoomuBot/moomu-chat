@@ -22,7 +22,7 @@ pub struct Emote {
     pub global: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Badge {
     /// Twitch's badge set, like "subscriber" or "moderator".
@@ -30,6 +30,25 @@ pub struct Badge {
     pub src: String,
     pub srcset: String,
     pub title: String,
+    /// The badge's version, like "12" or "3006" for a subscriber badge.
+    pub version: String,
+    /// Months subscribed in all, from Twitch's `badge-info` tag, on a subscriber or founder badge.
+    pub months: Option<u32>,
+}
+
+impl Badge {
+    /// The subscription tier a subscriber badge stands for: versions from 2000 are Tier 2, from
+    /// 3000 Tier 3. A founder badge doesn't say.
+    pub fn tier(&self) -> Option<u8> {
+        if self.set != "subscriber" {
+            return None;
+        }
+        Some(match self.version.parse::<u32>().unwrap_or(0) {
+            3000.. => 3,
+            2000.. => 2,
+            _ => 1,
+        })
+    }
 }
 
 const BTTV_ZERO_WIDTH: &[&str] = &["SoSnowy", "IceCold", "SantaHat", "TopHat", "ReinDeer", "CandyCane", "cvMask", "cvHazmat"];
@@ -182,6 +201,8 @@ pub async fn load_badges(client: &TwitchClient, channel_id: &str) -> HashMap<Str
                         src: one.to_string(),
                         srcset: ver["image_url_2x"].as_str().map(|u| format!("{u} 2x")).unwrap_or_default(),
                         title: ver["title"].as_str().unwrap_or(set_id).to_string(),
+                        version: id.to_string(),
+                        months: None,
                     },
                 );
             }
