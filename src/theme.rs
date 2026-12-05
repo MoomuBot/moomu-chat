@@ -1,4 +1,4 @@
-//! Sylva's look for Chat: the design guide's tokens in light and dark, the Stack Sans type
+//! Sylva's look for Chat: the dashboard's neutral tokens in light and dark, the Stack Sans type
 //! roles, radii, motion timings and the contrast lift for name colours.
 //!
 //! Colours are read through [`p()`] so the whole window can switch theme at runtime.
@@ -44,56 +44,59 @@ const fn rgba(r: u8, g: u8, b: u8, a: f32) -> Color32 {
     Color32::from_rgba_premultiplied(((r as u32 * k) / 255) as u8, ((g as u32 * k) / 255) as u8, ((b as u32 * k) / 255) as u8, k as u8)
 }
 
+// The dashboard's neutral greys (sylva web/src/app.css, Dec 4): white paper in light, the same
+// greys turned down in dark. Colour is kept for what means something: the category hues, the
+// field focus bar and danger.
 pub const LIGHT: Palette = Palette {
     dark: false,
-    paper: rgb(0xf3f0e8),
-    surface: rgb(0xf3f0e8),
-    sunk: rgb(0xe9e5db),
-    raised: rgb(0xfaf8f3),
-    bar: rgb(0xe4e0d6),
-    barh: rgb(0xd9d4c8),
-    barp: rgb(0xcec8ba),
-    line: rgb(0xd4cec2),
-    edge: rgb(0x857d72),
-    ink: rgb(0x1a1617),
-    ink2: rgb(0x3d3638),
-    muted: rgb(0x5f585a),
-    steel: rgb(0xc6d0e0),
-    strip: rgb(0xc6d0e0),
+    paper: rgb(0xffffff),
+    surface: rgb(0xffffff),
+    sunk: rgb(0xf6f7f8),
+    raised: rgb(0xffffff),
+    bar: rgb(0xf1f2f3),
+    barh: rgb(0xe7e8ea),
+    barp: rgb(0xdcdee1),
+    line: rgb(0xe3e5e8),
+    edge: rgb(0x8a8f96),
+    ink: rgb(0x191a1c),
+    ink2: rgb(0x3c3f44),
+    muted: rgb(0x5f646a),
+    steel: rgb(0xe7ebf1),
+    strip: rgb(0xc9d1dc),
     red: rgb(0x6b1424),
     danger: rgb(0x6b1424),
     focusbar: rgb(0xe04100),
-    side: rgb(0xe9e5db),
-    pane: rgb(0xf3f0e8),
-    panel: rgb(0xfaf8f3),
-    shade: rgba(26, 22, 23, 0.16),
-    selection: rgba(0xff, 0x5c, 0x1a, 0.32),
+    side: rgb(0xffffff),
+    pane: rgb(0xffffff),
+    panel: rgb(0xffffff),
+    shade: rgba(25, 26, 28, 0.12),
+    selection: rgba(25, 26, 28, 0.14),
 };
 
 pub const DARK: Palette = Palette {
     dark: true,
-    paper: rgb(0x161213),
-    surface: rgb(0x161213),
-    sunk: rgb(0x110e0f),
-    raised: rgb(0x252021),
-    bar: rgb(0x2b2526),
-    barh: rgb(0x383132),
-    barp: rgb(0x453d3e),
-    line: rgb(0x3d3536),
-    edge: rgb(0x8c827b),
-    ink: rgb(0xf3efe6),
-    ink2: rgb(0xd4ccc1),
-    muted: rgb(0xa99f97),
-    steel: rgb(0x283140),
-    strip: rgb(0x6b7588),
+    paper: rgb(0x141516),
+    surface: rgb(0x141516),
+    sunk: rgb(0x0f1011),
+    raised: rgb(0x1c1d1f),
+    bar: rgb(0x222427),
+    barh: rgb(0x2c2f32),
+    barp: rgb(0x373a3e),
+    line: rgb(0x2a2d30),
+    edge: rgb(0x7d838a),
+    ink: rgb(0xececed),
+    ink2: rgb(0xc7cacd),
+    muted: rgb(0x9b9fa5),
+    steel: rgb(0x232a34),
+    strip: rgb(0x5d6878),
     red: rgb(0x8f1f33),
     danger: rgb(0xff8577),
     focusbar: rgb(0xff5c1a),
-    side: rgb(0x1e191a),
-    pane: rgb(0x161213),
-    panel: rgb(0x252021),
+    side: rgb(0x141516),
+    pane: rgb(0x141516),
+    panel: rgb(0x1c1d1f),
     shade: rgba(0, 0, 0, 0.48),
-    selection: rgba(0xff, 0x5c, 0x1a, 0.32),
+    selection: rgba(236, 236, 237, 0.2),
 };
 
 static IS_DARK: AtomicBool = AtomicBool::new(true);
@@ -114,7 +117,6 @@ pub fn is_dark() -> bool {
 /// The category hues. The same in both themes; only the text colour on paper changes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Hue {
-    Ember,
     Lilac,
     Sun,
     Moss,
@@ -124,7 +126,6 @@ pub enum Hue {
 impl Hue {
     pub const fn bright(self) -> Color32 {
         match self {
-            Hue::Ember => rgb(0xff5c1a),
             Hue::Lilac => rgb(0xf0a3fc),
             Hue::Sun => rgb(0xffcb05),
             Hue::Moss => rgb(0x86ae26),
@@ -133,7 +134,6 @@ impl Hue {
     }
     pub const fn deep(self) -> Color32 {
         match self {
-            Hue::Ember => rgb(0x6b1424),
             Hue::Lilac => rgb(0x5b1c66),
             Hue::Sun => rgb(0x3d2f00),
             Hue::Moss => rgb(0x243402),
@@ -150,8 +150,6 @@ impl Hue {
     }
 }
 
-/// Text on an ember fill.
-pub const ON_EMBER: Color32 = rgb(0x1a1617);
 /// Text on a red fill.
 pub const ON_RED: Color32 = rgb(0xfaf8f3);
 

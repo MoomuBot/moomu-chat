@@ -722,15 +722,7 @@ impl App {
         if !embedded && drag.drag_started_by(egui::PointerButton::Primary) {
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
         }
-        let cy = bar.center().y;
-        let mut x = bar.left() + 16.0;
-        icons::paint_leaf(ui.painter(), Rect::from_min_size(pos2(x, cy - 11.0), vec2(15.0, 22.0)));
-        x += 15.0 + 8.0;
-        let word = ui.painter().layout_no_wrap("Sylva".into(), notch(19.0), c.ink);
-        ui.painter().galley(pos2(x, cy - word.size().y / 2.0), word.clone(), c.ink);
-        x += word.size().x + 8.0;
-        let app = ui.painter().layout_no_wrap("Settings".into(), head(14.0), c.muted);
-        ui.painter().galley(pos2(x, cy - word.size().y / 2.0 + (word.size().y - app.size().y) * 0.62), app, c.muted);
+        super::chrome::brand(ui.painter(), bar.left() + 16.0, bar.center().y, "Settings");
         let xr = Rect::from_min_size(pos2(bar.right() - KEY - 2.0, bar.top() + (bar.height() - KEY) / 2.0), vec2(KEY, KEY));
         if widgets::icon_key(ui, xr, Id::unique("settings-close"), "win-close", 16.0, "Close", Tone::Quiet).clicked() {
             close = true;
@@ -765,17 +757,18 @@ impl App {
                     let pr = Rect::from_center_size(r.center(), vec2(r.width(), 32.0));
                     let t = hover_t(ui.ctx(), id.with("h"), resp.hovered());
                     let fill = if on {
-                        Hue::Ember.bright()
+                        c.barh
                     } else if resp.is_pointer_button_down_on() {
                         c.barp
                     } else {
                         mix(Color32::TRANSPARENT, c.bar, t)
                     };
-                    ui.painter().rect_filled(pr, R_SM, fill);
-                    let ink = if on { ON_EMBER } else { c.ink };
-                    icons::paint(ui.painter(), s.icon(), pos2(pr.left() + 12.0 + 8.0, pr.center().y), 16.0, if on { ON_EMBER } else { c.ink2 });
-                    ui.painter().text(pos2(pr.left() + 12.0 + 16.0 + 8.0, pr.center().y), Align2::LEFT_CENTER, s.title(), theme::text(14.0), ink);
-                    widgets::focus_ring(ui, pr, &resp, R_SM);
+                    ui.painter().rect_filled(pr, R_MD, fill);
+                    let ink = if on { c.ink } else { c.ink2 };
+                    icons::paint(ui.painter(), s.icon(), pos2(pr.left() + 12.0 + 8.0, pr.center().y), 16.0, ink);
+                    let font = if on { theme::text_m(14.0) } else { theme::text(14.0) };
+                    ui.painter().text(pos2(pr.left() + 12.0 + 16.0 + 8.0, pr.center().y), Align2::LEFT_CENTER, s.title(), font, ink);
+                    widgets::focus_ring(ui, pr, &resp, R_MD);
                     if resp.hovered() {
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }

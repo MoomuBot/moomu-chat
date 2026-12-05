@@ -400,7 +400,7 @@ impl App {
         let kresp = ui.interact(key_rect, kid, if offline { Sense::hover() } else { Sense::click() });
         let t = hover_t(&ctx, kid.with("h"), kresp.hovered());
         let fill = if self.picker.open {
-            Hue::Ember.bright()
+            c.barh
         } else if kresp.is_pointer_button_down_on() {
             c.barp
         } else {
@@ -413,7 +413,7 @@ impl App {
             key_fill.center(),
             20.0,
             if self.picker.open {
-                ON_EMBER
+                c.ink
             } else if offline {
                 c.muted
             } else {
@@ -851,14 +851,14 @@ impl App {
                 let on = !searching && tab as usize == i;
                 let ht = hover_t(ctx, tid.with("h"), resp.hovered());
                 let fill = if on {
-                    Hue::Ember.bright()
+                    c.barh
                 } else if resp.is_pointer_button_down_on() {
                     c.barp
                 } else {
                     mix(Color32::TRANSPARENT, c.bar, ht)
                 };
                 painter.rect_filled(tr, R_SM, fill);
-                painter.galley(pos2(tr.left() + 8.0, tr.center().y - g.size().y / 2.0), g, if on { ON_EMBER } else { c.ink });
+                painter.galley(pos2(tr.left() + 8.0, tr.center().y - g.size().y / 2.0), g, if on { c.ink } else { c.ink2 });
                 if resp.hovered() {
                     ctx.set_cursor_icon(CursorIcon::PointingHand);
                 }

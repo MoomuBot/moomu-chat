@@ -87,7 +87,24 @@ const WINDOW: &[(&str, &str)] = &[
     ("win-close", r#"<path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/>"#),
 ];
 
-const LEAF: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="18.364 12 27.273 40"><path d="M32 12c-9 8-13 17-13 25a13 13 0 0 0 26 0c0-8-4-17-13-25z" fill="#ff5c1a"/><path d="M32 22v30M32 38l-7-6M32 44l7-6" stroke="#1a1617" stroke-width="2.6" stroke-linecap="round" fill="none"/></svg>"##;
+/// The leaf: one shape with its veins cut out, so it takes any single colour. Its body runs from
+/// the baseline to the top of the l in the wordmark.
+const LEAF_PATH: &str = "M289.1 -732.4C462.6 -578.2 539.7 -404.7 539.7 -250.6C539.7 -122 442.8 -16 318 -1.6V-102.3L442.8 -209.3Q464.8 -228.1 446 -250.1Q427.2 -272 405.2 -253.2L318 -178.5V-223.5Q321.5 -232.2 318 -240.4V-539.7Q318 -568.6 289.1 -568.6Q260.2 -568.6 260.2 -539.7V-294.1L173 -368.9Q151.1 -387.7 132.2 -365.7Q113.4 -343.8 135.4 -325L260.2 -218V-124.7Q256.7 -116.6 260.2 -107.9V-1.6C135.4 -16 38.5 -122 38.5 -250.6C38.5 -404.7 115.6 -578.2 289.1 -732.4Z";
+/// The Blade wordmark in its small spacing (for 24px type and under), with the 30 degree cut on
+/// the l. Outlines, since the cut l is not in any font.
+const WORD_PATH: &str = "M1088.7 12.7Q1010.1 12.7 943.9 -11.2Q877.8 -35.2 834.1 -84.5Q790.4 -133.8 778.2 -209.5L935.4 -241.2Q939.3 -174.8 977.1 -142.3Q1015 -109.9 1085.3 -109.9Q1131.7 -109.9 1159.3 -122.1Q1186.9 -134.3 1199.1 -154.5Q1211.3 -174.8 1211.3 -199.2Q1211.3 -238.3 1182.2 -259Q1153.2 -279.8 1106.3 -289.1L1035.5 -302.7Q998.9 -309.6 959.8 -321.5Q920.8 -333.5 887.3 -355.7Q853.9 -377.9 833.1 -413.8Q812.4 -449.7 812.4 -503.9Q812.4 -572.8 847.8 -620.1Q883.2 -667.5 943.9 -691.7Q1004.7 -715.8 1081.9 -715.8Q1157.1 -715.8 1216.9 -692.9Q1276.7 -669.9 1315.8 -626.2Q1354.8 -582.5 1367.5 -519.5L1213.2 -487.8Q1208.8 -520 1195.4 -543.7Q1182 -567.4 1156.1 -580.3Q1130.2 -593.3 1087.3 -593.3Q1049.2 -593.3 1023 -583Q996.9 -572.8 983.5 -554.9Q970.1 -537.1 970.1 -513.2Q970.1 -478.5 1003.5 -459.7Q1037 -440.9 1095.6 -429.7L1168.3 -415Q1219.1 -405.3 1266 -382.6Q1312.8 -359.9 1342.6 -317.9Q1372.4 -275.9 1372.4 -208Q1372.4 -136.7 1336.3 -87.4Q1300.1 -38.1 1236.4 -12.7Q1172.7 12.7 1088.7 12.7ZM3073.9 12.7Q3023.6 12.7 2981.2 -5.1Q2938.7 -22.9 2913 -58.1Q2887.4 -93.3 2887.4 -146Q2887.4 -202.6 2920.1 -242.2Q2952.8 -281.7 3015.3 -302.5Q3077.8 -323.2 3166.2 -323.2H3231.6V-340.3Q3231.6 -392.6 3212.6 -418.2Q3193.6 -443.8 3149.6 -443.8Q3107.6 -443.8 3085.4 -421.6Q3063.2 -399.4 3058.3 -358.4L2909.9 -383.8Q2918.2 -427.7 2947.7 -463.1Q2977.3 -498.5 3029.5 -519.5Q3081.7 -540.5 3157.9 -540.5Q3227.7 -540.5 3276.1 -518.3Q3324.4 -496.1 3349.6 -446.3Q3374.7 -396.5 3374.7 -313V-133.8Q3374.7 -117.2 3379.4 -111.8Q3384 -106.4 3399.1 -106.4H3423.1V0H3353.7Q3296.6 0 3267 -28.6Q3248.1 -46.9 3241.3 -75.5Q3229.6 -54.6 3210.4 -35.9Q3188.7 -14.6 3155.5 -1Q3122.3 12.7 3073.9 12.7ZM1508.1 190.4V84H1596.5Q1607.2 84 1612.4 79.6Q1617.5 75.2 1621.9 63.5L1634.7 28.3L1410.9 -527.3H1573.5L1702.4 -124.7L1831.3 -527.3H1993.5L1748.3 103.5Q1729.3 152.3 1695.1 171.4Q1660.9 190.4 1615 190.4ZM2487 0 2287.3 -527.3H2449.9L2573.6 -125L2696.9 -527.3H2859L2660.3 0ZM2170.8 0Q2112.2 0 2080.7 -28.6Q2049.2 -57.1 2049.2 -110.8V-648.4L2194.7 -732.4V-133.8Q2194.7 -117.7 2199.4 -112.1Q2204 -106.4 2219.2 -106.4H2259.7V0ZM3115.9 -86.9Q3150.1 -86.9 3176.5 -102.5Q3202.8 -118.2 3218 -149.7Q3233.1 -181.2 3233.1 -228V-239.3H3171.6Q3119.3 -239.3 3090.3 -225.6Q3061.2 -211.9 3049.5 -192.1Q3037.8 -172.4 3037.8 -153.8Q3037.8 -139.2 3044.9 -123.5Q3052 -107.9 3068.8 -97.4Q3085.6 -86.9 3115.9 -86.9Z";
+
+/// The leaf and the wordmark in their small spacing, as one lockup: units of 1000 per em, the
+/// baseline at 0, the top of the l at -732.4 and the y's tail at 190.4.
+pub const LOGO_W: f32 = 3423.1;
+pub const LOGO_TOP: f32 = 732.4;
+pub const LOGO_H: f32 = 922.9;
+
+fn logo_svg() -> String {
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -{LOGO_TOP} {LOGO_W} {LOGO_H}"><g fill="#fff"><path d="{LEAF_PATH}"/><path d="{WORD_PATH}"/></g></svg>"##
+    )
+}
 
 type Cache = Mutex<HashMap<(String, u32, u32), Option<TextureHandle>>>;
 
@@ -105,8 +122,8 @@ fn stroke_for(size: f32) -> f32 {
 }
 
 fn source(name: &str, size: f32) -> Option<String> {
-    if name == "leaf" {
-        return Some(LEAF.to_string());
+    if name == "logo" {
+        return Some(logo_svg());
     }
     if let Some((_, inner)) = WINDOW.iter().find(|(n, _)| *n == name) {
         return Some(format!(
@@ -155,11 +172,15 @@ pub fn paint(painter: &egui::Painter, name: &str, center: Pos2, size: f32, color
     }
 }
 
-/// The Sylva leaf in its own colours, fitted to `rect`.
-pub fn paint_leaf(painter: &egui::Painter, rect: Rect) {
-    if let Some(tex) = texture(painter.ctx(), "leaf", rect.size()) {
-        painter.image(tex.id(), rect, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+/// The Sylva logo (leaf and wordmark) for `size` point type, in `color`, starting at `left` with
+/// its baseline at `baseline`. Returns its right edge.
+pub fn paint_logo(painter: &egui::Painter, left: f32, baseline: f32, size: f32, color: Color32) -> f32 {
+    let k = size / 1000.0;
+    let rect = Rect::from_min_size(egui::pos2(left, baseline - LOGO_TOP * k), egui::vec2(LOGO_W * k, LOGO_H * k));
+    if let Some(tex) = texture(painter.ctx(), "logo", rect.size()) {
+        painter.image(tex.id(), rect, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), color);
     }
+    rect.right()
 }
 
 #[cfg(test)]
@@ -168,7 +189,7 @@ mod tests {
 
     #[test]
     fn every_icon_draws() {
-        for (name, _) in ICONS.iter().chain(WINDOW.iter()).chain([("leaf", "")].iter()) {
+        for (name, _) in ICONS.iter().chain(WINDOW.iter()).chain([("logo", "")].iter()) {
             let svg = source(name, 16.0).unwrap_or_default();
             let img = rasterise(&svg, 32, 32);
             assert!(img.is_some(), "{name}");
