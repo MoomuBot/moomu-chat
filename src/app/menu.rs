@@ -146,7 +146,7 @@ impl App {
         match picked {
             Some(Act::Copy) => {
                 ctx.copy_text(text);
-                self.toast(ctx, "Copied", false);
+                self.report(ctx, "Copied", false);
                 close = true;
             }
             Some(Act::Reply) => {

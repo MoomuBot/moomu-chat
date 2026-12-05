@@ -268,7 +268,7 @@ fn reset(ui: &mut egui::Ui, id: &str) -> bool {
 fn general(ui: &mut egui::Ui, s: &mut Settings, q: &str) {
     let mut g = Group::new("Window", q);
     g.choice(ui, "Theme", &["Dark", "Light", "System"], &mut s.theme);
-    g.switch(ui, "Reduce motion", Some("Toasts appear without sliding and loading rows don't pulse."), &mut s.reduce_motion);
+    g.switch(ui, "Reduce motion", Some("Title bar notes appear without fading and loading rows don't pulse."), &mut s.reduce_motion);
     g.end(ui);
 
     let mut g = Group::new("Messages", q);
@@ -566,6 +566,10 @@ enum WinAsk {
     PlatformCancel(Platform),
     /// Your own Kick and YouTube chats were joined into your tab, or taken out.
     SyncMerged,
+    /// Sign in to Moomu, stop waiting for the browser, or sign out.
+    MoomuIn,
+    MoomuCancel,
+    MoomuOut,
 }
 
 /// What each platform needs to sign in: where its apps are made, and what to set there.
@@ -705,6 +709,68 @@ impl App {
         }
     }
 
+    /// Moomu: Kick only hands chat to web servers, so your own Kick chat comes in from moomu.live.
+    fn moomu_account(&self, ui: &mut egui::Ui, q: &str, asks: &mut Vec<WinAsk>) {
+        use crate::ui_events::MoomuState;
+        let c = p();
+        let mut g = Group::new("Moomu", q);
+        let (hue, tag_label, title, sub): (Option<Hue>, &str, String, String) = match &self.moomu {
+            MoomuState::Off => (None, "Signed out", "Not signed in".into(), "Sign in to bring your own Kick chat in.".into()),
+            MoomuState::Waiting { code } => (Some(Hue::Lilac), "Waiting", "Finish in your browser".into(), format!("Allow Moomu Chat on the page that opened. It shows {code}.")),
+            MoomuState::On { name, control, live } => (
+                Some(if *live { Hue::Moss } else { Hue::Sun }),
+                if *live { "Connected" } else { "Connecting" },
+                name.clone(),
+                if *control { "Using Moomu Control's sign-in on this computer".into() } else { "Signed in on this computer".into() },
+            ),
+            MoomuState::Failed(why) => (Some(Hue::Sun), "Not connected", "Not signed in".into(), why.clone()),
+        };
+        g.custom(ui, "Moomu account signed in name Kick", |ui| {
+            let w = ui.available_width();
+            let (r, _) = ui.allocate_exact_size(vec2(w, 56.0), Sense::hover());
+            let av = Rect::from_min_size(pos2(r.left(), r.center().y - 16.0), vec2(32.0, 32.0));
+            ui.painter().rect_filled(av, R_SM, c.sunk);
+            icons::paint(ui.painter(), "snout", av.center(), 20.0, c.ink);
+            let tw = widgets::tag_width(ui.painter(), tag_label);
+            let text_w = (w - 32.0 - 16.0 - tw - 16.0).max(40.0);
+            let n = widgets::one_line(ui.painter(), title.clone(), text_m(14.0), c.ink, text_w);
+            ui.painter().galley(pos2(av.right() + 16.0, r.top() + 8.0), n, c.ink);
+            let s = widgets::one_line(ui.painter(), sub.clone(), theme::text(13.0), c.muted, text_w);
+            ui.painter().galley(pos2(av.right() + 16.0, r.top() + 28.0), s, c.muted);
+            widgets::tag(ui.painter(), pos2(r.right() - tw, r.center().y - 12.0), hue, Glyph::Dot, tag_label);
+        });
+        g.end(ui);
+        if !q.is_empty() {
+            return;
+        }
+        ui.add_space(16.0);
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), KEY), Sense::hover());
+        match &self.moomu {
+            MoomuState::Off | MoomuState::Failed(_) => {
+                let label = "Sign in with Moomu";
+                let a = widgets::key_width(ui, label, None);
+                if widgets::key_at(ui, Rect::from_min_size(r.min, vec2(a, KEY)), Id::unique("moomu-in"), label, None, Tone::Primary, true).clicked() {
+                    asks.push(WinAsk::MoomuIn);
+                }
+            }
+            MoomuState::Waiting { .. } => {
+                let a = widgets::key_width(ui, "Cancel", None);
+                if widgets::key_at(ui, Rect::from_min_size(r.min, vec2(a, KEY)), Id::unique("moomu-cancel"), "Cancel", None, Tone::Plain, true).clicked() {
+                    asks.push(WinAsk::MoomuCancel);
+                }
+            }
+            MoomuState::On { .. } => {
+                let a = widgets::key_width(ui, "Sign out", Some("logout"));
+                if widgets::key_at(ui, Rect::from_min_size(r.min, vec2(a, KEY)), Id::unique("moomu-out"), "Sign out", Some("logout"), Tone::QuietDanger, true)
+                    .clicked()
+                {
+                    asks.push(WinAsk::MoomuOut);
+                }
+            }
+        }
+        note(ui, "Kick hands chat only to web servers, so your own Kick chat comes in through moomu.live. Moomu Control's sign-in works here too. Signing out here leaves Moomu Control signed in.");
+    }
+
     /// How Kick and YouTube sit beside Twitch.
     fn platforms(&self, ui: &mut egui::Ui, s: &mut Settings, q: &str, asks: &mut Vec<WinAsk>) {
         let mut g = Group::new("Kick and YouTube", q);
@@ -804,6 +870,7 @@ impl App {
         for plat in [Platform::Kick, Platform::YouTube] {
             self.platform_account(ui, plat, q, asks);
         }
+        self.moomu_account(ui, q, asks);
         self.platforms(ui, s, q, asks);
     }
 
@@ -1049,6 +1116,18 @@ impl App {
                 WinAsk::SyncMerged => {
                     let b = self.backend.clone();
                     self.spawn(async move { b.sync_merged().await });
+                }
+                WinAsk::MoomuIn => {
+                    let b = self.backend.clone();
+                    self.spawn(async move { b.moomu_sign_in().await });
+                }
+                WinAsk::MoomuCancel => {
+                    let b = self.backend.clone();
+                    self.spawn(async move { b.cancel_moomu_sign_in().await });
+                }
+                WinAsk::MoomuOut => {
+                    let b = self.backend.clone();
+                    self.spawn(async move { b.moomu_sign_out().await });
                 }
             }
         }

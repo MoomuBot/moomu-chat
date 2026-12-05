@@ -106,3 +106,35 @@ pub fn desktop_client_id() -> Option<String> {
         Some(t.client_id).filter(|c| !c.is_empty())
     })
 }
+
+/// Moomu Chat's own Moomu sign-in.
+const MOOMU: &str = "moomu-token";
+/// Where Moomu Control keeps its Moomu sign-in (its name from before the rename).
+const DESKTOP_MOOMU: &str = "sylva-token";
+
+/// Where a Moomu sign-in came from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MoomuSource {
+    Chat,
+    Control,
+}
+
+/// The Moomu token to use: Moomu Chat's own, or else Moomu Control's on this computer. Signing
+/// out here leaves an empty entry, so Moomu Control's sign-in isn't picked up again.
+pub fn load_moomu() -> Result<Option<(String, MoomuSource)>, String> {
+    match read(MOOMU)? {
+        Some(t) if t.is_empty() => return Ok(None),
+        Some(t) => return Ok(Some((t, MoomuSource::Chat))),
+        None => {}
+    }
+    Ok(DESKTOP_SERVICES.iter().find_map(|svc| read_raw(svc, DESKTOP_MOOMU).ok().flatten().filter(|t| !t.is_empty())).map(|t| (t, MoomuSource::Control)))
+}
+
+pub fn save_moomu(token: &str) -> Result<(), String> {
+    write(MOOMU, token)
+}
+
+/// Signs out of Moomu here. Moomu Control's own sign-in stays as it is.
+pub fn clear_moomu() -> Result<(), String> {
+    write(MOOMU, "")
+}

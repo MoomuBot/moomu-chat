@@ -5,6 +5,7 @@ use super::*;
 
 /// The logo (Snout mark and moomu wordmark, both in ink) at 19 point type, then `name` in muted on
 /// the same baseline: the left of every title bar. The logo sits centred on `cy` by its mark.
+/// Returns where the name ends.
 pub(super) fn brand(painter: &egui::Painter, left: f32, cy: f32, name: &str) {
     let c = p();
     let size = 19.0;
@@ -45,7 +46,12 @@ impl App {
         } else if drag.drag_started_by(egui::PointerButton::Primary) {
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
         }
-        brand(&painter, rect.left() + 16.0, rect.center().y, "Chat");
+        // While the status line has something to say it takes the place of the logo and the app
+        // name, so it has room in a narrow window.
+        let speaking = self.speaking(&ctx);
+        if !speaking {
+            brand(&painter, rect.left() + 16.0, rect.center().y, "Chat");
+        }
 
         let key = |i: f32| Rect::from_min_size(pos2(rect.right() - KEY * (i + 1.0), rect.top() + (rect.height() - KEY) / 2.0), vec2(KEY, KEY));
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
@@ -58,17 +64,21 @@ impl App {
         if self.win_key(ui, key(2.0), "win-min", false, "Minimize").clicked() {
             ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
         }
+        // The bell and the status line: the one place the app speaks up (see notices.rs).
+        let bell = key(3.0).translate(vec2(-8.0, 0.0));
+        self.bell(ui, bell);
+        self.status_line(&ctx, &painter, rect.left() + 16.0, bell.left() - 8.0, rect.center().y);
+        self.notices_panel(&ctx, bell);
     }
 
     /// The chat tabs on the left; Keep on top and Settings on the right.
     pub(super) fn channel_row(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let ctx = ui.ctx().clone();
-        let painter = ui.painter().clone();
         let cy = rect.center().y;
         // Keys from the right, 8 in from the edge.
         let cog = Rect::from_min_size(pos2(rect.right() - 8.0 - KEY, cy - KEY / 2.0), vec2(KEY, KEY));
         let pin = cog.translate(vec2(-KEY, 0.0));
-        let label = if self.update.is_some() { "Settings, update ready" } else { "Settings" };
+        let label = "Settings";
         if widgets::icon_key(
             ui,
             cog,
@@ -81,9 +91,6 @@ impl App {
         .clicked()
         {
             self.toggle_settings();
-        }
-        if self.update.is_some() {
-            painter.circle_filled(pos2(cog.right() - 8.0 - 4.0, cog.top() + 8.0 + 4.0), 4.0, Hue::Moss.text());
         }
         let pin_tip = if self.pinned { "Stop keeping on top" } else { "Keep on top" };
         let pin_tone = if self.pinned { Tone::Toggle(true) } else { Tone::Quiet };

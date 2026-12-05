@@ -56,6 +56,7 @@ const ICONS: &[(&str, &str)] = &[
     ("up", r#"<path d="M6 15l6-6 6 6"/>"#),
     ("dl", r#"<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>"#),
     ("warn", r#"<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17h.01"/>"#),
+    ("bell", r#"<path d="M6 16v-5a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 21h4"/>"#),
     ("info", r#"<circle cx="12" cy="12" r="8"/><path d="M12 11v5M12 8h.01"/>"#),
     ("alert", r#"<circle cx="12" cy="12" r="8"/><path d="M12 8v5M12 16h.01"/>"#),
     ("link", r#"<path d="M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1"/><path d="M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1"/>"#),
@@ -130,6 +131,9 @@ fn source(name: &str, size: f32) -> Option<String> {
     if name == "logo" {
         return Some(logo_svg());
     }
+    if name == "snout" {
+        return Some(format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-8 -867 948 948"><path fill="#fff" d="{MARK_PATH}"/></svg>"##));
+    }
     if let Some((_, inner)) = WINDOW.iter().find(|(n, _)| *n == name) {
         return Some(format!(
             r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#fff" stroke-width="1.75" stroke-linecap="square">{inner}</svg>"##
@@ -194,7 +198,7 @@ mod tests {
 
     #[test]
     fn every_icon_draws() {
-        for (name, _) in ICONS.iter().chain(WINDOW.iter()).chain([("logo", "")].iter()) {
+        for (name, _) in ICONS.iter().chain(WINDOW.iter()).chain([("logo", ""), ("snout", "")].iter()) {
             let svg = source(name, 16.0).unwrap_or_default();
             let img = rasterise(&svg, 32, 32);
             assert!(img.is_some(), "{name}");

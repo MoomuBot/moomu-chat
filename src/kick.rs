@@ -2,8 +2,8 @@
 //! deleting and bans.
 //!
 //! Kick delivers chat only as webhooks to a web server (`chat.message.sent`), so Moomu Chat
-//! can't read Kick chat by itself. [`webhook`] turns those payloads into chat lines for when
-//! Moomu relays them.
+//! can't read Kick chat by itself. Moomu (moomu.live) takes those webhooks and relays your own
+//! channel's to the app; [`webhook`] turns them into chat lines.
 
 use crate::lines::{self, ChatEvent, Part};
 use crate::oauth::{Account, ApiError, Provider};
@@ -106,13 +106,13 @@ pub async fn open(notify: &Notify, acct: &Account, key: &str, route: &str, merge
     let shared = Arc::new(Shared { broadcaster_id: ch.broadcaster_id.clone(), own, moderator: AtomicBool::new(own), users: Mutex::new(HashMap::new()) });
     let say = |text: &str| notify(Ui::Chat { channel: route.into(), batch: vec![ChatEvent::Sys { text: text.into() }] });
     if merged {
-        say("Messages you send here also go to your Kick chat. Kick only hands chat to web servers, so Kick lines show here once Moomu relays them.");
+        say("Your Kick chat is in this tab, and messages you send here also go there. Kick lines come in through Moomu: sign in under Settings, Account, Moomu if they don't show.");
     } else {
         notify(Ui::Joined { channel: route.into(), id: ch.broadcaster_id.clone(), name: ch.slug.clone() });
         notify(Ui::Role { channel: route.into(), moderator: own, broadcaster: own });
         notify(Ui::ChatReady { channel: route.into() });
         notify(Ui::OnAir { checked: vec![route.into()], live: if ch.live { vec![route.into()] } else { Vec::new() } });
-        say("You can send and moderate here. Kick only hands chat to web servers, so Kick lines show here once Moomu relays them.");
+        say(if own { "You can send and moderate here. Kick lines come in through Moomu: sign in under Settings, Account, Moomu if they don't show." } else { "You can send here. Kick only hands chat to web servers, so Moomu Chat shows lines from your own Kick channel only." });
     }
     Ok(Session { shared })
 }
@@ -299,7 +299,6 @@ pub fn webhook(kind: &str, v: &Value, me: &str) -> Vec<ChatEvent> {
 }
 
 /// Keeps who a relayed line came from, so moderation can name them to Kick.
-#[allow(dead_code)] // used once Moomu relays Kick chat to the app
 pub fn remember(shared: &Shared, v: &Value) {
     let s = &v["sender"];
     if let (Some(name), id) = (s["username"].as_str(), id_str(&s["user_id"])) {

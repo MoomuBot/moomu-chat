@@ -179,7 +179,7 @@ impl Backend {
             oauth::revoke(a.http(), provider(p), &t).await;
         }
         if let Err(e) = secrets::clear_platform(service(p), Some(&t)) {
-            self.toast(e, true);
+            self.note(e, true);
         }
         self.tell_account(p, AccountState::Off, &t);
     }
@@ -190,7 +190,7 @@ impl Backend {
     }
 
     /// Your own Twitch login, when signed in.
-    async fn own_login(&self) -> Option<String> {
+    pub(super) async fn own_login(&self) -> Option<String> {
         if self.demo.load(Ordering::Relaxed) {
             return Some("haruxee".into());
         }

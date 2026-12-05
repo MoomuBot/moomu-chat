@@ -574,7 +574,7 @@ impl App {
                 self.join_box.open = true;
                 self.join_box.focus = true;
             } else if let Err(e) = self.join_channel(&mine) {
-                self.toast(ui.ctx(), e, true);
+                self.report(ui.ctx(), e, true);
             }
         }
     }

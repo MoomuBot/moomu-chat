@@ -771,7 +771,7 @@ impl App {
             }
             crate::settings::set(prefs);
             self.composer.clear();
-            self.toast(ctx, if block { format!("Blocked {name}") } else { format!("Unblocked {name}") }, false);
+            self.report(ctx, if block { format!("Blocked {name}") } else { format!("Unblocked {name}") }, false);
         } else if !text.is_empty() {
             self.sent.push(text.clone());
             if self.sent.len() > 50 {

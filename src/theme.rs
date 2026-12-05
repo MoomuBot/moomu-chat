@@ -23,7 +23,6 @@ pub struct Palette {
     pub ink2: Color32,
     pub muted: Color32,
     pub steel: Color32,
-    pub strip: Color32,
     pub red: Color32,
     pub danger: Color32,
     pub focusbar: Color32,
@@ -62,7 +61,6 @@ pub const LIGHT: Palette = Palette {
     ink2: rgb(0x3c3f44),
     muted: rgb(0x5f646a),
     steel: rgb(0xe7ebf1),
-    strip: rgb(0xc9d1dc),
     red: rgb(0x6b1424),
     danger: rgb(0x6b1424),
     focusbar: rgb(0xe04100),
@@ -88,7 +86,6 @@ pub const DARK: Palette = Palette {
     ink2: rgb(0xc7cacd),
     muted: rgb(0x9b9fa5),
     steel: rgb(0x232a34),
-    strip: rgb(0x5d6878),
     red: rgb(0x8f1f33),
     danger: rgb(0xff8577),
     focusbar: rgb(0xff5c1a),
@@ -164,7 +161,6 @@ pub const KEY: f32 = 44.0;
 
 // Motion.
 pub const COLOR_TIME: f32 = 0.12;
-pub const TOAST_TIME: f32 = 0.18;
 
 static REDUCE_MOTION: AtomicBool = AtomicBool::new(false);
 
@@ -208,7 +204,7 @@ pub fn text_sb(size: f32) -> FontId {
 pub fn head(size: f32) -> FontId {
     FontId::new(size, fam("head-400"))
 }
-/// Stack Sans Headline 500: titles and toasts.
+/// Stack Sans Headline 500: titles and notices.
 pub fn head_m(size: f32) -> FontId {
     FontId::new(size, fam("head-500"))
 }

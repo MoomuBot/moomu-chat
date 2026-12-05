@@ -1,6 +1,7 @@
 //! Sign-in, chat start and stop, sending and moderation. The window calls these on the tokio
 //! runtime and gets results back as [`Ui`] events.
 
+mod moomu;
 mod platforms;
 
 use crate::chat::{self, Session as ChatSession};
@@ -37,6 +38,9 @@ pub struct Backend {
     yt_chats: Mutex<HashMap<String, crate::youtube::Session>>,
     /// Kick chats, keyed the same way.
     kick_chats: Mutex<HashMap<String, crate::kick::Session>>,
+    /// Moomu's live feed while it runs, and a Moomu sign-in waiting on the browser.
+    moomu_feed: Mutex<Option<CancellationToken>>,
+    moomu_login: Mutex<Option<CancellationToken>>,
 }
 
 /// One row of Twitch's subscriber list, or nothing when they don't subscribe.
@@ -94,11 +98,13 @@ impl Backend {
             platform_login: Mutex::new(HashMap::new()),
             yt_chats: Mutex::new(HashMap::new()),
             kick_chats: Mutex::new(HashMap::new()),
+            moomu_feed: Mutex::new(None),
+            moomu_login: Mutex::new(None),
         })
     }
 
-    pub fn toast(&self, text: impl Into<String>, bad: bool) {
-        (self.notify)(Ui::Toast { text: text.into(), bad });
+    pub fn note(&self, text: impl Into<String>, bad: bool) {
+        (self.notify)(Ui::Note { text: text.into(), bad });
     }
 
     async fn client(&self) -> CmdResult<Arc<TwitchClient>> {
@@ -196,11 +202,15 @@ impl Backend {
     }
 
     /// On launch: use the saved sign-in, or show the sign-in screen.
-    pub async fn restore(&self) {
+    pub async fn restore(self: &Arc<Self>) {
         self.restore_platforms().await;
         if std::env::var_os("MOOMU_CHAT_DEMO").is_some() {
+            self.tell_moomu(crate::ui_events::MoomuState::On { name: "haruxee".into(), control: false, live: true });
             return self.demo();
         }
+        // Moomu can be slow to answer; Twitch doesn't wait for it.
+        let b = Arc::clone(self);
+        tokio::spawn(async move { b.restore_moomu().await });
         match secrets::load_twitch() {
             Ok(Some(tokens)) => match client_for(tokens, self.notify.clone()) {
                 Ok(c) => {
@@ -208,10 +218,10 @@ impl Backend {
                     self.start_chat().await;
                     return;
                 }
-                Err(e) => self.toast(e, true),
+                Err(e) => self.note(e, true),
             },
             Ok(None) => {}
-            Err(e) => self.toast(e, true),
+            Err(e) => self.note(e, true),
         }
         (self.notify)(Ui::SignedOut { suggested_client_id: secrets::desktop_client_id() });
     }
@@ -241,6 +251,11 @@ impl Backend {
             ];
             chat(lines.iter().filter_map(|l| irc::parse(l)).map(|m| lines::message(&m, false, "haruxee", &HashMap::new(), &HashMap::new())).collect());
             return;
+        }
+        // MOOMU_CHAT_DEMO_SHOWCASE=1: a calmer sample for pictures of the app, with Twitch,
+        // YouTube and Kick lines side by side and one poll.
+        if own && std::env::var_os("MOOMU_CHAT_DEMO_SHOWCASE").is_some() {
+            return self.demo_showcase(channel);
         }
         let samples = [
             "@badges=broadcaster/1;color=#0000FF;display-name=Haruxee;emotes=25:6-10;id=a1;tmi-sent-ts=1700000000000 :haruxee!h@h PRIVMSG #haruxee :hello Kappa welcome in",
@@ -280,6 +295,17 @@ impl Backend {
         }
         chat(batch);
         self.demo_platform(channel, true);
+        // MOOMU_CHAT_DEMO_NOTICES=1 fills the bell and the status line; =open also opens the list.
+        if own && std::env::var_os("MOOMU_CHAT_DEMO_NOTICES").is_some() {
+            (self.notify)(Ui::UpdateReady("0.14.0".into()));
+            (self.notify)(Ui::Account {
+                platform: crate::platform::Platform::Kick,
+                state: crate::ui_events::AccountState::Failed("Kick ended the sign-in. Sign in again.".into()),
+                client_id: String::new(),
+                has_secret: false,
+            });
+            (self.notify)(Ui::Note { text: "Timed out spammer for 10 minutes".into(), bad: false });
+        }
         if std::env::var_os("MOOMU_CHAT_DEMO_FLOOD").is_some() {
             let notify = self.notify.clone();
             let channel = channel.to_string();
@@ -332,6 +358,57 @@ impl Backend {
             if let Some(l) = from_notification(kind, &e, "1") {
                 (self.notify)(Ui::Live { channel: channel.to_string(), live: l });
             }
+        }
+    }
+
+    fn demo_showcase(&self, channel: &str) {
+        use crate::{irc, kick, lines, youtube};
+        // Every sample chatter is new this stream; flagging them all would bury the picture.
+        let mut prefs = (*crate::settings::get()).clone();
+        prefs.hl_first_stream = false;
+        crate::settings::set(prefs);
+        let mut batch = Vec::new();
+        let tw = |name: &str, color: &str, tags: &str, text: &str, n: usize| {
+            let line = format!("@badges={tags};color={color};display-name={name};id=s{n} :{l}!x@x PRIVMSG #haruxee :{text}", l = name.to_lowercase());
+            irc::parse(&line).map(|m| lines::message(&m, false, "haruxee", &HashMap::new(), &HashMap::new()))
+        };
+        let me = youtube::Me { channel_id: "UCdemo".into(), handle: "haruxee".into(), name: "Haruxee".into() };
+        let now = chrono::Utc::now().to_rfc3339();
+        let yt = |id: &str, name: &str, text: &str| {
+            let v = serde_json::json!({"id": id, "snippet": {"type": "textMessageEvent", "publishedAt": now, "displayMessage": text,
+                "textMessageDetails": {"messageText": text}}, "authorDetails": {"channelId": format!("UCsample{id}"), "displayName": name}});
+            youtube::item(&v, &me, false)
+        };
+        let kk = |id: &str, uid: u64, name: &str, color: &str, text: &str| {
+            let v = serde_json::json!({"message_id": id, "content": text, "created_at": now,
+                "sender": {"user_id": uid, "username": name, "identity": {"username_color": color, "badges": []}}});
+            kick::webhook("chat.message.sent", &v, "haruxee")
+        };
+        batch.extend(tw("Haruxee", "#8B7CF6", "broadcaster/1", "welcome in everyone, ranked grind tonight", 1));
+        batch.extend(yt("y1", "MapleRun", "just got here, what rank are we at?"));
+        batch.extend(kk("k1", 11, "fernlight", "#53FC18", "that last round was so clean"));
+        batch.extend(tw("pixelbloom", "#FF7F50", "", "first time catching you live, love the new overlays", 2).map(|mut e| {
+            if let lines::ChatEvent::Msg { first, .. } = &mut e {
+                *first = true;
+            }
+            e
+        }));
+        if let Some(m) = irc::parse("@display-name=Juniper;login=juniper;system-msg=Juniper\\ssubscribed\\sfor\\s6\\smonths!;id=s3;color=#2E8B57 :tmi.twitch.tv USERNOTICE #haruxee :here every week") {
+            batch.push(lines::event(&m, false, &HashMap::new(), &HashMap::new()));
+        }
+        batch.extend(tw("Hypeman", "#FF4A4A", "", "@haruxee that clutch was unreal", 4));
+        let sc = serde_json::json!({"id": "y2", "snippet": {"type": "superChatEvent", "publishedAt": now, "displayMessage": "$10.00 from Sunny: for the next energy drink",
+            "superChatDetails": {"amountDisplayString": "$10.00", "userComment": "for the next energy drink", "tier": 3}},
+            "authorDetails": {"channelId": "UCsampley2", "displayName": "Sunny"}});
+        batch.extend(youtube::item(&sc, &me, false));
+        batch.extend(kk("k2", 12, "stormcrow", "#4FC3F7", "gg chat, see you next round"));
+        batch.extend(tw("quietfox", "#9ACD32", "", "lurking from work, have a good stream", 5));
+        batch.extend(yt("y3", "MapleRun", "the poll is so close haha"));
+        (self.notify)(Ui::Chat { channel: channel.to_string(), batch });
+        let poll = serde_json::json!({"id": "po", "title": "Next game?", "ends_at": (chrono::Utc::now() + chrono::Duration::seconds(84)).to_rfc3339(),
+            "choices": [{"title": "Hollow Knight", "votes": 18}, {"title": "Celeste", "votes": 27}, {"title": "Outer Wilds", "votes": 9}]});
+        if let Some(l) = crate::live::from_notification("channel.poll.progress", &poll, "1") {
+            (self.notify)(Ui::Live { channel: channel.to_string(), live: l });
         }
     }
 
@@ -409,7 +486,7 @@ impl Backend {
         self.clear_platform_chats().await;
         *self.twitch.write().await = None;
         if let Err(e) = secrets::clear_twitch() {
-            self.toast(e, true);
+            self.note(e, true);
         }
         (self.notify)(Ui::SignedOut { suggested_client_id: secrets::desktop_client_id() });
     }
@@ -762,7 +839,7 @@ const UPDATE_PUBKEY: &str =
 /// became Moomu Chat; GitHub sends the old address on to the new one, and it is kept second so
 /// updates still arrive if the new name ever doesn't answer.
 const UPDATE_URLS: [&str; 2] = [
-    "https://github.com/SylvaBot/moomu-chat/releases/latest/download/latest.json",
+    "https://github.com/MoomuBot/moomu-chat/releases/latest/download/latest.json",
     "https://github.com/SylvaBot/sylva-chat/releases/latest/download/latest.json",
 ];
 
@@ -810,7 +887,7 @@ impl Backend {
     /// Downloads and installs the newest version. On Windows the installer closes Moomu Chat
     /// and opens the new one.
     pub async fn install_update(&self) {
-        self.toast("Downloading the update. Moomu Chat restarts by itself.", false);
+        self.note("Downloading the update. Moomu Chat restarts by itself.", false);
         let result = tokio::task::spawn_blocking(|| -> Result<(), String> {
             let update = cargo_packager_updater::check_update(current_version(), updater_config())
                 .map_err(|e| e.to_string())?
@@ -826,8 +903,8 @@ impl Backend {
                 }
                 std::process::exit(0);
             }
-            Ok(Err(e)) => self.toast(format!("The update did not install: {e}"), true),
-            Err(e) => self.toast(format!("The update did not install: {e}"), true),
+            Ok(Err(e)) => self.note(format!("The update did not install: {e}"), true),
+            Err(e) => self.note(format!("The update did not install: {e}"), true),
         }
     }
 }
