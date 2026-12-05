@@ -70,6 +70,17 @@ jobs:
           mkdir -p target/release
           exe=sylva-chat; [ "$RUNNER_OS" = Windows ] && exe=sylva-chat.exe
           cp "target/${{ matrix.target }}/release/$exe" "target/release/$exe"
+      - name: Fetch AppImage's AppRun readable by everyone
+        if: runner.os == 'Linux'
+        # cargo-packager saves AppRun as 0764, which the runner's umask turns into 0744, and
+        # appimagetool now refuses an AppRun that other users can't run. It only downloads
+        # AppRun when it's missing, so put it in its cache first with 0755.
+        run: |
+          d="$HOME/.cache/.cargo-packager/AppImage"
+          mkdir -p "$d"
+          curl --proto '=https' --tlsv1.2 --retry 5 --fail --location --silent --show-error \
+            -o "$d/AppRun-x86_64" https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
+          chmod 755 "$d/AppRun-x86_64"
       - name: Package
         shell: bash
         run: cargo packager --release --formats ${{ matrix.formats }}
