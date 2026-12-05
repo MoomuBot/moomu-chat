@@ -3,6 +3,18 @@
 use super::widgets::{self, Tone};
 use super::*;
 
+/// The logo (leaf and Blade wordmark, both in ink) at 19 point type, then `name` in muted on
+/// the same baseline: the left of every title bar. The logo sits centred on `cy` by its capitals.
+pub(super) fn brand(painter: &egui::Painter, left: f32, cy: f32, name: &str) {
+    let c = p();
+    let size = 19.0;
+    let baseline = (cy + icons::LOGO_TOP * size / 1000.0 / 2.0).round();
+    let right = icons::paint_logo(painter, left, baseline, size, c.ink);
+    let g = painter.layout_no_wrap(name.to_string(), head(14.0), c.muted);
+    let first = g.rows.first().map_or(g.size().y * 0.8, |r| r.pos.y + r.row.glyphs.first().map_or(g.size().y * 0.8, |gl| gl.pos.y));
+    painter.galley(pos2(right + 8.0, baseline - first), g, c.muted);
+}
+
 impl App {
     /// Minimise, maximise and close: 44 point keys with 16 point glyphs, no fill until hovered.
     /// Close hovers to ink with a paper glyph.
@@ -25,7 +37,6 @@ impl App {
 
     pub(super) fn titlebar(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let ctx = ui.ctx().clone();
-        let c = p();
         let painter = ui.painter().clone();
         let drag = ui.interact(rect, Id::unique("titlebar"), Sense::click_and_drag());
         if drag.double_clicked() {
@@ -34,16 +45,7 @@ impl App {
         } else if drag.drag_started_by(egui::PointerButton::Primary) {
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
         }
-        let cy = rect.center().y;
-        let mut x = rect.left() + 16.0;
-        icons::paint_leaf(&painter, Rect::from_min_size(pos2(x, cy - 11.0), vec2(15.0, 22.0)));
-        x += 15.0 + 8.0;
-        let word = painter.layout_no_wrap("Sylva".into(), notch(19.0), c.ink);
-        painter.galley(pos2(x, cy - word.size().y / 2.0), word.clone(), c.ink);
-        x += word.size().x + 8.0;
-        let app = painter.layout_no_wrap("Chat".into(), head(14.0), c.muted);
-        // Sit "Chat" on the wordmark's baseline.
-        painter.galley(pos2(x, cy - word.size().y / 2.0 + (word.size().y - app.size().y) * 0.62), app, c.muted);
+        brand(&painter, rect.left() + 16.0, rect.center().y, "Chat");
 
         let key = |i: f32| Rect::from_min_size(pos2(rect.right() - KEY * (i + 1.0), rect.top() + (rect.height() - KEY) / 2.0), vec2(KEY, KEY));
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));

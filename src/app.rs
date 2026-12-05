@@ -915,6 +915,12 @@ const RECENT_KEY: &str = "recent-emotes";
 
 /// Whether the window draws dark: the setting, or the system's when it follows the system.
 fn wants_dark(ctx: &egui::Context, theme_setting: u8) -> bool {
+    // The sample chat can be shown in either theme for checking the look (SYLVA_CHAT_DEMO_THEME=light).
+    if std::env::var_os("SYLVA_CHAT_DEMO").is_some() {
+        if let Ok(t) = std::env::var("SYLVA_CHAT_DEMO_THEME") {
+            return t != "light";
+        }
+    }
     match theme_setting {
         0 => true,
         1 => false,
@@ -1966,6 +1972,8 @@ impl eframe::App for App {
             Screen::Chat => {
                 let row = Rect::from_min_size(below.min, vec2(below.width(), CHANNEL_ROW));
                 self.channel_row(ui, row);
+                // One hairline closes the frame: the title bar and the tabs above it, chat below.
+                ui.painter().hline(row.x_range(), row.bottom() - 0.5, Stroke::new(1.0, c.line));
                 let rest = Rect::from_min_max(pos2(below.left(), row.bottom()), below.max);
                 self.chat(ui, rest);
             }

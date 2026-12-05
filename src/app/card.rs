@@ -142,15 +142,7 @@ impl App {
         if !embedded && drag.drag_started_by(egui::PointerButton::Primary) {
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
         }
-        let cy = bar.center().y;
-        let mut x = bar.left() + 16.0;
-        icons::paint_leaf(ui.painter(), Rect::from_min_size(pos2(x, cy - 11.0), vec2(15.0, 22.0)));
-        x += 15.0 + 8.0;
-        let word = ui.painter().layout_no_wrap("Sylva".into(), notch(19.0), c.ink);
-        ui.painter().galley(pos2(x, cy - word.size().y / 2.0), word.clone(), c.ink);
-        x += word.size().x + 8.0;
-        let app = ui.painter().layout_no_wrap("Viewer card".into(), head(14.0), c.muted);
-        ui.painter().galley(pos2(x, cy - word.size().y / 2.0 + (word.size().y - app.size().y) * 0.62), app, c.muted);
+        super::chrome::brand(ui.painter(), bar.left() + 16.0, bar.center().y, "Viewer card");
         let xr = Rect::from_min_size(pos2(bar.right() - KEY - 2.0, bar.top() + (bar.height() - KEY) / 2.0), vec2(KEY, KEY));
         if widgets::icon_key(ui, xr, Id::unique("card-close"), "win-close", 16.0, "Close", Tone::Quiet).clicked() {
             asks.push(Ask::Close);

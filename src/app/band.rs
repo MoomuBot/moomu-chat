@@ -599,6 +599,8 @@ impl App {
                 ui.add_space(8.0);
             });
         });
+        // A hairline where the band meets chat, so a band that scrolls never runs into the rows.
+        painter.hline(band.x_range(), band.bottom() - 0.5, Stroke::new(1.0, c.line));
         if let Some(k) = toggle {
             self.room_mut().live.touched.insert(k.clone());
             let now_folded = items.iter().position(|i| i.key == k).is_some_and(|i| folded[i]);

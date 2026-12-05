@@ -123,22 +123,23 @@ pub struct TabMenu {
     pub at: Pos2,
 }
 
-/// A tab is a tag: a 24 square, then its label. Tags sit 8 apart.
-const TAB_SQ: f32 = 24.0;
-const TAB_GAP: f32 = 8.0;
+/// A tab is a 32 tall pill: a dot for where the stream stands, then the channel's name. The open
+/// tab is the soft grey pill the dashboard's sidebar uses. Tabs sit 4 apart.
+const TAB_H: f32 = 32.0;
+const TAB_GAP: f32 = 4.0;
 const JOIN_W: f32 = 288.0;
 
-/// A tab's square and the word for it, as Sylva Control's channel tag: lilac while joining,
-/// blue while the channel streams, red while it doesn't, and neutral until Twitch has said.
-fn tab_state(room: &Room) -> (Color32, Color32, &'static str) {
+/// A tab's dot and the word for it: lilac while joining, blue while the channel streams, grey
+/// while it doesn't, and a faint grey until Twitch has said.
+fn tab_state(room: &Room) -> (Color32, &'static str) {
     let c = p();
     if room.loading {
-        return (Hue::Lilac.bright(), Hue::Lilac.deep(), "Joining");
+        return (Hue::Lilac.text(), "Joining");
     }
     match room.on_air {
-        Some(true) => (Hue::Blue.bright(), Hue::Blue.deep(), "Live"),
-        Some(false) => (c.red, ON_RED, "Offline"),
-        None => (c.barh, c.muted, ""),
+        Some(true) => (Hue::Blue.text(), "Live"),
+        Some(false) => (c.edge, "Offline"),
+        None => (c.barp, ""),
     }
 }
 
@@ -257,14 +258,16 @@ impl App {
         let join = Rect::from_min_size(pos2(keys_left - KEY, cy - KEY / 2.0), vec2(KEY, KEY));
         let strip = Rect::from_min_max(pos2(rect.left() + 8.0, rect.top()), pos2(join.left(), rect.bottom()));
         let painter = ui.painter_at(strip);
-        let font = head(14.0);
+        // Every tab is measured in the open tab's weight, so opening one never moves the others.
         let widths: Vec<(Arc<Galley>, f32)> = self
             .rooms
             .iter()
-            .map(|r| {
-                let g = widgets::one_line(&painter, r.name.clone(), font.clone(), c.ink, 192.0);
+            .enumerate()
+            .map(|(i, r)| {
+                let wide = widgets::one_line(&painter, r.name.clone(), text_m(14.0), c.ink, 192.0);
+                let g = if i == self.active { wide.clone() } else { widgets::one_line(&painter, r.name.clone(), theme::text(14.0), c.ink, 192.0) };
                 let dot: f32 = if prefs.unread_dots { 8.0 + 8.0 } else { 0.0 };
-                (g.clone(), TAB_SQ + 8.0 + g.size().x + dot + 8.0)
+                (g, 8.0 + 8.0 + 8.0 + wide.size().x + dot + 12.0)
             })
             .collect();
         let total: f32 = widths.iter().map(|w| w.1).sum::<f32>() + TAB_GAP * widths.len().saturating_sub(1) as f32;
@@ -295,39 +298,34 @@ impl App {
         let mut act: Option<TabAct> = None;
         let mut x = strip.left() + 8.0 - off;
         for (i, (room, (g, w))) in self.rooms.iter().zip(widths.iter()).enumerate() {
-            let r = Rect::from_min_size(pos2(x, cy - TAB_SQ / 2.0), vec2(*w, TAB_SQ));
+            let r = Rect::from_min_size(pos2(x, cy - TAB_H / 2.0), vec2(*w, TAB_H));
             x += w + TAB_GAP;
             if r.right() < strip.left() || r.left() > strip.right() {
                 continue;
             }
-            let hit = r.expand2(vec2(TAB_GAP / 2.0, (KEY - TAB_SQ) / 2.0)).intersect(strip);
+            let hit = r.expand2(vec2(TAB_GAP / 2.0, (KEY - TAB_H) / 2.0)).intersect(strip);
             let id = Id::unique(("tab", room.login.as_str()));
             let resp = ui.interact(hit, id, Sense::click());
             let on = i == self.active;
             let t = hover_t(&ctx, id.with("h"), resp.hovered());
-            // A tag, as in Sylva Control: the square says where the stream stands, the label
-            // names the channel. The open tab's label is filled; the others fill on hover.
-            let (sq_fill, sq_dot, state) = tab_state(room);
-            let sq = Rect::from_min_size(r.min, vec2(TAB_SQ, TAB_SQ));
-            painter.rect_filled(sq, CornerRadius { nw: 4, sw: 4, ne: 0, se: 0 }, sq_fill);
-            painter.circle_filled(sq.center(), 4.0, sq_dot);
-            let label = Rect::from_min_max(pos2(sq.right(), r.top()), r.max);
+            let (dot_fill, state) = tab_state(room);
             let fill = if resp.is_pointer_button_down_on() {
                 c.barp
             } else if on {
-                c.bar
+                c.barh
             } else {
                 mix(Color32::TRANSPARENT, c.bar, t)
             };
-            painter.rect_filled(label, CornerRadius { nw: 0, sw: 0, ne: 4, se: 4 }, fill);
+            painter.rect_filled(r, R_MD, fill);
+            painter.circle_filled(pos2(r.left() + 8.0 + 4.0, cy), 4.0, dot_fill);
             let ink = if on || room.unread > 0 || room.mentioned { c.ink } else { c.ink2 };
-            painter.galley(pos2(label.left() + 8.0, label.center().y - g.size().y / 2.0), g.clone(), ink);
+            painter.galley(pos2(r.left() + 8.0 + 8.0 + 8.0, cy - g.size().y / 2.0), g.clone(), ink);
             if prefs.unread_dots && !on && (room.unread > 0 || room.mentioned) {
-                let dot = pos2(label.right() - 8.0 - 4.0, label.center().y);
+                let dot = pos2(r.right() - 12.0 - 4.0, cy);
                 painter.circle_filled(dot, 4.0, if room.mentioned { c.danger } else { c.muted });
             }
             if resp.has_focus() {
-                painter.rect_stroke(r.expand(2.0), R_SM + 2, Stroke::new(2.0, c.ink), egui::StrokeKind::Outside);
+                painter.rect_stroke(r.expand(2.0), R_MD + 2, Stroke::new(2.0, c.ink), egui::StrokeKind::Outside);
             }
             let mut tip = room.name.clone();
             if !state.is_empty() {

@@ -19,7 +19,7 @@ pub enum Tone {
     Danger,
     /// No fill until hovered, danger text.
     QuietDanger,
-    /// Ember while on, plain while off.
+    /// The soft grey pill while on, plain while off.
     Toggle(bool),
 }
 
@@ -37,7 +37,7 @@ fn key_colors(ui: &egui::Ui, id: Id, resp: &Response, tone: Tone, enabled: bool)
         Tone::QuietDanger => (if pressed { c.barp } else { mix(Color32::TRANSPARENT, c.bar, t) }, c.danger),
         Tone::Primary => (if pressed { mix(c.ink, c.ink2, 0.6) } else { mix(c.ink, c.ink2, t) }, c.surface),
         Tone::Danger => (if pressed { mix(c.red, Color32::BLACK, 0.2) } else { mix(c.red, mix(c.red, Color32::BLACK, 0.12), t) }, ON_RED),
-        Tone::Toggle(true) => (if pressed { mix(Hue::Ember.bright(), Color32::BLACK, 0.12) } else { Hue::Ember.bright() }, ON_EMBER),
+        Tone::Toggle(true) => (if pressed { c.barp } else { c.barh }, c.ink),
     }
 }
 
@@ -135,14 +135,15 @@ pub fn switch(ui: &mut egui::Ui, rect: Rect, id: Id, on: bool) -> Response {
     let resp = ui.interact(rect, id, Sense::click());
     let track = Rect::from_center_size(rect.center(), vec2(48.0, 24.0));
     let t = ui.ctx().animate_bool_with_time(id.with("knob"), on, if reduce_motion() { 0.0 } else { COLOR_TIME });
+    // Ink when on, with a paper knob, as on the dashboard.
     let off_fill = c.barh;
-    let on_fill = Hue::Moss.bright();
+    let on_fill = c.ink;
     ui.painter().rect_filled(track, CornerRadius::same(12), mix(off_fill, on_fill, t));
     if t < 1.0 {
         ui.painter().rect_stroke(track, CornerRadius::same(12), Stroke::new(1.0, c.edge.gamma_multiply(1.0 - t)), egui::StrokeKind::Inside);
     }
     let knob = pos2(track.left() + 12.0 + 24.0 * t, track.center().y);
-    ui.painter().circle_filled(knob, 8.0, mix(c.ink2, Hue::Moss.deep(), t));
+    ui.painter().circle_filled(knob, 8.0, mix(c.ink2, c.paper, t));
     focus_ring(ui, track, &resp, CornerRadius::same(12));
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -210,15 +211,20 @@ pub fn segmented(ui: &mut egui::Ui, id: Id, choices: &[&str], value: &mut u8) ->
         let resp = ui.interact(hit, rid, Sense::click());
         let chosen = *value as usize == i;
         let t = hover_t(ui.ctx(), rid.with("h"), resp.hovered());
+        // The chosen one sits on paper inside the grey track, as the dashboard's small segments do.
         let fill = if chosen {
-            Hue::Ember.bright()
+            c.paper
         } else if resp.is_pointer_button_down_on() {
             c.barp
         } else {
             mix(Color32::TRANSPARENT, c.barh, t)
         };
         ui.painter().rect_filled(r, R_SM, fill);
-        ui.painter().text(r.center(), Align2::CENTER_CENTER, *label, theme::text(14.0), if chosen { ON_EMBER } else { c.ink });
+        if chosen {
+            ui.painter().rect_stroke(r, R_SM, Stroke::new(1.0, c.line), egui::StrokeKind::Inside);
+        }
+        let font = if chosen { theme::text_m(14.0) } else { theme::text(14.0) };
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, *label, font, if chosen { c.ink } else { c.ink2 });
         focus_ring(ui, r, &resp, R_SM);
         if resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
