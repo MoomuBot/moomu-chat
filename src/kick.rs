@@ -112,7 +112,11 @@ pub async fn open(notify: &Notify, acct: &Account, key: &str, route: &str, merge
         notify(Ui::Role { channel: route.into(), moderator: own, broadcaster: own });
         notify(Ui::ChatReady { channel: route.into() });
         notify(Ui::OnAir { checked: vec![route.into()], live: if ch.live { vec![route.into()] } else { Vec::new() } });
-        say(if own { "You can send and moderate here. Kick lines come in through Moomu: sign in under Settings, Account, Moomu if they don't show." } else { "You can send here. Kick only hands chat to web servers, so Moomu Chat shows lines from your own Kick channel only." });
+        say(if own {
+            "You can send and moderate here. Kick lines come in through Moomu: sign in under Settings, Account, Moomu if they don't show."
+        } else {
+            "You can send here. Kick only hands chat to web servers, so Moomu Chat shows lines from your own Kick channel only."
+        });
     }
     Ok(Session { shared })
 }
@@ -218,21 +222,21 @@ fn badges(identity: &Value) -> Vec<crate::emotes::Badge> {
     for b in identity["badges"].as_array().into_iter().flatten() {
         let text = b["text"].as_str().unwrap_or_default();
         let m = match b["type"].as_str().unwrap_or_default() {
-            "broadcaster" => mark("video", "Broadcaster", "broadcaster", "sun"),
-            "moderator" => mark("sword", "Moderator", "moderator", "moss"),
-            "vip" => mark("spark", "VIP", "vip", "lilac"),
-            "og" => mark("spark", "OG", "og", "sun"),
-            "founder" => mark("sstar", "Founder", "founder", "sun"),
+            "broadcaster" => mark("video", "Broadcaster", "broadcaster", "accent"),
+            "moderator" => mark("sword", "Moderator", "moderator", "grey"),
+            "vip" => mark("spark", "VIP", "vip", "grey"),
+            "og" => mark("spark", "OG", "og", "grey"),
+            "founder" => mark("sstar", "Founder", "founder", "grey"),
             "subscriber" => {
                 let title = match b["count"].as_u64() {
                     Some(n) if n > 0 => format!("Subscriber, {n} months"),
                     _ => "Subscriber".into(),
                 };
-                mark("sstar", &title, "subscriber", "lilac")
+                mark("sstar", &title, "subscriber", "grey")
             }
-            "sub_gifter" => mark("star", if text.is_empty() { "Sub Gifter" } else { text }, "sub_gifter", "lilac"),
-            "verified" => mark("check", "Verified", "verified", "blue"),
-            "staff" => mark("check", "Staff", "staff", "moss"),
+            "sub_gifter" => mark("star", if text.is_empty() { "Sub Gifter" } else { text }, "sub_gifter", "grey"),
+            "verified" => mark("check", "Verified", "verified", "grey"),
+            "staff" => mark("check", "Staff", "staff", "grey"),
             _ => continue,
         };
         out.push(m);

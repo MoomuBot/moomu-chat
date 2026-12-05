@@ -596,9 +596,9 @@ impl App {
         let mut g = Group::new(pname, q);
         let (hue, tag_label, title, sub): (Option<Hue>, &str, String, String) = match &acc.state {
             AccountState::Off => (None, "Signed out", "Not signed in".into(), format!("Sign in to read and send {pname} chat here.")),
-            AccountState::Waiting => (Some(Hue::Lilac), "Waiting", "Finish in your browser".into(), "Allow Moomu Chat on the page that opened.".into()),
-            AccountState::On { name, .. } => (Some(Hue::Moss), "Connected", name.clone(), "Signed in on this computer".into()),
-            AccountState::Failed(why) => (Some(Hue::Sun), "Not connected", "Not signed in".into(), why.clone()),
+            AccountState::Waiting => (Some(Hue::Grey), "Waiting", "Finish in your browser".into(), "Allow Moomu Chat on the page that opened.".into()),
+            AccountState::On { name, .. } => (Some(Hue::Accent), "Connected", name.clone(), "Signed in on this computer".into()),
+            AccountState::Failed(why) => (Some(Hue::Grey), "Not connected", "Not signed in".into(), why.clone()),
         };
         let avatar = match &acc.state {
             AccountState::On { avatar, .. } if !avatar.is_empty() => self.images.get(avatar),
@@ -716,14 +716,16 @@ impl App {
         let mut g = Group::new("Moomu", q);
         let (hue, tag_label, title, sub): (Option<Hue>, &str, String, String) = match &self.moomu {
             MoomuState::Off => (None, "Signed out", "Not signed in".into(), "Sign in to bring your own Kick chat in.".into()),
-            MoomuState::Waiting { code } => (Some(Hue::Lilac), "Waiting", "Finish in your browser".into(), format!("Allow Moomu Chat on the page that opened. It shows {code}.")),
+            MoomuState::Waiting { code } => {
+                (Some(Hue::Grey), "Waiting", "Finish in your browser".into(), format!("Allow Moomu Chat on the page that opened. It shows {code}."))
+            }
             MoomuState::On { name, control, live } => (
-                Some(if *live { Hue::Moss } else { Hue::Sun }),
+                Some(if *live { Hue::Accent } else { Hue::Grey }),
                 if *live { "Connected" } else { "Connecting" },
                 name.clone(),
                 if *control { "Using Moomu Control's sign-in on this computer".into() } else { "Signed in on this computer".into() },
             ),
-            MoomuState::Failed(why) => (Some(Hue::Sun), "Not connected", "Not signed in".into(), why.clone()),
+            MoomuState::Failed(why) => (Some(Hue::Grey), "Not connected", "Not signed in".into(), why.clone()),
         };
         g.custom(ui, "Moomu account signed in name Kick", |ui| {
             let w = ui.available_width();
@@ -793,11 +795,11 @@ impl App {
         let name = self.me_profile.as_ref().map(|p| p.name.clone()).or_else(|| self.me.as_ref().map(|m| m.login.clone()));
         let (tag_hue, tag_label) = match (&self.me, &self.problem, self.retrying) {
             (None, ..) => (None, "Signed out"),
-            (_, _, true) => (Some(Hue::Lilac), "Reconnecting"),
-            (_, Some((Problem::Rejected, _)), _) => (Some(Hue::Sun), "Signed out by Twitch"),
-            (_, Some((Problem::Scopes, _)), _) => (Some(Hue::Lilac), "Needs permissions"),
-            (_, Some((Problem::Offline, _)), _) => (Some(Hue::Sun), "Can't reach Twitch"),
-            _ => (Some(Hue::Moss), "Connected"),
+            (_, _, true) => (Some(Hue::Grey), "Reconnecting"),
+            (_, Some((Problem::Rejected, _)), _) => (Some(Hue::Grey), "Signed out by Twitch"),
+            (_, Some((Problem::Scopes, _)), _) => (Some(Hue::Grey), "Needs permissions"),
+            (_, Some((Problem::Offline, _)), _) => (Some(Hue::Grey), "Can't reach Twitch"),
+            _ => (Some(Hue::Accent), "Connected"),
         };
         let avatar = self.me_profile.as_ref().filter(|p| !p.avatar.is_empty()).and_then(|p| self.images.get(&p.avatar));
         g.custom(ui, "Account signed in name", |ui| {

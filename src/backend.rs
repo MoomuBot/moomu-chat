@@ -297,7 +297,7 @@ impl Backend {
         self.demo_platform(channel, true);
         // MOOMU_CHAT_DEMO_NOTICES=1 fills the bell and the status line; =open also opens the list.
         if own && std::env::var_os("MOOMU_CHAT_DEMO_NOTICES").is_some() {
-            (self.notify)(Ui::UpdateReady("0.14.0".into()));
+            (self.notify)(Ui::UpdateReady("0.15.0".into()));
             (self.notify)(Ui::Account {
                 platform: crate::platform::Platform::Kick,
                 state: crate::ui_events::AccountState::Failed("Kick ended the sign-in. Sign in again.".into()),

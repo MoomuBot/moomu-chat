@@ -44,8 +44,8 @@ const fn rgba(r: u8, g: u8, b: u8, a: f32) -> Color32 {
 }
 
 // The dashboard's neutral greys (the website's web/src/app.css, Dec 4): white paper in light, the same
-// greys turned down in dark. Colour is kept for what means something: the category hues, the
-// field focus bar and danger.
+// greys turned down in dark. Colour is kept for what means something: the royal blue accent,
+// the platforms' own colours and danger.
 pub const LIGHT: Palette = Palette {
     dark: false,
     paper: rgb(0xffffff),
@@ -63,12 +63,12 @@ pub const LIGHT: Palette = Palette {
     steel: rgb(0xe7ebf1),
     red: rgb(0x6b1424),
     danger: rgb(0x6b1424),
-    focusbar: rgb(0xe04100),
+    focusbar: rgb(0x2f56d6),
     side: rgb(0xffffff),
     pane: rgb(0xffffff),
     panel: rgb(0xffffff),
     shade: rgba(25, 26, 28, 0.12),
-    selection: rgba(25, 26, 28, 0.14),
+    selection: rgba(47, 86, 214, 0.18),
 };
 
 pub const DARK: Palette = Palette {
@@ -88,12 +88,12 @@ pub const DARK: Palette = Palette {
     steel: rgb(0x232a34),
     red: rgb(0x8f1f33),
     danger: rgb(0xff8577),
-    focusbar: rgb(0xff5c1a),
+    focusbar: rgb(0x7d9bff),
     side: rgb(0x141516),
     pane: rgb(0x141516),
     panel: rgb(0x1c1d1f),
     shade: rgba(0, 0, 0, 0.48),
-    selection: rgba(236, 236, 237, 0.2),
+    selection: rgba(125, 155, 255, 0.28),
 };
 
 static IS_DARK: AtomicBool = AtomicBool::new(true);
@@ -111,38 +111,77 @@ pub fn is_dark() -> bool {
     IS_DARK.load(Ordering::Relaxed)
 }
 
-/// The category hues. The same in both themes; only the text colour on paper changes.
+/// The few colours that mean something beyond grey: Moomu's one accent, a quiet grey for
+/// states that need no colour, and the platforms' own colours for what came from them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Hue {
-    Lilac,
-    Sun,
-    Moss,
-    Blue,
+    Accent,
+    Grey,
+    Twitch,
+    Kick,
+    YouTube,
+}
+
+/// Royal blue, the one accent: the fill in light and dark, and its text on paper.
+pub const ACCENT_LIGHT: Color32 = rgb(0x2f56d6);
+pub const ACCENT_DARK: Color32 = rgb(0x3a5fd9);
+pub const ACCENT_TEXT_DARK: Color32 = rgb(0x7d9bff);
+/// Text on an accent fill.
+pub const ON_ACCENT: Color32 = rgb(0xffffff);
+
+/// The accent fill for the theme in use.
+pub fn accent() -> Color32 {
+    if is_dark() {
+        ACCENT_DARK
+    } else {
+        ACCENT_LIGHT
+    }
+}
+
+/// The accent as text, links and focus on paper.
+pub fn accent_text() -> Color32 {
+    if is_dark() {
+        ACCENT_TEXT_DARK
+    } else {
+        ACCENT_LIGHT
+    }
 }
 
 impl Hue {
-    pub const fn bright(self) -> Color32 {
+    /// The fill of a square, tag or bar.
+    pub fn bright(self) -> Color32 {
         match self {
-            Hue::Lilac => rgb(0xf0a3fc),
-            Hue::Sun => rgb(0xffcb05),
-            Hue::Moss => rgb(0x86ae26),
-            Hue::Blue => rgb(0x9c9cfe),
+            Hue::Accent => accent(),
+            Hue::Grey => p().barh,
+            Hue::Twitch => rgb(0x9146ff),
+            Hue::Kick => rgb(0x53fc18),
+            Hue::YouTube => rgb(0xff0000),
         }
     }
-    pub const fn deep(self) -> Color32 {
+    /// The ink on that fill.
+    pub fn deep(self) -> Color32 {
         match self {
-            Hue::Lilac => rgb(0x5b1c66),
-            Hue::Sun => rgb(0x3d2f00),
-            Hue::Moss => rgb(0x243402),
-            Hue::Blue => rgb(0x380a8f),
+            Hue::Grey => p().ink,
+            Hue::Kick => rgb(0x0b0e0f),
+            _ => ON_ACCENT,
         }
     }
-    /// The hue as text on paper: deep in light, bright in dark.
+    /// The hue as text on paper.
     pub fn text(self) -> Color32 {
-        if is_dark() {
-            self.bright()
+        match self {
+            Hue::Accent => accent_text(),
+            Hue::Grey => p().ink2,
+            h => readable(h.bright()),
+        }
+    }
+    /// The platform's own hue, for a line or event that came from it.
+    pub fn of_platform(key: &str) -> Hue {
+        if key.starts_with("kick:") {
+            Hue::Kick
+        } else if key.starts_with("yt:") {
+            Hue::YouTube
         } else {
-            self.deep()
+            Hue::Twitch
         }
     }
 }
@@ -364,7 +403,7 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
         v.extreme_bg_color = c.paper;
         v.faint_bg_color = c.bar;
         v.override_text_color = Some(c.ink);
-        v.hyperlink_color = Hue::Blue.text();
+        v.hyperlink_color = accent_text();
         v.selection.bg_fill = c.selection;
         v.selection.stroke.color = c.ink;
         v.text_cursor.stroke.color = c.ink;
@@ -422,8 +461,11 @@ mod tests {
     }
 
     #[test]
-    fn hue_text_follows_the_theme() {
-        assert_eq!(Hue::Blue.bright(), rgb(0x9c9cfe));
-        assert_eq!(Hue::Blue.deep(), rgb(0x380a8f));
+    fn accent_follows_the_theme() {
+        for (dark, fill, text) in [(false, ACCENT_LIGHT, ACCENT_LIGHT), (true, ACCENT_DARK, ACCENT_TEXT_DARK)] {
+            let pal = if dark { &DARK } else { &LIGHT };
+            assert!(contrast(ON_ACCENT, fill) >= 4.5, "white on the accent, dark={dark}");
+            assert!(contrast(text, pal.paper) >= 4.5 && contrast(text, pal.bar) >= 4.5, "accent text, dark={dark}");
+        }
     }
 }

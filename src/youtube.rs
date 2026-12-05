@@ -135,16 +135,16 @@ fn ts(s: &str) -> u64 {
 fn roles(a: &Value) -> Vec<crate::emotes::Badge> {
     let mut out = vec![Platform::YouTube.mark()];
     if a["isChatOwner"].as_bool() == Some(true) {
-        out.push(mark("video", "Broadcaster", "broadcaster", "sun"));
+        out.push(mark("video", "Broadcaster", "broadcaster", "accent"));
     }
     if a["isChatModerator"].as_bool() == Some(true) {
-        out.push(mark("sword", "Moderator", "moderator", "moss"));
+        out.push(mark("sword", "Moderator", "moderator", "grey"));
     }
     if a["isChatSponsor"].as_bool() == Some(true) {
-        out.push(mark("sstar", "Member", "subscriber", "lilac"));
+        out.push(mark("sstar", "Member", "subscriber", "grey"));
     }
     if a["isVerified"].as_bool() == Some(true) {
-        out.push(mark("check", "Verified", "verified", "blue"));
+        out.push(mark("check", "Verified", "verified", "grey"));
     }
     out
 }
