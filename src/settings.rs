@@ -39,7 +39,7 @@ pub struct Settings {
     // Window
     /// 0 dark, 1 light, 2 follow the system (dark when the system doesn't say)
     pub theme: u8,
-    /// Stops the toast slide and the skeleton pulse.
+    /// Stops the status line fade and the skeleton pulse.
     pub reduce_motion: bool,
     /// Install a downloaded update when Moomu Chat closes.
     pub auto_update: bool,

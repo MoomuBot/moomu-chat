@@ -1,5 +1,5 @@
 //! The window: title bar, channel row, sign-in, notices, the live band, the chat list, the
-//! composer, the person's card, the context menu, toasts and the Settings window.
+//! composer, the person's card, the context menu, notices and the Settings window.
 //!
 //! The chat list lays each line out once (words, emotes, badges placed by hand so emotes sit
 //! inline) and keeps that until the width, the theme or a setting changes. Only rows on screen
@@ -33,7 +33,7 @@ mod rooms;
 mod select;
 mod settings_win;
 mod signin;
-mod toasts;
+mod notices;
 mod widgets;
 
 use rooms::{JoinBox, Room, TabMenu};
@@ -996,11 +996,8 @@ pub struct App {
     picker: composer::Picker,
     recent_picks: Vec<String>,
     recent_names: Vec<String>,
-    toasts: Vec<toasts::Toast>,
-    toast_seq: u64,
+    notices: notices::Notices,
     update: Option<String>,
-    /// The version the update toast was shown for, so it shows once.
-    update_toasted: Option<String>,
     updating: bool,
     /// When the person last pressed Check now, in egui seconds.
     checked_at: Option<f64>,
@@ -1127,10 +1124,8 @@ impl App {
             picker: composer::Picker::default(),
             recent_picks,
             recent_names: Vec::new(),
-            toasts: Vec::new(),
-            toast_seq: 0,
+            notices: notices::Notices::default(),
             update: None,
-            update_toasted: None,
             updating: false,
             checked_at: None,
             pinned,
@@ -1148,7 +1143,7 @@ impl App {
         self.rt.spawn(f);
     }
 
-    /// Runs a chat action and shows what it says (or its error) as a toast.
+    /// Runs a chat action and shows what it says (or its error) in the title bar.
     fn act<F>(&self, f: F)
     where
         F: std::future::Future<Output = Result<Option<String>, String>> + Send + 'static,
@@ -1156,9 +1151,9 @@ impl App {
         let b = self.backend.clone();
         self.spawn(async move {
             match f.await {
-                Ok(Some(text)) => b.toast(text, false),
+                Ok(Some(text)) => b.note(text, false),
                 Ok(None) => {}
-                Err(e) => b.toast(e, true),
+                Err(e) => b.note(e, true),
             }
         });
     }
@@ -1271,7 +1266,7 @@ impl App {
                     if let Some(i) = self.room_index(&channel).filter(|i| self.rooms[*i].id.is_empty()) {
                         self.leave_channel(i);
                     }
-                    self.toast(ctx, why, true);
+                    self.report(ctx, why, true);
                 }
                 Event::Role { channel, moderator, broadcaster } => {
                     if let Some(i) = self.room_index(&channel) {
@@ -1332,7 +1327,7 @@ impl App {
                         *code = None;
                         *busy = false;
                     }
-                    self.toast(ctx, e, true);
+                    self.report(ctx, e, true);
                 }
                 Event::ChatReady { channel } => {
                     self.retrying = false;
@@ -1384,7 +1379,19 @@ impl App {
                 Event::Account { platform, state, client_id, has_secret } => {
                     let waiting = self.accounts.get(&platform).is_some_and(|a| a.state == crate::ui_events::AccountState::Waiting);
                     if let (crate::ui_events::AccountState::Failed(why), true) = (&state, waiting) {
-                        self.toast(ctx, why.clone(), true);
+                        self.say(ctx, why.clone(), true);
+                    }
+                    // A sign-in that ended waits in the bell until it works again or is removed.
+                    let key = format!("account:{}", platform.name());
+                    match &state {
+                        crate::ui_events::AccountState::Failed(why) => self.post_notice(
+                            key,
+                            format!("{} isn't connected: {why}", platform.name()),
+                            notices::Weight::NeedsYou,
+                            Some(("Settings", notices::NoticeAction::OpenSettings)),
+                        ),
+                        crate::ui_events::AccountState::Waiting => {}
+                        _ => self.drop_notice(&key),
                     }
                     let a = self.accounts.entry(platform).or_default();
                     if !client_id.is_empty() || state == crate::ui_events::AccountState::Off {
@@ -1393,19 +1400,14 @@ impl App {
                     }
                     a.state = state;
                 }
-                Event::Toast { text, bad } => self.toast(ctx, text, bad),
+                Event::Note { text, bad } => self.report(ctx, text, bad),
                 Event::UpdateReady(v) => {
-                    if self.update_toasted.as_deref() != Some(v.as_str()) {
-                        self.update_toasted = Some(v.clone());
-                        self.push_toast(
-                            ctx,
-                            format!("Moomu Chat {v} is ready"),
-                            Some("dl"),
-                            Some(Hue::Moss),
-                            false,
-                            Some(("Restart to update", toasts::ToastAction::RestartToUpdate)),
-                        );
-                    }
+                    self.post_notice(
+                        "update",
+                        format!("Moomu Chat {v} is ready"),
+                        notices::Weight::News,
+                        Some(("Restart", notices::NoticeAction::RestartToUpdate)),
+                    );
                     self.update = Some(v);
                 }
                 Event::Live { channel, live } => {
@@ -2215,7 +2217,6 @@ impl eframe::App for App {
         self.card_window(&ctx);
         let now = ctx.input(|i| i.time);
         self.link_hover_tick(&ctx, now);
-        self.toasts(&ctx, TITLEBAR + 8.0);
         self.edges(&ctx);
     }
 

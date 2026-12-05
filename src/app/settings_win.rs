@@ -268,7 +268,7 @@ fn reset(ui: &mut egui::Ui, id: &str) -> bool {
 fn general(ui: &mut egui::Ui, s: &mut Settings, q: &str) {
     let mut g = Group::new("Window", q);
     g.choice(ui, "Theme", &["Dark", "Light", "System"], &mut s.theme);
-    g.switch(ui, "Reduce motion", Some("Toasts appear without sliding and loading rows don't pulse."), &mut s.reduce_motion);
+    g.switch(ui, "Reduce motion", Some("Title bar notes appear without fading and loading rows don't pulse."), &mut s.reduce_motion);
     g.end(ui);
 
     let mut g = Group::new("Messages", q);
@@ -886,7 +886,7 @@ impl App {
         if !embedded && drag.drag_started_by(egui::PointerButton::Primary) {
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
         }
-        super::chrome::brand(ui.painter(), bar.left() + 16.0, bar.center().y, "Settings");
+        let _ = super::chrome::brand(ui.painter(), bar.left() + 16.0, bar.center().y, "Settings");
         let xr = Rect::from_min_size(pos2(bar.right() - KEY - 2.0, bar.top() + (bar.height() - KEY) / 2.0), vec2(KEY, KEY));
         if widgets::icon_key(ui, xr, Id::unique("settings-close"), "win-close", 16.0, "Close", Tone::Quiet).clicked() {
             close = true;

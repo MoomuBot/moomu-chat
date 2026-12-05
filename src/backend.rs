@@ -97,8 +97,8 @@ impl Backend {
         })
     }
 
-    pub fn toast(&self, text: impl Into<String>, bad: bool) {
-        (self.notify)(Ui::Toast { text: text.into(), bad });
+    pub fn note(&self, text: impl Into<String>, bad: bool) {
+        (self.notify)(Ui::Note { text: text.into(), bad });
     }
 
     async fn client(&self) -> CmdResult<Arc<TwitchClient>> {
@@ -208,10 +208,10 @@ impl Backend {
                     self.start_chat().await;
                     return;
                 }
-                Err(e) => self.toast(e, true),
+                Err(e) => self.note(e, true),
             },
             Ok(None) => {}
-            Err(e) => self.toast(e, true),
+            Err(e) => self.note(e, true),
         }
         (self.notify)(Ui::SignedOut { suggested_client_id: secrets::desktop_client_id() });
     }
@@ -280,6 +280,17 @@ impl Backend {
         }
         chat(batch);
         self.demo_platform(channel, true);
+        // MOOMU_CHAT_DEMO_NOTICES=1 fills the bell and the status line; =open also opens the list.
+        if own && std::env::var_os("MOOMU_CHAT_DEMO_NOTICES").is_some() {
+            (self.notify)(Ui::UpdateReady("0.14.0".into()));
+            (self.notify)(Ui::Account {
+                platform: crate::platform::Platform::Kick,
+                state: crate::ui_events::AccountState::Failed("Kick ended the sign-in. Sign in again.".into()),
+                client_id: String::new(),
+                has_secret: false,
+            });
+            (self.notify)(Ui::Note { text: "Timed out spammer for 10 minutes".into(), bad: false });
+        }
         if std::env::var_os("MOOMU_CHAT_DEMO_FLOOD").is_some() {
             let notify = self.notify.clone();
             let channel = channel.to_string();
@@ -409,7 +420,7 @@ impl Backend {
         self.clear_platform_chats().await;
         *self.twitch.write().await = None;
         if let Err(e) = secrets::clear_twitch() {
-            self.toast(e, true);
+            self.note(e, true);
         }
         (self.notify)(Ui::SignedOut { suggested_client_id: secrets::desktop_client_id() });
     }
@@ -762,7 +773,7 @@ const UPDATE_PUBKEY: &str =
 /// became Moomu Chat; GitHub sends the old address on to the new one, and it is kept second so
 /// updates still arrive if the new name ever doesn't answer.
 const UPDATE_URLS: [&str; 2] = [
-    "https://github.com/SylvaBot/moomu-chat/releases/latest/download/latest.json",
+    "https://github.com/MoomuBot/moomu-chat/releases/latest/download/latest.json",
     "https://github.com/SylvaBot/sylva-chat/releases/latest/download/latest.json",
 ];
 
@@ -810,7 +821,7 @@ impl Backend {
     /// Downloads and installs the newest version. On Windows the installer closes Moomu Chat
     /// and opens the new one.
     pub async fn install_update(&self) {
-        self.toast("Downloading the update. Moomu Chat restarts by itself.", false);
+        self.note("Downloading the update. Moomu Chat restarts by itself.", false);
         let result = tokio::task::spawn_blocking(|| -> Result<(), String> {
             let update = cargo_packager_updater::check_update(current_version(), updater_config())
                 .map_err(|e| e.to_string())?
@@ -826,8 +837,8 @@ impl Backend {
                 }
                 std::process::exit(0);
             }
-            Ok(Err(e)) => self.toast(format!("The update did not install: {e}"), true),
-            Err(e) => self.toast(format!("The update did not install: {e}"), true),
+            Ok(Err(e)) => self.note(format!("The update did not install: {e}"), true),
+            Err(e) => self.note(format!("The update did not install: {e}"), true),
         }
     }
 }

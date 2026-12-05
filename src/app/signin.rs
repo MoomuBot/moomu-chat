@@ -135,7 +135,7 @@ impl App {
         }
         if copied {
             let ctx = ui.ctx().clone();
-            self.toast(&ctx, "Code copied", false);
+            self.report(&ctx, "Code copied", false);
         }
         if let Some(id) = start {
             self.saved_client_id = id.clone();

@@ -56,6 +56,7 @@ const ICONS: &[(&str, &str)] = &[
     ("up", r#"<path d="M6 15l6-6 6 6"/>"#),
     ("dl", r#"<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>"#),
     ("warn", r#"<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17h.01"/>"#),
+    ("bell", r#"<path d="M6 16v-5a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 21h4"/>"#),
     ("info", r#"<circle cx="12" cy="12" r="8"/><path d="M12 11v5M12 8h.01"/>"#),
     ("alert", r#"<circle cx="12" cy="12" r="8"/><path d="M12 8v5M12 16h.01"/>"#),
     ("link", r#"<path d="M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1"/><path d="M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1"/>"#),

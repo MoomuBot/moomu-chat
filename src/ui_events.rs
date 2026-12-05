@@ -123,7 +123,8 @@ pub enum Ui {
         moderator: bool,
         broadcaster: bool,
     },
-    Toast {
+    /// A passing line for the title bar; `bad` ones also wait in the bell.
+    Note {
         text: String,
         bad: bool,
     },
