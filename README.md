@@ -1,6 +1,6 @@
 # Sylva Chat
 
-Twitch chat as its own desktop app, in Sylva's look. Fully native Rust: the window is drawn on the GPU with [egui](https://github.com/emilk/egui), with no web view, so it starts fast and stays light in busy chats.
+Twitch, Kick and YouTube chat as its own desktop app, in Sylva's look. Fully native Rust: the window is drawn on the GPU with [egui](https://github.com/emilk/egui), with no web view, so it starts fast and stays light in busy chats.
 
 ## What it does
 
@@ -15,11 +15,22 @@ Twitch chat as its own desktop app, in Sylva's look. Fully native Rust: the wind
 - Each tab shows whether that channel is live, offline or still joining.
 - Moderation shows only in chats where Twitch says you are a mod, and in your own. Right-click a message to copy, reply, pin or delete it. Click a name for their card, which opens as its own window beside chat: followers, account age and follow date, mention and Open on Twitch, timeouts from 1s to 1w, ban (it asks once), unban, shoutout, mod and VIP in your own chat, and their messages in that chat. Typed commands: `/ban`, `/unban`, `/timeout name [10m] [reason]`, `/untimeout`, `/clear`.
 - Built for busy chats: lines arrive in batches every 50 ms, each line is laid out once, only rows on screen are drawn, the list keeps 600 rows, and chat holds still while your pointer moves over it.
+- Kick and YouTube chats beside Twitch. Paste a kick.com or youtube.com link into + to open one in its own tab. Once you sign in to Kick or YouTube in Settings > Account, your own chats there also show in your Twitch tab, each line with a small square saying where it came from, and what you send there goes to every platform in it (both can be turned off). Badges, emotes where the platform has them, Super Chats and memberships show as they do on the platform, and delete, timeout, ban and unban work where you moderate. YouTube messages are cut at 200 characters, as YouTube does. TikTok has no official chat API, so it is not supported.
 - Keep on top, dark, light or system theme, reduced motion, and a Settings window with search. The window remembers its size and place.
 
 ## Sign in
 
 Sylva Chat uses Twitch's device sign-in, so it needs a Twitch application with Client Type **Public**. If Sylva Control is signed in to Twitch on the same computer, its Client ID is filled in for you. Scopes: `chat:read user:write:chat moderator:manage:banned_users moderator:manage:chat_messages channel:read:hype_train channel:read:polls channel:read:predictions`. Tokens live in the operating system's credential store under `app.sylva.chat`. If you signed in before the last three scopes were added, chat says so; sign out and in again.
+
+### Kick
+
+Make an app at [kick.com/settings/developer](https://kick.com/settings/developer) with the redirect URL `http://localhost:51743/kick`, then paste its Client ID and Client secret into Settings > Account > Kick and press Sign in with Kick. Scopes: `user:read channel:read chat:write moderation:ban moderation:chat_message:manage events:subscribe`. Sending and moderation use Kick's public API. Kick only delivers chat messages to webhooks, so lines from Kick show once Sylva relays its `chat.message.sent` and `moderation.banned` events to the app (parsed in `src/kick.rs`).
+
+### YouTube
+
+In a [Google Cloud](https://console.cloud.google.com/apis/credentials) project, turn on the YouTube Data API v3, set up the OAuth consent screen, and make an OAuth client of the type **Desktop app**. Paste its Client ID and Client secret into Settings > Account > YouTube and press Sign in with YouTube. Scope: `https://www.googleapis.com/auth/youtube.force-ssl`. Every read and send counts against the project's daily quota (10,000 units by default); Google takes requests for more in the console.
+
+Kick and YouTube tokens and secrets live in the same credential store as Twitch's.
 
 ## Develop
 

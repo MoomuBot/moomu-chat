@@ -155,6 +155,26 @@ pub fn switch(ui: &mut egui::Ui, rect: Rect, id: Id, on: bool) -> Response {
 /// focused, never a ring. `invalid` draws the danger edge.
 #[allow(clippy::too_many_arguments)]
 pub fn field_at(ui: &mut egui::Ui, rect: Rect, id: Id, text: &mut String, hint: &str, font: egui::FontId, enabled: bool, invalid: bool) -> Response {
+    field_inner(ui, rect, id, text, hint, font, enabled, invalid, false)
+}
+
+/// A field whose text shows as dots, for a client secret.
+pub fn secret_at(ui: &mut egui::Ui, rect: Rect, id: Id, text: &mut String, hint: &str, font: egui::FontId, enabled: bool) -> Response {
+    field_inner(ui, rect, id, text, hint, font, enabled, false, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn field_inner(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    id: Id,
+    text: &mut String,
+    hint: &str,
+    font: egui::FontId,
+    enabled: bool,
+    invalid: bool,
+    password: bool,
+) -> Response {
     let c = p();
     let focused = ui.ctx().memory(|m| m.has_focus(id));
     let painter = ui.painter().clone();
@@ -178,6 +198,7 @@ pub fn field_at(ui: &mut egui::Ui, rect: Rect, id: Id, text: &mut String, hint: 
                 enabled,
                 egui::TextEdit::singleline(text)
                     .id(id)
+                    .password(password)
                     .frame(egui::Frame::NONE)
                     .hint_text(egui::RichText::new(hint).color(c.muted).font(font.clone()))
                     .font(font)

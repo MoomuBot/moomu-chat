@@ -1,8 +1,12 @@
 //! Sign-in, chat start and stop, sending and moderation. The window calls these on the tokio
 //! runtime and gets results back as [`Ui`] events.
 
+mod platforms;
+
 use crate::chat::{self, Session as ChatSession};
 use crate::lines::duration;
+use crate::oauth::Account;
+use crate::platform::Platform;
 use crate::secrets;
 use crate::twitch::{self, Error, TwitchClient, TwitchTokens};
 use crate::ui_events::{Notify, Problem, Profile, SubCheck, Ui, User};
@@ -25,6 +29,14 @@ pub struct Backend {
     /// One chat per channel, by login.
     chats: Mutex<HashMap<String, ChatSession>>,
     demo: AtomicBool,
+    kick: RwLock<Option<Arc<Account>>>,
+    youtube: RwLock<Option<Arc<Account>>>,
+    /// A Kick or YouTube sign-in waiting on the browser.
+    platform_login: Mutex<HashMap<Platform, CancellationToken>>,
+    /// YouTube chats by tab, and your own one joined into your Twitch tab by "+" and that tab.
+    yt_chats: Mutex<HashMap<String, crate::youtube::Session>>,
+    /// Kick chats, keyed the same way.
+    kick_chats: Mutex<HashMap<String, crate::kick::Session>>,
 }
 
 /// One row of Twitch's subscriber list, or nothing when they don't subscribe.
@@ -71,7 +83,18 @@ fn client_for(tokens: TwitchTokens, notify: Notify) -> CmdResult<Arc<TwitchClien
 
 impl Backend {
     pub fn new(notify: Notify) -> Arc<Self> {
-        Arc::new(Self { notify, twitch: RwLock::new(None), login: Mutex::new(None), chats: Mutex::new(HashMap::new()), demo: AtomicBool::new(false) })
+        Arc::new(Self {
+            notify,
+            twitch: RwLock::new(None),
+            login: Mutex::new(None),
+            chats: Mutex::new(HashMap::new()),
+            demo: AtomicBool::new(false),
+            kick: RwLock::new(None),
+            youtube: RwLock::new(None),
+            platform_login: Mutex::new(HashMap::new()),
+            yt_chats: Mutex::new(HashMap::new()),
+            kick_chats: Mutex::new(HashMap::new()),
+        })
     }
 
     pub fn toast(&self, text: impl Into<String>, bad: bool) {
@@ -89,6 +112,12 @@ impl Backend {
     /// Joins a channel's chat: finds its id, then reads it. The window hears Joined, or
     /// JoinFailed with the reason. Joining one already open does nothing.
     pub async fn join(&self, channel: String) {
+        if Platform::of(&channel) != Platform::Twitch {
+            if self.demo.load(Ordering::Relaxed) {
+                return self.demo_platform(&channel, false);
+            }
+            return self.join_platform(channel).await;
+        }
         let Some(login) = crate::settings::channel_login(&channel) else {
             return (self.notify)(Ui::JoinFailed { channel, why: "That isn't a Twitch channel name.".into() });
         };
@@ -136,6 +165,8 @@ impl Backend {
             Some(l) => vec![l],
             None => self.chats.lock().await.keys().cloned().collect(),
         };
+        // Kick and YouTube chats say when they are live as they find out.
+        let logins: Vec<String> = logins.into_iter().filter(|l| Platform::of(l) == Platform::Twitch).collect();
         if logins.is_empty() {
             return;
         }
@@ -160,10 +191,13 @@ impl Backend {
     /// Leaves a channel's chat.
     pub async fn leave(&self, channel: &str) {
         self.chats.lock().await.remove(channel);
+        self.yt_chats.lock().await.remove(channel);
+        self.kick_chats.lock().await.remove(channel);
     }
 
     /// On launch: use the saved sign-in, or show the sign-in screen.
     pub async fn restore(&self) {
+        self.restore_platforms().await;
         if std::env::var_os("SYLVA_CHAT_DEMO").is_some() {
             return self.demo();
         }
@@ -245,6 +279,7 @@ impl Backend {
             (self.notify)(Ui::Problem { kind: Problem::Scopes, text: "Some permissions are missing, so hype trains, polls, predictions, redemptions and suspicious users will not show. Reconnect to let Twitch allow them.".into() });
         }
         chat(batch);
+        self.demo_platform(channel, true);
         if std::env::var_os("SYLVA_CHAT_DEMO_FLOOD").is_some() {
             let notify = self.notify.clone();
             let channel = channel.to_string();
@@ -305,7 +340,9 @@ impl Backend {
         let Ok(c) = self.client().await else { return };
         let t = c.tokens().await;
         self.chats.lock().await.clear();
+        self.clear_platform_chats().await;
         (self.notify)(Ui::SignedIn(User { login: t.login, user_id: t.user_id }));
+        self.sync_merged().await;
     }
 
     /// Twitch's device sign-in: shows a code, then waits for the user to approve it.
@@ -354,9 +391,11 @@ impl Backend {
             return;
         }
         self.chats.lock().await.clear();
+        self.clear_platform_chats().await;
         for ch in channels {
             self.join(ch).await;
         }
+        self.sync_merged().await;
     }
 
     pub async fn cancel_sign_in(&self) {
@@ -367,6 +406,7 @@ impl Backend {
 
     pub async fn sign_out(&self) {
         self.chats.lock().await.clear();
+        self.clear_platform_chats().await;
         *self.twitch.write().await = None;
         if let Err(e) = secrets::clear_twitch() {
             self.toast(e, true);
@@ -378,6 +418,9 @@ impl Backend {
     /// Reads a chatter's profile for their card: who they are, how many follow them, and since
     /// when they have followed this channel.
     pub async fn load_profile(self: Arc<Self>, channel: String, login: String) {
+        if Platform::of(&login) != Platform::Twitch {
+            return self.platform_profile(channel, login).await;
+        }
         let Ok(client) = self.client().await else {
             return;
         };
@@ -449,6 +492,9 @@ impl Backend {
     /// Every emote the picker offers: the channel's and Twitch's global emotes, then 7TV, BTTV
     /// and FFZ. Twitch emotes that can't be fetched are left out; the rest still show.
     pub async fn picker_emotes(&self, channel: &str) -> Vec<PickEmote> {
+        if Platform::of(channel) != Platform::Twitch {
+            return Vec::new();
+        }
         if self.demo.load(Ordering::Relaxed) {
             let mut out: Vec<PickEmote> = [("Kappa", "25"), ("LUL", "425618"), ("PogChamp", "305954156"), ("SeemsGood", "64138")]
                 .into_iter()
@@ -537,6 +583,9 @@ async fn unban(client: &TwitchClient, shared: &chat::Shared, login: &str) -> Cmd
 impl Backend {
     /// Delete a message, time out, ban or unban. Returns text to show when it worked.
     pub async fn moderate(&self, channel: &str, action: &str, login: String, message_id: Option<String>, seconds: Option<u64>) -> CmdResult<Option<String>> {
+        if Platform::of(&login) != Platform::Twitch || message_id.as_deref().is_some_and(|m| Platform::of(m) != Platform::Twitch) {
+            return self.platform_moderate(channel, action, login, message_id, seconds).await;
+        }
         let client = self.client().await?;
         let shared = self.running(channel).await?;
         let broadcaster_only = matches!(action, "vip" | "unvip" | "mod" | "unmod");
@@ -620,10 +669,37 @@ fn parse_duration(s: &str) -> Option<u64> {
 
 /// Sends a message as the streamer, or runs a /command. Returns text to show, if any.
 impl Backend {
-    pub async fn send_chat(&self, channel: String, text: String, reply_to: Option<String>) -> CmdResult<Option<String>> {
+    /// Sends what was typed in a tab. `reply` is the line answered: its id and who wrote it.
+    /// In your own Twitch tab, a plain message also goes to your Kick and YouTube chats joined
+    /// into it, and a reply goes only where the line it answers came from.
+    pub async fn send_chat(&self, channel: String, text: String, reply: Option<(String, String)>) -> CmdResult<Option<String>> {
         if self.demo.load(Ordering::Relaxed) {
             return Ok(None);
         }
+        if Platform::of(&channel) != Platform::Twitch {
+            return self.platform_send(&channel, &channel, text.trim(), reply).await;
+        }
+        if reply.as_ref().is_some_and(|(id, _)| Platform::of(id) != Platform::Twitch) {
+            let key = format!("+{channel}");
+            return self.platform_send(&key, &channel, text.trim(), reply).await;
+        }
+        let command = text.trim().starts_with('/') && !text.trim().starts_with("//");
+        let sent = self.send_twitch(&channel, &text, reply.map(|r| r.0)).await;
+        if command || sent.is_err() || !crate::settings::get().send_everywhere {
+            return sent;
+        }
+        let body = text.trim();
+        let body = body.strip_prefix('/').unwrap_or(body);
+        let missed = self.send_merged(&channel, body).await;
+        if missed.is_empty() {
+            sent
+        } else {
+            Err(format!("Sent on Twitch, but not {}", missed.join(" ")))
+        }
+    }
+
+    async fn send_twitch(&self, channel: &str, text: &str, reply_to: Option<String>) -> CmdResult<Option<String>> {
+        let channel = channel.to_string();
         let client = self.client().await?;
         let shared = self.running(&channel).await?;
         let text = text.trim();

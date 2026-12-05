@@ -59,6 +59,8 @@ enum Ask {
 
 /// What the card knows about the person and about you in this chat.
 struct Who {
+    /// Where they chat: Twitch, or Kick or YouTube in a tab of its own or joined into yours.
+    plat: crate::platform::Platform,
     name: String,
     name_col: Color32,
     login: String,
@@ -249,8 +251,14 @@ impl App {
             } else {
                 {
                     let room = &self.rooms[ri];
-                    let cx =
-                        LayoutCx { colors: &room.name_colors, shared: &room.live.shared, avatars: &self.avatars, room_id: &room.id, room_name: &room.name };
+                    let cx = LayoutCx {
+                        colors: &room.name_colors,
+                        shared: &room.live.shared,
+                        avatars: &self.avatars,
+                        room_id: &room.id,
+                        room_name: &room.name,
+                        mixed: room.mixed,
+                    };
                     lay_out(&self.images, &mut card.rows, list.width(), &ui.painter_at(list), &cx);
                 }
                 let jump = std::mem::take(&mut card.jump);
@@ -268,6 +276,8 @@ impl App {
         let mut changed = new_note != note;
         let mut s = prefs.as_ref().clone();
         let login = who.login.clone();
+        // Kick and YouTube names are mentioned as they show; their logins carry the platform.
+        let mention = if who.plat == crate::platform::Platform::Twitch { login.clone() } else { who.name.replace(' ', "") };
         for a in asks {
             match a {
                 Ask::Close => close = true,
@@ -294,7 +304,7 @@ impl App {
                     if self.active != ri {
                         self.open_tab(ri);
                     }
-                    let at = format!("@{login} ");
+                    let at = format!("@{mention} ");
                     if !self.composer.contains(&at) {
                         if !self.composer.is_empty() && !self.composer.ends_with(' ') {
                             self.composer.push(' ');
@@ -352,8 +362,13 @@ impl App {
         let is_self = self.me.as_ref().is_some_and(|m| m.login == login);
         let is_broadcaster = login == room.login;
         let is_mod = has(&["moderator", "lead_moderator"]);
+        let plat = crate::platform::Platform::of(&login);
+        let twitch = plat == crate::platform::Platform::Twitch;
+        // On Kick and YouTube the channel's owner carries a Broadcaster badge.
+        let is_broadcaster = is_broadcaster || has(&["broadcaster"]);
         let prefs = crate::settings::get();
         Who {
+            plat,
             name,
             name_col: if color.is_empty() { c.ink } else { name_color(&color) },
             is_vip: has(&["vip"]),
@@ -361,7 +376,7 @@ impl App {
             is_self,
             // Twitch lets mods act on viewers; only the broadcaster can act on another mod.
             can_moderate: room.moderator && !is_self && !is_broadcaster && (!is_mod || room.broadcaster),
-            can_promote: room.broadcaster && !is_self,
+            can_promote: room.broadcaster && !is_self && twitch,
             blocked: prefs.is_blocked(&login),
             no_hl: prefs.no_highlight.contains(&login),
             channel: room.login.clone(),
@@ -521,8 +536,10 @@ fn card_header(ui: &mut egui::Ui, images: &Images, profile: Option<&Profile>, wh
     let tx = av.right() + 16.0;
     let room = (left + w - tx).max(40.0);
     let mut lines: Vec<(Arc<Galley>, Color32)> = vec![(widgets::one_line(&painter, who.name.clone(), text_sb(20.0), who.name_col, room), who.name_col)];
-    // "@login" only when it says something the name doesn't.
-    if who.name.to_lowercase() != who.login {
+    // "@login" only when it says something the name doesn't. Kick and YouTube say where instead.
+    if who.plat != crate::platform::Platform::Twitch {
+        lines.push((widgets::one_line(&painter, format!("On {}", who.plat.name()), theme::text(13.0), c.muted, room), c.muted));
+    } else if who.name.to_lowercase() != who.login {
         lines.push((widgets::one_line(&painter, format!("@{}", who.login), theme::text(13.0), c.muted, room), c.muted));
     }
     if who.is_self {
@@ -595,9 +612,23 @@ fn sub_text(check: &SubCheck, badge: Option<&crate::emotes::Badge>, seen: bool) 
 
 /// Followers, account age, following and subscription, two to a row. Returns the bottom.
 fn card_facts(ui: &mut egui::Ui, profile: Option<&Profile>, who: &Who, left: f32, top: f32, w: f32) -> f32 {
-    let c = p();
     let wait = || "\u{2026}".to_string();
-    let mut facts: Vec<(&str, String, String)> = vec![
+    let mut facts: Vec<(&str, String, String)> = if who.plat != crate::platform::Platform::Twitch {
+        // Kick and YouTube share what their lines say, not followers or account age.
+        let (label, none) = if who.plat == crate::platform::Platform::YouTube { ("Membership", "Not a member") } else { ("Subscription", "Not subscribed") };
+        let value = match who.sub_badge() {
+            Some(b) => b.title.clone(),
+            None if who.seen => none.into(),
+            None => "Not known yet".into(),
+        };
+        vec![("Chats on", who.plat.name().to_string(), String::new()), (label, value, "Going by their badges in this chat".into())]
+    } else {
+        Vec::new()
+    };
+    if !facts.is_empty() {
+        return paint_facts(ui, facts, left, top, w);
+    }
+    facts = vec![
         ("Followers", profile.map_or_else(wait, |p| p.followers.map_or_else(wait, crate::lines::thousands)), String::new()),
         ("Account created", profile.map_or_else(wait, |p| if p.created.is_empty() { wait() } else { nice_day(&p.created) }), String::new()),
     ];
@@ -622,6 +653,12 @@ fn card_facts(ui: &mut egui::Ui, profile: Option<&Profile>, who: &Who, left: f32
             ));
         }
     }
+    paint_facts(ui, facts, left, top, w)
+}
+
+/// Facts two to a row: a small label, the value under it. Returns the bottom.
+fn paint_facts(ui: &mut egui::Ui, facts: Vec<(&str, String, String)>, left: f32, top: f32, w: f32) -> f32 {
+    let c = p();
     let cw = (w - 16.0) / 2.0;
     let mut y = top;
     for (i, (label, value, tip)) in facts.into_iter().enumerate() {
@@ -642,15 +679,17 @@ fn card_facts(ui: &mut egui::Ui, profile: Option<&Profile>, who: &Who, left: f32
     y + 40.0
 }
 
-/// Mention, Copy name and Open on Twitch. Returns the bottom.
+/// Mention, Copy name and Open on its platform. Returns the bottom.
 fn card_actions(ui: &mut egui::Ui, who: &Who, copied: bool, left: f32, top: f32, w: f32, asks: &mut Vec<Ask>) -> f32 {
     let mut keys = Vec::new();
     if !who.is_self {
         keys.push(CardKey::new("Mention", Some("at"), "Start a message to them in this chat", Ask::Mention));
     }
     let (label, icon) = if copied { ("Copied", "check") } else { ("Copy name", "copy") };
-    keys.push(CardKey::new(label, Some(icon), format!("Copy {} to the clipboard", who.login), Ask::Copy(who.login.clone())));
-    keys.push(CardKey::new("Open on Twitch", Some("ext"), "Their channel, in your browser", Ask::Open(format!("https://www.twitch.tv/{}", who.login))));
+    let copy = if who.plat == crate::platform::Platform::Twitch { who.login.clone() } else { who.name.clone() };
+    keys.push(CardKey::new(label, Some(icon), format!("Copy {copy} to the clipboard"), Ask::Copy(copy.clone())));
+    let open = format!("Open on {}", who.plat.name());
+    keys.push(CardKey::new(&open, Some("ext"), "Their channel, in your browser", Ask::Open(crate::platform::user_url(&who.login))));
     key_rows(ui, "chat", keys, left, top, w, asks)
 }
 
@@ -667,7 +706,7 @@ fn card_moderation(ui: &mut egui::Ui, who: &Who, armed: bool, left: f32, top: f3
         y = even_row(ui, "timeout", keys, left, y, w, 4.0, asks) + 16.0;
     }
     let mut roles = Vec::new();
-    if who.can_moderate {
+    if who.can_moderate && who.plat == crate::platform::Platform::Twitch {
         roles.push(CardKey::new("Shoutout", Some("star"), "Give them a shoutout in this chat", Ask::Moderate("shoutout", None)));
     }
     if who.can_promote {

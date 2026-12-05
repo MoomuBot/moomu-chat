@@ -71,6 +71,14 @@ enum ItemKind {
     },
     /// A small line icon, like the reply arrow.
     Icon(&'static str),
+    /// A small square drawn from the app's own icons: where a line comes from, and Kick and
+    /// YouTube roles.
+    Mark {
+        fill: Color32,
+        ink: Color32,
+        icon: String,
+        title: String,
+    },
     /// An activity row's 40 point square with its icon.
     Square {
         fill: Color32,
@@ -349,6 +357,8 @@ struct LayoutCx<'a> {
     /// The chat's own channel: its id and display name.
     room_id: &'a str,
     room_name: &'a str,
+    /// The tab has lines from more than one platform, so Twitch lines get their mark too.
+    mixed: bool,
 }
 
 /// Lays out words, emotes and badges in lines that wrap at `right`.
@@ -566,6 +576,26 @@ fn layout_parts(flow: &mut Flow, parts: &[Part], color: Color32, gone: bool, cx:
     }
 }
 
+/// A mark's fill and ink by its hue: the platforms' own colours, or one of the app's hues.
+fn mark_colors(hue: &str) -> (Color32, Color32) {
+    match hue {
+        "twitch" => (Color32::from_rgb(0x91, 0x46, 0xff), Color32::WHITE),
+        "kick" => (Color32::from_rgb(0x53, 0xfc, 0x18), Color32::from_rgb(0x0b, 0x0e, 0x0f)),
+        "youtube" => (Color32::from_rgb(0xff, 0x00, 0x00), Color32::WHITE),
+        "sun" => (Hue::Sun.bright(), Hue::Sun.deep()),
+        "moss" => (Hue::Moss.bright(), Hue::Moss.deep()),
+        "lilac" => (Hue::Lilac.bright(), Hue::Lilac.deep()),
+        "blue" => (Hue::Blue.bright(), Hue::Blue.deep()),
+        _ => (p().barh, p().ink),
+    }
+}
+
+/// Places a mark badge in the flow.
+fn place_mark(flow: &mut Flow, icon: &str, hue: &str, title: &str) {
+    let (fill, ink) = mark_colors(hue);
+    flow.place(vec2(BADGE, BADGE), ItemKind::Mark { fill, ink, icon: icon.to_string(), title: title.to_string() }, None, 4.0);
+}
+
 /// Which of the "visible badges" groups a badge falls in.
 fn badge_visible(prefs: &crate::settings::Settings, title: &str) -> bool {
     let t = title.to_lowercase();
@@ -609,6 +639,7 @@ fn activity_look(kind: &str, accent: Option<&str>) -> (Option<Hue>, &'static str
         "gift" => (Some(Hue::Lilac), "sstar"),
         "prime" => (Some(Hue::Lilac), "crown"),
         "bits" => (Some(Hue::Sun), "gem"),
+        "tip" => (Some(Hue::Sun), "dollar"),
         "raid" => (Some(Hue::Blue), "raid"),
         "redemption" => (Some(Hue::Moss), "spark"),
         "announcement" => (
@@ -679,7 +710,7 @@ fn layout_row(row: &Row, width: f32, painter: &egui::Painter, images: &Images, c
                 flow.place(g.size(), ItemKind::Galley(g), None, 8.0);
             }
             // Shared Chat: the picture of the channel it was sent in, this one's included.
-            if prefs.shared_badge {
+            if prefs.shared_badge && crate::platform::Platform::of(login) == crate::platform::Platform::Twitch {
                 let from = origin.as_deref().or((!cx.shared.is_empty()).then_some(cx.room_id)).filter(|id| !id.is_empty());
                 if let Some(id) = from {
                     let who = cx.shared.iter().find(|s| s.id == id).map(|s| s.name.as_str()).or((id == cx.room_id).then_some(cx.room_name));
@@ -688,7 +719,25 @@ fn layout_row(row: &Row, width: f32, painter: &egui::Painter, images: &Images, c
                     flow.place(vec2(BADGE, BADGE), ItemKind::Avatar { url, tip }, None, 4.0);
                 }
             }
-            for b in badges.iter().filter(|b| badge_visible(&prefs, &b.title)) {
+            // Where the line comes from: Kick and YouTube lines carry their mark, and Twitch lines
+            // get theirs in a tab that mixes platforms.
+            if prefs.platform_marks && cx.mixed && crate::platform::Platform::of(login) == crate::platform::Platform::Twitch {
+                let m = crate::platform::Platform::Twitch.mark();
+                if let Some((icon, hue)) = crate::platform::parse_mark(&m.src) {
+                    place_mark(&mut flow, icon, hue, &m.title);
+                }
+            }
+            for b in badges.iter() {
+                if let Some((icon, hue)) = crate::platform::parse_mark(&b.src) {
+                    let shown = if b.set == "platform" { prefs.platform_marks } else { badge_visible(&prefs, &b.title) };
+                    if shown {
+                        place_mark(&mut flow, icon, hue, &b.title);
+                    }
+                    continue;
+                }
+                if !badge_visible(&prefs, &b.title) {
+                    continue;
+                }
                 let tip = Some(Arc::new(Tip { name: b.title.clone(), by: "Badge".into(), big: big_url(&b.src, &b.srcset) }));
                 flow.place(vec2(BADGE, BADGE), ItemKind::Image { url: b.src.clone(), layers: Vec::new(), tip }, None, 4.0);
             }
@@ -964,6 +1013,16 @@ pub struct App {
     /// Shared Chat: channel pictures by channel id, and the ids already asked for.
     avatars: HashMap<String, String>,
     avatars_asked: HashSet<String>,
+    /// Kick and YouTube: where each sign-in stands, with the app it uses.
+    accounts: HashMap<crate::platform::Platform, PlatformAccount>,
+}
+
+/// A Kick or YouTube sign-in as the window knows it.
+#[derive(Clone, Default)]
+pub struct PlatformAccount {
+    pub state: crate::ui_events::AccountState,
+    pub client_id: String,
+    pub has_secret: bool,
 }
 
 const PINNED_KEY: &str = "pinned";
@@ -1081,6 +1140,7 @@ impl App {
             shown_dark: None,
             avatars: HashMap::new(),
             avatars_asked: HashSet::new(),
+            accounts: HashMap::new(),
         }
     }
 
@@ -1300,6 +1360,14 @@ impl App {
                         ids.push(self.rooms[i].id.clone());
                     }
                     self.ask_avatars(ids);
+                    let other = |l: &str| crate::platform::Platform::of(l) != crate::platform::Platform::Twitch;
+                    let room = &mut self.rooms[i];
+                    if !room.mixed && !other(&room.login) && batch.iter().any(|ev| matches!(ev, ChatEvent::Msg { login, .. } if other(login))) {
+                        room.mixed = true;
+                        for r in room.rows.iter_mut().chain(room.held.iter_mut()) {
+                            r.layout = None;
+                        }
+                    }
                     for ev in batch {
                         self.apply(i, ev);
                     }
@@ -1312,6 +1380,18 @@ impl App {
                     if changed {
                         self.relayout_all();
                     }
+                }
+                Event::Account { platform, state, client_id, has_secret } => {
+                    let waiting = self.accounts.get(&platform).is_some_and(|a| a.state == crate::ui_events::AccountState::Waiting);
+                    if let (crate::ui_events::AccountState::Failed(why), true) = (&state, waiting) {
+                        self.toast(ctx, why.clone(), true);
+                    }
+                    let a = self.accounts.entry(platform).or_default();
+                    if !client_id.is_empty() || state == crate::ui_events::AccountState::Off {
+                        a.client_id = client_id;
+                        a.has_secret = has_secret;
+                    }
+                    a.state = state;
                 }
                 Event::Toast { text, bad } => self.toast(ctx, text, bad),
                 Event::UpdateReady(v) => {
@@ -1626,7 +1706,14 @@ impl App {
         let ri = self.active.min(self.rooms.len() - 1);
         {
             let room = &mut self.rooms[ri];
-            let cx = LayoutCx { colors: &room.name_colors, shared: &room.live.shared, avatars: &self.avatars, room_id: &room.id, room_name: &room.name };
+            let cx = LayoutCx {
+                colors: &room.name_colors,
+                shared: &room.live.shared,
+                avatars: &self.avatars,
+                room_id: &room.id,
+                room_name: &room.name,
+                mixed: room.mixed,
+            };
             lay_out(&self.images, &mut room.rows, width, &ui.painter_at(list_rect), &cx);
         }
         let room = &self.rooms[ri];
@@ -1870,6 +1957,14 @@ impl App {
                             ItemKind::Square { fill, ink, icon } => {
                                 ui.painter().rect_filled(r, R_SM, *fill);
                                 icons::paint(ui.painter(), icon, r.center(), if icons::is_solid(icon) { 30.0 } else { 24.0 }, *ink);
+                            }
+                            ItemKind::Mark { fill, ink, icon, title } => {
+                                let sq = r.shrink(2.0);
+                                ui.painter().rect_filled(sq, R_SM, *fill);
+                                icons::paint(ui.painter(), icon, sq.center(), if icons::is_solid(icon) { 14.0 } else { 12.0 }, *ink);
+                                if over {
+                                    resp.clone().on_hover_text_at_pointer(title.as_str());
+                                }
                             }
                             ItemKind::Rule => {
                                 ui.painter().rect_filled(r, 0.0, c.line);
@@ -2329,7 +2424,7 @@ mod tests {
                 let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 800.0))), ..Default::default() };
                 let mut out = ctx.run_ui(input, |ui| {
                     let colors = HashMap::new();
-                    let cx = LayoutCx { colors: &colors, shared: &[], avatars: &HashMap::new(), room_id: "", room_name: "" };
+                    let cx = LayoutCx { colors: &colors, shared: &[], avatars: &HashMap::new(), room_id: "", room_name: "", mixed: true };
                     for (i, ev) in rows.iter().enumerate() {
                         let mut row = Row::new(i as u64, ev.clone());
                         row.mark = Mark::FirstEver;
