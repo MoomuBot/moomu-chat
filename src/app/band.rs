@@ -210,7 +210,7 @@ impl App {
                     check: false,
                     value: format!("{p100}%"),
                     frac,
-                    fill: Hue::Sun.bright(),
+                    fill: Hue::Accent.bright(),
                 });
                 body.push(Block::Columns(vec![("Top bits".into(), top_value(&t.top, "bits")), ("Top gifts".into(), top_value(&t.top, "subscription"))]));
                 if t.record.is_some_and(|r| t.level > r) {
@@ -224,7 +224,7 @@ impl App {
             items.push(Item {
                 key: format!("train:{}", t.id),
                 icon: "hype",
-                hue: Some(Hue::Sun),
+                hue: Some(Hue::Accent),
                 kind,
                 title: Some(title),
                 message: None,
@@ -248,7 +248,7 @@ impl App {
             let total: u64 = pr.outcomes.iter().map(|o| o.points).sum();
             let users: u64 = pr.outcomes.iter().map(|o| o.users).sum();
             let mut body = Vec::new();
-            let hue_of = |o: &crate::live::Outcome| if o.blue { Hue::Blue } else { Hue::Lilac };
+            let hue_of = |o: &crate::live::Outcome| if o.blue { Hue::Accent } else { Hue::Grey };
             if pr.outcomes.len() == 2 {
                 let mk = |o: &crate::live::Outcome| {
                     let won = pr.winner.as_deref() == Some(o.id.as_str());
@@ -302,7 +302,7 @@ impl App {
             items.push(Item {
                 key: format!("pred:{}", pr.id),
                 icon: "trend",
-                hue: Some(Hue::Blue),
+                hue: Some(Hue::Accent),
                 kind: kind.into(),
                 title: Some(pr.title.clone()),
                 message: None,
@@ -326,7 +326,7 @@ impl App {
                     check: won,
                     value: format!("{}% ({})", pct(ch.votes, total), n(ch.votes)),
                     frac: if total > 0 { ch.votes as f32 / total as f32 } else { 0.0 },
-                    fill: if grey { c.barh } else { Hue::Blue.bright() },
+                    fill: if grey { c.barh } else { Hue::Accent.bright() },
                 });
             }
             let lead = po.choices.iter().max_by_key(|x| x.votes);
@@ -348,7 +348,7 @@ impl App {
             items.push(Item {
                 key: format!("poll:{}", po.id),
                 icon: "poll",
-                hue: Some(Hue::Blue),
+                hue: Some(Hue::Accent),
                 kind: if po.ended { "Poll ended" } else { "Poll" }.into(),
                 title: Some(po.title.clone()),
                 message: None,

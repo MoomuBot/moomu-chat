@@ -5,7 +5,7 @@
 //!   "Timed out viewer"), gone after a few seconds. An error shows there in red for a moment.
 //! * The bell: what needs you, or waits for you, stays in its list until you act on it or it
 //!   stops being true. A dot on the bell says something in it is new: red when it needs you,
-//!   moss for news such as an update. Opening the list marks news as seen; what needs you keeps
+//!   the accent for news such as an update. Opening the list marks news as seen; what needs you keeps
 //!   its dot until it is fixed or cleared.
 
 use super::widgets;
@@ -63,12 +63,12 @@ fn clock() -> String {
 }
 
 impl Notices {
-    /// Red while anything in the list needs you; moss while only news is new.
+    /// Red while anything in the list needs you; the accent while only news is new.
     fn dot(&self) -> Option<Color32> {
         if self.list.iter().any(|n| n.weight == Weight::NeedsYou) {
             Some(p().danger)
         } else if self.list.iter().any(|n| n.unread) {
-            Some(Hue::Moss.text())
+            Some(Hue::Accent.text())
         } else {
             None
         }
@@ -219,7 +219,7 @@ impl App {
                     let (row, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
                     let (icon, tint) = match (n.weight, n.action) {
                         (Weight::NeedsYou, _) => ("alert", c.danger),
-                        (Weight::News, Some((_, NoticeAction::RestartToUpdate))) => ("dl", Hue::Moss.text()),
+                        (Weight::News, Some((_, NoticeAction::RestartToUpdate))) => ("dl", Hue::Accent.text()),
                         _ => ("info", c.ink2),
                     };
                     let top = row.top() + 8.0;
@@ -246,8 +246,7 @@ impl App {
             });
         });
         let (esc, clicked_away) = ctx.input(|i| {
-            let away = i.pointer.any_pressed()
-                && i.pointer.interact_pos().is_some_and(|p| !resp.response.rect.contains(p) && !bell.contains(p));
+            let away = i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !resp.response.rect.contains(p) && !bell.contains(p));
             (i.key_pressed(Key::Escape), away)
         });
         if clear_all {

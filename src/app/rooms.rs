@@ -131,15 +131,15 @@ const TAB_H: f32 = 32.0;
 const TAB_GAP: f32 = 4.0;
 const JOIN_W: f32 = 288.0;
 
-/// A tab's dot and the word for it: lilac while joining, blue while the channel streams, grey
+/// A tab's dot and the word for it: grey while joining, the accent while the channel streams, grey
 /// while it doesn't, and a faint grey until Twitch has said.
 fn tab_state(room: &Room) -> (Color32, &'static str) {
     let c = p();
     if room.loading {
-        return (Hue::Lilac.text(), "Joining");
+        return (Hue::Grey.text(), "Joining");
     }
     match room.on_air {
-        Some(true) => (Hue::Blue.text(), "Live"),
+        Some(true) => (Hue::Accent.text(), "Live"),
         Some(false) => (c.edge, "Offline"),
         None => (c.barp, ""),
     }

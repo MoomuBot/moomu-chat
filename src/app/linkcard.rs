@@ -68,7 +68,7 @@ pub fn paint_card(painter: &egui::Painter, images: &Images, at: Pos2, card: &Car
     let rect = Rect::from_min_size(at, card.size);
     painter.rect_filled(rect, R_MD, c.raised);
     let strip = Rect::from_min_max(pos2(rect.right() - 8.0, rect.top()), rect.max);
-    painter.rect_filled(strip, CornerRadius { nw: 0, sw: 0, ne: 8, se: 8 }, Hue::Blue.bright());
+    painter.rect_filled(strip, CornerRadius { nw: 0, sw: 0, ne: 8, se: 8 }, Hue::Accent.bright());
     let mut loading = false;
     if let Some((url, r)) = &card.image {
         let r = r.translate(off);

@@ -75,9 +75,15 @@ pub enum MoomuState {
     #[default]
     Off,
     /// Waiting for the code to be approved in the browser.
-    Waiting { code: String },
+    Waiting {
+        code: String,
+    },
     /// Signed in, for this channel. `control` says the sign-in is Moomu Control's.
-    On { name: String, control: bool, live: bool },
+    On {
+        name: String,
+        control: bool,
+        live: bool,
+    },
     Failed(String),
 }
 

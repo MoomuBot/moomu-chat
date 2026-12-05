@@ -431,7 +431,7 @@ pub fn menu_sep(ui: &mut egui::Ui) {
 
 /// Words that open something, in the link colour.
 pub fn link(ui: &mut egui::Ui, text: &str) -> Response {
-    let r = ui.add(egui::Label::new(egui::RichText::new(text).font(theme::text(13.0)).color(Hue::Blue.text()).underline()).sense(Sense::click()));
+    let r = ui.add(egui::Label::new(egui::RichText::new(text).font(theme::text(13.0)).color(Hue::Accent.text()).underline()).sense(Sense::click()));
     r.on_hover_cursor(CursorIcon::PointingHand)
 }
 

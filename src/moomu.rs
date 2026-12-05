@@ -24,11 +24,7 @@ const QUIET_LIMIT: Duration = Duration::from_secs(25);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
 
 pub fn http_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .user_agent(concat!("MoomuChat/", env!("CARGO_PKG_VERSION")))
-        .timeout(Duration::from_secs(20))
-        .build()
-        .map_err(|e| e.to_string())
+    reqwest::Client::builder().user_agent(concat!("MoomuChat/", env!("CARGO_PKG_VERSION"))).timeout(Duration::from_secs(20)).build().map_err(|e| e.to_string())
 }
 
 /// moomu.live, or the old address when moomu.live can't be reached and the old one can. Any
@@ -180,7 +176,8 @@ async fn session(
     on_state: &impl Fn(Feed),
     backoff: &mut Duration,
 ) -> Result<(), Option<u16>> {
-    let key_enc: String = key.bytes().map(|b| if b.is_ascii_alphanumeric() || b == b'_' || b == b'-' { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+    let key_enc: String =
+        key.bytes().map(|b| if b.is_ascii_alphanumeric() || b == b'_' || b == b'-' { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
     let url = format!("{}/v1/channels/{key_enc}/ws", base.replacen("http", "ws", 1));
     let mut req = url.into_client_request().map_err(|_| None)?;
     req.headers_mut().insert("Authorization", format!("Bearer {token}").parse().map_err(|_| None)?);

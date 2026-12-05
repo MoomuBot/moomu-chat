@@ -29,11 +29,11 @@ mod composer;
 mod inline;
 mod linkcard;
 mod menu;
+mod notices;
 mod rooms;
 mod select;
 mod settings_win;
 mod signin;
-mod notices;
 mod widgets;
 
 use rooms::{JoinBox, Room, TabMenu};
@@ -189,10 +189,9 @@ impl Flag {
 
     fn tint(self) -> Tint {
         match self {
-            Flag::Restricted | Flag::ReplyMe | Flag::Mention => Tint::Red,
-            Flag::Suspicious | Flag::HypeChat => Tint::Sun,
-            Flag::FirstEver => Tint::Lilac,
-            Flag::FirstStream => Tint::Blue,
+            Flag::Restricted | Flag::Suspicious => Tint::Red,
+            Flag::ReplyMe | Flag::Mention | Flag::HypeChat | Flag::FirstEver => Tint::Accent,
+            Flag::FirstStream => Tint::Grey,
         }
     }
 
@@ -206,9 +205,8 @@ impl Flag {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Tint {
     Red,
-    Sun,
-    Lilac,
-    Blue,
+    Accent,
+    Grey,
 }
 
 /// Twitch's own highlight red, for the edge in the dark theme.
@@ -218,9 +216,8 @@ impl Tint {
     fn hue(self) -> Option<Hue> {
         match self {
             Tint::Red => None,
-            Tint::Sun => Some(Hue::Sun),
-            Tint::Lilac => Some(Hue::Lilac),
-            Tint::Blue => Some(Hue::Blue),
+            Tint::Accent => Some(Hue::Accent),
+            Tint::Grey => Some(Hue::Grey),
         }
     }
 
@@ -229,19 +226,22 @@ impl Tint {
         self.hue().map_or(p().danger, Hue::text)
     }
 
-    /// The 2px edge: the bright hue in dark, the text hue in light, so it holds 3:1 on both.
+    /// The 2px edge: the hue as text, so it holds 3:1 on paper in both themes.
     fn edge(self) -> Color32 {
         match (self.hue(), is_dark()) {
             (None, true) => TWITCH_RED,
             (None, false) => p().danger,
-            (Some(h), true) => h.bright(),
-            (Some(h), false) => h.deep(),
+            (Some(h), _) => h.text(),
         }
     }
 
     /// The row's fill: the bright hue at 16% (24% on hover) over paper, 20% (28%) in light.
     fn wash(self, hover: bool) -> Color32 {
-        let base = self.hue().map_or(TWITCH_RED, Hue::bright);
+        let base = match self.hue() {
+            None => TWITCH_RED,
+            Some(Hue::Grey) => p().edge,
+            Some(h) => h.bright(),
+        };
         let a = if is_dark() { 0.16 } else { 0.20 } + if hover { 0.08 } else { 0.0 };
         base.gamma_multiply(a)
     }
@@ -542,7 +542,7 @@ fn layout_parts(flow: &mut Flow, parts: &[Part], color: Color32, gone: bool, cx:
                 flow.text(v, strike(fmt(font, col)), Some(Hit::Name(login.clone())))
             }
             Part::Link { v, url } => {
-                let blue = Hue::Blue.text();
+                let blue = theme::accent_text();
                 let mut f = fmt(theme::text(TEXT_SIZE), if gone { c.muted } else { blue });
                 f.underline = Stroke::new(1.0, if gone { c.muted } else { blue.gamma_multiply(0.6) });
                 flow.text(v, strike(f), Some(Hit::Link(url.clone())));
@@ -576,18 +576,17 @@ fn layout_parts(flow: &mut Flow, parts: &[Part], color: Color32, gone: bool, cx:
     }
 }
 
-/// A mark's fill and ink by its hue: the platforms' own colours, or one of the app's hues.
+/// A mark's fill and ink by its hue: the platforms' own colours, the accent for the channel's
+/// own people, and grey for the rest.
 fn mark_colors(hue: &str) -> (Color32, Color32) {
-    match hue {
-        "twitch" => (Color32::from_rgb(0x91, 0x46, 0xff), Color32::WHITE),
-        "kick" => (Color32::from_rgb(0x53, 0xfc, 0x18), Color32::from_rgb(0x0b, 0x0e, 0x0f)),
-        "youtube" => (Color32::from_rgb(0xff, 0x00, 0x00), Color32::WHITE),
-        "sun" => (Hue::Sun.bright(), Hue::Sun.deep()),
-        "moss" => (Hue::Moss.bright(), Hue::Moss.deep()),
-        "lilac" => (Hue::Lilac.bright(), Hue::Lilac.deep()),
-        "blue" => (Hue::Blue.bright(), Hue::Blue.deep()),
-        _ => (p().barh, p().ink),
-    }
+    let h = match hue {
+        "twitch" => Hue::Twitch,
+        "kick" => Hue::Kick,
+        "youtube" => Hue::YouTube,
+        "accent" => Hue::Accent,
+        _ => Hue::Grey,
+    };
+    (h.bright(), h.deep())
 }
 
 /// Places a mark badge in the flow.
@@ -632,25 +631,18 @@ fn shorten(parts: &[Part], n: usize) -> Vec<Part> {
     out
 }
 
-/// The hue and icon of an activity row's square.
-fn activity_look(kind: &str, accent: Option<&str>) -> (Option<Hue>, &'static str) {
+/// The hue and icon of an activity row's square: the colour of the platform it came from, or
+/// the accent for a tip through Moomu (a Super Chat stays YouTube red).
+fn activity_look(kind: &str, login: &str) -> (Option<Hue>, &'static str) {
+    let from = Some(Hue::of_platform(login));
     match kind {
-        "sub" => (Some(Hue::Lilac), "sstar"),
-        "gift" => (Some(Hue::Lilac), "sstar"),
-        "prime" => (Some(Hue::Lilac), "crown"),
-        "bits" => (Some(Hue::Sun), "gem"),
-        "tip" => (Some(Hue::Sun), "dollar"),
-        "raid" => (Some(Hue::Blue), "raid"),
-        "redemption" => (Some(Hue::Moss), "spark"),
-        "announcement" => (
-            Some(match accent {
-                Some("moss") => Hue::Moss,
-                Some("sun") => Hue::Sun,
-                Some("lilac") => Hue::Lilac,
-                _ => Hue::Blue,
-            }),
-            "mega",
-        ),
+        "sub" | "gift" => (from, "sstar"),
+        "prime" => (from, "crown"),
+        "bits" => (from, "gem"),
+        "tip" => (Some(if login.starts_with("yt:") { Hue::YouTube } else { Hue::Accent }), "dollar"),
+        "raid" => (from, "raid"),
+        "redemption" => (from, "spark"),
+        "announcement" => (from, "mega"),
         _ => (None, "info"),
     }
 }
@@ -791,8 +783,8 @@ fn layout_row(row: &Row, width: f32, painter: &egui::Painter, images: &Images, c
             let tint = flags.first().map(|f| f.tint());
             Layout { width, height, items, tint, provisional }
         }
-        ChatEvent::Event { head: title, login, name, color, parts, accent, kind, amount, .. } => {
-            let (hue, icon) = activity_look(kind, accent.as_deref());
+        ChatEvent::Event { head: title, login, name, color, parts, kind, amount, .. } => {
+            let (hue, icon) = activity_look(kind, login);
             let (fill, ink) = hue.map_or((c.bar, c.ink2), |h| (h.bright(), h.deep()));
             let mut items =
                 vec![Item { rect: Rect::from_min_size(pos2(PAD_X, 8.0), vec2(40.0, 40.0)), kind: ItemKind::Square { fill, ink, icon }, hit: None, dim: false }];
@@ -1637,11 +1629,11 @@ impl App {
     fn notice(&mut self, ui: &mut egui::Ui, rect: Rect) -> f32 {
         let c = p();
         let (icon, ink, title, body, keys): (&str, Color32, &str, String, &[(&str, u8)]) = match (&self.problem, self.retrying) {
-            (_, true) => ("refresh", Hue::Lilac.text(), "Reconnecting to Twitch", "Chat comes back by itself once Twitch answers.".into(), &[]),
-            (Some((Problem::Offline, t)), _) => ("warn", Hue::Sun.text(), "Can't reach Twitch", t.clone(), &[("Reconnect chat", 0), ("Sign out", 1)]),
+            (_, true) => ("refresh", Hue::Grey.text(), "Reconnecting to Twitch", "Chat comes back by itself once Twitch answers.".into(), &[]),
+            (Some((Problem::Offline, t)), _) => ("warn", p().danger, "Can't reach Twitch", t.clone(), &[("Reconnect chat", 0), ("Sign out", 1)]),
             (Some((Problem::Rejected, t)), _) => ("alert", c.danger, "Twitch signed you out", t.clone(), &[("Reconnect account", 2), ("Sign out", 1)]),
             (Some((Problem::Scopes, t)), _) => {
-                ("info", Hue::Lilac.text(), "Moomu Chat needs more permissions", t.clone(), &[("Reconnect account", 2), ("Sign out", 1), ("Dismiss", 3)])
+                ("info", theme::accent_text(), "Moomu Chat needs more permissions", t.clone(), &[("Reconnect account", 2), ("Sign out", 1), ("Dismiss", 3)])
             }
             (None, false) => return 0.0,
         };
@@ -2394,7 +2386,7 @@ mod tests {
         row.mark = Mark::FirstEver;
         // A mention outranks a Hype Chat and a first message; all three get labels.
         assert_eq!(row_flags(&row, &prefs), vec![Flag::Mention, Flag::HypeChat, Flag::FirstEver]);
-        assert_eq!(row_flags(&row, &prefs)[0].tint(), Tint::Red);
+        assert_eq!(row_flags(&row, &prefs)[0].tint(), Tint::Accent);
         // Restricted always comes first, and shows even for someone whose highlights are off.
         row.mark = Mark::Restricted;
         prefs.no_highlight.insert("ana".into());
