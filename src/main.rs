@@ -14,6 +14,7 @@ mod legacy;
 mod lines;
 mod links;
 mod live;
+mod moomu;
 mod oauth;
 mod platform;
 mod secrets;

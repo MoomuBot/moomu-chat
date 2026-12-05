@@ -131,6 +131,9 @@ fn source(name: &str, size: f32) -> Option<String> {
     if name == "logo" {
         return Some(logo_svg());
     }
+    if name == "snout" {
+        return Some(format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-8 -867 948 948"><path fill="#fff" d="{MARK_PATH}"/></svg>"##));
+    }
     if let Some((_, inner)) = WINDOW.iter().find(|(n, _)| *n == name) {
         return Some(format!(
             r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#fff" stroke-width="1.75" stroke-linecap="square">{inner}</svg>"##
@@ -195,7 +198,7 @@ mod tests {
 
     #[test]
     fn every_icon_draws() {
-        for (name, _) in ICONS.iter().chain(WINDOW.iter()).chain([("logo", "")].iter()) {
+        for (name, _) in ICONS.iter().chain(WINDOW.iter()).chain([("logo", ""), ("snout", "")].iter()) {
             let svg = source(name, 16.0).unwrap_or_default();
             let img = rasterise(&svg, 32, 32);
             assert!(img.is_some(), "{name}");

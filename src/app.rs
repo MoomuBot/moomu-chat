@@ -997,6 +997,8 @@ pub struct App {
     recent_picks: Vec<String>,
     recent_names: Vec<String>,
     notices: notices::Notices,
+    /// Moomu, which brings your own Kick chat in.
+    moomu: crate::ui_events::MoomuState,
     update: Option<String>,
     updating: bool,
     /// When the person last pressed Check now, in egui seconds.
@@ -1125,6 +1127,7 @@ impl App {
             recent_picks,
             recent_names: Vec::new(),
             notices: notices::Notices::default(),
+            moomu: crate::ui_events::MoomuState::Off,
             update: None,
             updating: false,
             checked_at: None,
@@ -1401,6 +1404,23 @@ impl App {
                     a.state = state;
                 }
                 Event::Note { text, bad } => self.report(ctx, text, bad),
+                Event::Moomu(state) => {
+                    use crate::ui_events::MoomuState;
+                    match &state {
+                        MoomuState::Failed(why) => {
+                            self.post_notice("account:Moomu", why.clone(), notices::Weight::NeedsYou, Some(("Settings", notices::NoticeAction::OpenSettings)));
+                        }
+                        MoomuState::On { live: true, .. } if !matches!(self.moomu, MoomuState::On { .. }) => {
+                            self.drop_notice("account:Moomu");
+                        }
+                        MoomuState::On { .. } | MoomuState::Off => self.drop_notice("account:Moomu"),
+                        MoomuState::Waiting { .. } => {}
+                    }
+                    if matches!(self.moomu, MoomuState::Waiting { .. }) && matches!(state, MoomuState::On { .. }) {
+                        self.say(ctx, "Signed in to Moomu".into(), false);
+                    }
+                    self.moomu = state;
+                }
                 Event::UpdateReady(v) => {
                     self.post_notice(
                         "update",

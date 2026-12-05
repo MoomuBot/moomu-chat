@@ -69,7 +69,21 @@ pub enum AccountState {
     Failed(String),
 }
 
+/// Where the Moomu sign-in stands. Moomu relays your own Kick chat.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum MoomuState {
+    #[default]
+    Off,
+    /// Waiting for the code to be approved in the browser.
+    Waiting { code: String },
+    /// Signed in, for this channel. `control` says the sign-in is Moomu Control's.
+    On { name: String, control: bool, live: bool },
+    Failed(String),
+}
+
 pub enum Ui {
+    /// The Moomu sign-in, or its live feed, changed.
+    Moomu(MoomuState),
     /// A Kick or YouTube sign-in changed. `client_id` is the app it uses or would use, and
     /// `has_secret` says whether its secret is saved.
     Account {

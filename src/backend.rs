@@ -1,6 +1,7 @@
 //! Sign-in, chat start and stop, sending and moderation. The window calls these on the tokio
 //! runtime and gets results back as [`Ui`] events.
 
+mod moomu;
 mod platforms;
 
 use crate::chat::{self, Session as ChatSession};
@@ -37,6 +38,9 @@ pub struct Backend {
     yt_chats: Mutex<HashMap<String, crate::youtube::Session>>,
     /// Kick chats, keyed the same way.
     kick_chats: Mutex<HashMap<String, crate::kick::Session>>,
+    /// Moomu's live feed while it runs, and a Moomu sign-in waiting on the browser.
+    moomu_feed: Mutex<Option<CancellationToken>>,
+    moomu_login: Mutex<Option<CancellationToken>>,
 }
 
 /// One row of Twitch's subscriber list, or nothing when they don't subscribe.
@@ -94,6 +98,8 @@ impl Backend {
             platform_login: Mutex::new(HashMap::new()),
             yt_chats: Mutex::new(HashMap::new()),
             kick_chats: Mutex::new(HashMap::new()),
+            moomu_feed: Mutex::new(None),
+            moomu_login: Mutex::new(None),
         })
     }
 
@@ -196,11 +202,15 @@ impl Backend {
     }
 
     /// On launch: use the saved sign-in, or show the sign-in screen.
-    pub async fn restore(&self) {
+    pub async fn restore(self: &Arc<Self>) {
         self.restore_platforms().await;
         if std::env::var_os("MOOMU_CHAT_DEMO").is_some() {
+            self.tell_moomu(crate::ui_events::MoomuState::On { name: "haruxee".into(), control: false, live: true });
             return self.demo();
         }
+        // Moomu can be slow to answer; Twitch doesn't wait for it.
+        let b = Arc::clone(self);
+        tokio::spawn(async move { b.restore_moomu().await });
         match secrets::load_twitch() {
             Ok(Some(tokens)) => match client_for(tokens, self.notify.clone()) {
                 Ok(c) => {

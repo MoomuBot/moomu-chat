@@ -24,7 +24,7 @@ Moomu Chat uses Twitch's device sign-in, so it needs a Twitch application with C
 
 ### Kick
 
-Make an app at [kick.com/settings/developer](https://kick.com/settings/developer) with the redirect URL `http://localhost:51743/kick`, then paste its Client ID and Client secret into Settings > Account > Kick and press Sign in with Kick. Scopes: `user:read channel:read chat:write moderation:ban moderation:chat_message:manage events:subscribe`. Sending and moderation use Kick's public API. Kick only delivers chat messages to webhooks, so lines from Kick show once Moomu relays its `chat.message.sent` and `moderation.banned` events to the app (parsed in `src/kick.rs`).
+Make an app at [kick.com/settings/developer](https://kick.com/settings/developer) with the redirect URL `http://localhost:51743/kick`, then paste its Client ID and Client secret into Settings > Account > Kick and press Sign in with Kick. Scopes: `user:read channel:read chat:write moderation:ban moderation:chat_message:manage events:subscribe`. Sending and moderation use Kick's public API. Kick only delivers chat messages to webhooks, so lines from your own Kick channel come in through Moomu: sign in under Settings > Account > Moomu (or let Moomu Chat use Moomu Control's sign-in on the same computer), and Moomu's live feed at moomu.live passes Kick's `chat.message.sent` events on (`src/moomu.rs`, parsed in `src/kick.rs`). Other people's Kick channels can be sent to, but their lines don't show.
 
 ### YouTube
 

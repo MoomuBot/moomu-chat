@@ -190,7 +190,7 @@ impl Backend {
     }
 
     /// Your own Twitch login, when signed in.
-    async fn own_login(&self) -> Option<String> {
+    pub(super) async fn own_login(&self) -> Option<String> {
         if self.demo.load(Ordering::Relaxed) {
             return Some("haruxee".into());
         }
