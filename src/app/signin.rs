@@ -1,7 +1,9 @@
-//! Sign-in: the Client ID, then the code to enter on Twitch while Moomu Chat waits.
+//! Sign-in: through Moomu, which keeps Twitch and Kick signed in for good, or with your own
+//! Twitch app's Client ID and a code to enter on Twitch while Moomu Chat waits.
 
 use super::widgets::{self, Tone};
 use super::*;
+use crate::ui_events::MoomuState;
 
 const STEPS: [&str; 3] = [
     "Open dev.twitch.tv/console/apps and register an application.",
@@ -12,9 +14,14 @@ const STEPS: [&str; 3] = [
 impl App {
     pub(super) fn sign_in(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let c = p();
-        let Screen::SignIn { client_id, prefilled, code, busy } = &mut self.screen else {
+        let moomu = self.moomu.clone();
+        let Screen::SignIn { client_id, prefilled, code, busy, allow } = &mut self.screen else {
             return;
         };
+        let allow_url = allow.clone();
+        let mut moomu_in = false;
+        let mut moomu_cancel = false;
+        let mut allow_now: Option<String> = None;
         let w = (rect.width() - 32.0).min(400.0);
         let inner = Rect::from_min_max(pos2(rect.center().x - w / 2.0, rect.top() + 16.0), pos2(rect.center().x + w / 2.0, rect.bottom() - 32.0));
         let mut start: Option<String> = None;
@@ -42,6 +49,61 @@ impl App {
                 let (r, _) = ui.allocate_exact_size(lede.size(), Sense::hover());
                 painter.galley(r.min, lede, c.ink2);
                 ui.add_space(24.0);
+                // Through Moomu: one sign-in that Moomu Chat and Moomu Control share, renewed by Moomu.
+                let say = |ui: &mut egui::Ui, text: &str, color: Color32| {
+                    let g = widgets::wrapped(&painter, text, theme::text(14.0), color, w, 6);
+                    let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+                    painter.galley(r.min, g, color);
+                };
+                let (r, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
+                painter.text(pos2(r.left(), r.center().y), Align2::LEFT_CENTER, "With Moomu", text_m(14.0), c.ink);
+                ui.add_space(8.0);
+                match (&allow_url, &moomu) {
+                    (Some(url), _) => {
+                        say(ui, "One step left: allow Moomu on Twitch. Moomu Chat carries on by itself once you do, and stays signed in for good.", c.ink2);
+                        ui.add_space(16.0);
+                        let (kr, _) = ui.allocate_exact_size(vec2(w, KEY), Sense::hover());
+                        if widgets::key_at(ui, kr, Id::unique("allow-twitch"), "Allow on Twitch", Some("ext"), Tone::Primary, true).clicked() {
+                            allow_now = Some(url.clone());
+                        }
+                    }
+                    (None, MoomuState::Waiting { code }) => {
+                        say(ui, "Approve this code on the Moomu page that opened. Twitch asks once to allow Moomu right after.", c.ink2);
+                        ui.add_space(8.0);
+                        let mut f = fmt(mono_m(32.0), c.ink);
+                        f.extra_letter_spacing = 1.28;
+                        let g = painter.layout_job(LayoutJob::single_section(code.clone(), f));
+                        let (r, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
+                        painter.galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g, c.ink);
+                        ui.add_space(8.0);
+                        if widgets::link(ui, "Cancel").clicked() {
+                            moomu_cancel = true;
+                        }
+                    }
+                    (None, MoomuState::On { name, .. }) => {
+                        say(ui, &format!("Signed in to Moomu as {name}. Getting your Twitch sign-in from Moomu."), c.ink2);
+                    }
+                    (None, state) => {
+                        if let MoomuState::Failed(why) = state {
+                            say(ui, why, c.danger);
+                            ui.add_space(8.0);
+                        }
+                        say(ui, "Sign in once, and Moomu keeps Twitch and Kick signed in for Moomu Chat and Moomu Control. No Twitch app of your own needed.", c.ink2);
+                        ui.add_space(16.0);
+                        let (kr, _) = ui.allocate_exact_size(vec2(w, KEY), Sense::hover());
+                        if widgets::key_at(ui, kr, Id::unique("moomu-in"), "Sign in with Moomu", None, Tone::Primary, !*busy).clicked() {
+                            moomu_in = true;
+                        }
+                    }
+                }
+                ui.add_space(32.0);
+                painter.hline(inner.x_range(), ui.cursor().top(), Stroke::new(1.0, c.line));
+                ui.add_space(24.0);
+                let (r, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
+                painter.text(pos2(r.left(), r.center().y), Align2::LEFT_CENTER, "Or with your own Twitch app", text_m(14.0), c.ink);
+                ui.add_space(8.0);
+                say(ui, "Twitch can sign this way out every so often, and only Moomu Chat uses it.", c.muted);
+                ui.add_space(16.0);
                 if *prefilled {
                     let g = widgets::wrapped(&painter, "Moomu Control's Client ID is filled in. Keep it, or paste another.", theme::text(13.0), c.muted, w, 4);
                     let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
@@ -81,7 +143,7 @@ impl App {
                 ui.add_space(24.0);
                 let (kr, _) = ui.allocate_exact_size(vec2(w, KEY), Sense::hover());
                 let ready = !*busy && !client_id.trim().is_empty();
-                if (widgets::key_at(ui, kr, Id::unique("continue"), "Continue on Twitch", None, Tone::Primary, ready).clicked() || (enter && ready)) && ready {
+                if (widgets::key_at(ui, kr, Id::unique("continue"), "Continue on Twitch", None, Tone::Plain, ready).clicked() || (enter && ready)) && ready {
                     *busy = true;
                     start = Some(client_id.trim().to_string());
                 }
@@ -126,6 +188,18 @@ impl App {
         });
         if let Some(url) = open_url {
             let _ = open::that_detached(url);
+        }
+        if moomu_in {
+            let b = self.backend.clone();
+            self.rt.spawn(async move { b.moomu_sign_in().await });
+        }
+        if moomu_cancel {
+            let b = self.backend.clone();
+            self.rt.spawn(async move { b.cancel_moomu_sign_in().await });
+        }
+        if let Some(url) = allow_now {
+            let b = self.backend.clone();
+            self.rt.spawn(async move { b.allow_on_twitch(url).await });
         }
         if cancel {
             *code = None;

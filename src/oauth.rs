@@ -308,16 +308,42 @@ pub struct Account {
     tokens: Mutex<Tokens>,
     saved: Box<dyn Fn(&Tokens) + Send + Sync>,
     rejected: Box<dyn Fn() + Send + Sync>,
+    /// Set when Moomu keeps this sign-in: renewals ask Moomu, for this platform.
+    lent: Option<(std::sync::Arc<crate::moomu::Broker>, &'static str)>,
 }
 
 impl Account {
+    /// A sign-in Moomu keeps and renews. Nothing about it is saved here.
+    pub fn lent(
+        provider: &'static Provider,
+        tokens: Tokens,
+        broker: std::sync::Arc<crate::moomu::Broker>,
+        platform: &'static str,
+        rejected: Box<dyn Fn() + Send + Sync>,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            provider,
+            http: http_client()?,
+            stream_http: stream_client()?,
+            tokens: Mutex::new(tokens),
+            saved: Box::new(|_| {}),
+            rejected,
+            lent: Some((broker, platform)),
+        })
+    }
+
+    /// True when Moomu keeps this sign-in.
+    pub fn is_lent(&self) -> bool {
+        self.lent.is_some()
+    }
+
     pub fn new(
         provider: &'static Provider,
         tokens: Tokens,
         saved: Box<dyn Fn(&Tokens) + Send + Sync>,
         rejected: Box<dyn Fn() + Send + Sync>,
     ) -> Result<Self, String> {
-        Ok(Self { provider, http: http_client()?, stream_http: stream_client()?, tokens: Mutex::new(tokens), saved, rejected })
+        Ok(Self { provider, http: http_client()?, stream_http: stream_client()?, tokens: Mutex::new(tokens), saved, rejected, lent: None })
     }
 
     pub async fn tokens(&self) -> Tokens {
@@ -337,6 +363,23 @@ impl Account {
 
     async fn bearer(&self, force: bool) -> Result<String, ApiError> {
         let mut t = self.tokens.lock().await;
+        if let Some((broker, platform)) = &self.lent {
+            if force || (t.expires_at > 0 && t.expires_at - 60 < now()) {
+                use crate::moomu::LendError;
+                match broker.lend(platform, force).await {
+                    Ok(lent) => {
+                        t.access = lent.access;
+                        t.expires_at = lent.expires_at;
+                    }
+                    Err(e @ (LendError::SignedOut | LendError::Needs { .. })) => {
+                        (self.rejected)();
+                        return Err(ApiError::new(401, e.to_string()));
+                    }
+                    Err(e) => return Err(ApiError::new(0, e.to_string())),
+                }
+            }
+            return Ok(t.access.clone());
+        }
         if force || (t.expires_at > 0 && t.expires_at - 60 < now()) {
             match refresh(&self.http, self.provider, &t).await {
                 Ok(n) => {
