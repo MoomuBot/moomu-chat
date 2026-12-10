@@ -604,6 +604,9 @@ struct AccountRow<'a> {
     key: Option<(&'a str, Tone, bool)>,
 }
 
+/// A row's key: its label, tone, whether it can be pressed, and what pressing it asks for.
+type RowKey = (&'static str, Tone, bool, WinAsk);
+
 enum Tile {
     Mark(crate::emotes::Badge),
     Snout,
@@ -720,7 +723,7 @@ impl App {
         for plat in [Platform::Kick, Platform::YouTube] {
             let acc = self.accounts.get(&plat).cloned().unwrap_or_default();
             let pname = plat.name();
-            let (title, status, alert, key): (String, String, bool, Option<(&str, Tone, bool, WinAsk)>) = match &acc.state {
+            let (title, status, alert, key): (String, String, bool, Option<RowKey>) = match &acc.state {
                 AccountState::Off => (pname.into(), "Not linked".into(), false, Some(("Link", Tone::Plain, moomu_on, WinAsk::PlatformIn(plat)))),
                 AccountState::Waiting => {
                     (pname.into(), "Finish on the Moomu page that opened".into(), false, Some(("Cancel", Tone::Plain, true, WinAsk::PlatformCancel(plat))))
