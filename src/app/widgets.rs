@@ -158,11 +158,6 @@ pub fn field_at(ui: &mut egui::Ui, rect: Rect, id: Id, text: &mut String, hint: 
     field_inner(ui, rect, id, text, hint, font, enabled, invalid, false)
 }
 
-/// A field whose text shows as dots, for a client secret.
-pub fn secret_at(ui: &mut egui::Ui, rect: Rect, id: Id, text: &mut String, hint: &str, font: egui::FontId, enabled: bool) -> Response {
-    field_inner(ui, rect, id, text, hint, font, enabled, false, true)
-}
-
 #[allow(clippy::too_many_arguments)]
 fn field_inner(
     ui: &mut egui::Ui,

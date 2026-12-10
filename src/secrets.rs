@@ -11,7 +11,7 @@ const SERVICE: &str = "app.moomu.chat";
 /// Where Sylva Chat kept the same entries.
 const LEGACY_SERVICE: &str = "app.sylva.chat";
 const TWITCH: &str = "twitch-tokens";
-/// Moomu Control's stores, newest first, read only to suggest the Client ID it already uses.
+/// Moomu Control's stores, newest first, read only to share its Moomu sign-in.
 const DESKTOP_SERVICES: [&str; 2] = ["app.moomu.control", "app.pine.desktop"];
 
 fn entry(service: &str, name: &str) -> Result<keyring::Entry, String> {
@@ -96,15 +96,6 @@ pub fn clear_platform(service: &str, keep_app: Option<&crate::oauth::Tokens>) ->
         }
         None => remove(&format!("{service}-tokens")),
     }
-}
-
-/// The Client ID Moomu Control signed in to Twitch with, if it has one.
-pub fn desktop_client_id() -> Option<String> {
-    DESKTOP_SERVICES.iter().find_map(|svc| {
-        let s = read_raw(svc, TWITCH).ok()??;
-        let t: TwitchTokens = serde_json::from_str(&s).ok()?;
-        Some(t.client_id).filter(|c| !c.is_empty())
-    })
 }
 
 /// Moomu Chat's own Moomu sign-in.

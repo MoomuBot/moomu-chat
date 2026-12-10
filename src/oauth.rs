@@ -1,46 +1,18 @@
-//! Signing in to Kick and YouTube in the browser: the authorization code flow with PKCE, the
-//! answer caught on this computer (a loopback address), and tokens kept fresh. Twitch keeps
-//! its own device sign-in in `twitch.rs`.
+//! Kick and YouTube sign-ins and their tokens, kept fresh. Moomu keeps these sign-ins and lends
+//! them (see `moomu.rs`); a sign-in saved here before that still renews itself. Twitch keeps its
+//! own device sign-in in `twitch.rs`.
 
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use base64::Engine;
 use reqwest::{Method, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, Mutex};
-use tokio_util::sync::CancellationToken;
+use tokio::sync::Mutex;
 
 /// One service's sign-in.
 pub struct Provider {
     pub name: &'static str,
-    pub auth_url: &'static str,
     pub token_url: &'static str,
     pub revoke_url: Option<&'static str>,
-    pub scope: &'static str,
-    /// More parameters for the browser page, like Google's offline access.
-    pub extra: &'static [(&'static str, &'static str)],
-    /// The host the redirect names, as registered with the service.
-    pub host: &'static str,
-    /// A fixed port, where the service wants the redirect to match exactly. None takes any free
-    /// port, as Google allows for desktop apps.
-    pub port: Option<u16>,
-    pub path: &'static str,
-}
-
-impl Provider {
-    pub fn redirect_uri(&self, port: u16) -> String {
-        format!("http://{}:{port}{}", self.host, self.path)
-    }
-
-    /// The redirect to register with the service, where it is fixed.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn fixed_redirect(&self) -> Option<String> {
-        self.port.map(|p| self.redirect_uri(p))
-    }
 }
 
 /// A sign-in, with the app it was made with, kept in the credential store.
@@ -102,17 +74,6 @@ fn now() -> i64 {
     chrono::Utc::now().timestamp()
 }
 
-fn random(n: usize) -> Result<String, String> {
-    let mut buf = vec![0u8; n];
-    getrandom::getrandom(&mut buf).map_err(|e| format!("could not make a sign-in code: {e}"))?;
-    Ok(URL_SAFE_NO_PAD.encode(buf))
-}
-
-/// The PKCE challenge for a verifier: its SHA-256, base64url without padding.
-pub fn challenge(verifier: &str) -> String {
-    URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
-}
-
 pub fn http_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder().user_agent(concat!("MoomuChat/", env!("CARGO_PKG_VERSION"))).timeout(Duration::from_secs(20)).build().map_err(|e| e.to_string())
 }
@@ -126,144 +87,6 @@ pub fn stream_client() -> Result<reqwest::Client, String> {
         .read_timeout(Duration::from_secs(90))
         .build()
         .map_err(|e| e.to_string())
-}
-
-const DONE_PAGE: &str = "<!doctype html><meta charset=utf-8><title>Moomu Chat</title><body style=\"font-family:sans-serif;background:#14171c;color:#e8ebf0;display:grid;place-items:center;height:90vh\"><p>You're signed in. You can close this tab and go back to Moomu Chat.</p>";
-const FAIL_PAGE: &str = "<!doctype html><meta charset=utf-8><title>Moomu Chat</title><body style=\"font-family:sans-serif;background:#14171c;color:#e8ebf0;display:grid;place-items:center;height:90vh\"><p>That sign-in didn't finish. Go back to Moomu Chat and try again.</p>";
-
-async fn respond(mut s: TcpStream, status: &str, body: &str) {
-    let r = format!("HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-    let _ = s.write_all(r.as_bytes()).await;
-    let _ = s.shutdown().await;
-}
-
-/// The path and query of one HTTP request, read from its first line.
-async fn read_target(s: &mut TcpStream) -> Option<String> {
-    let mut buf = Vec::with_capacity(1024);
-    let mut chunk = [0u8; 1024];
-    while !buf.windows(4).any(|w| w == b"\r\n\r\n") && buf.len() < 16 * 1024 {
-        let n = tokio::time::timeout(Duration::from_secs(10), s.read(&mut chunk)).await.ok()?.ok()?;
-        if n == 0 {
-            break;
-        }
-        buf.extend_from_slice(&chunk[..n]);
-    }
-    let text = String::from_utf8_lossy(&buf);
-    let mut first = text.lines().next()?.split_whitespace();
-    (first.next()? == "GET").then_some(())?;
-    first.next().map(str::to_string)
-}
-
-/// Listens on the redirect's address. A fixed port listens on both loopback addresses, since
-/// a browser may take `localhost` to either.
-async fn listen(p: &Provider) -> Result<(Vec<TcpListener>, u16), String> {
-    match p.port {
-        Some(port) => {
-            let mut out = Vec::new();
-            for addr in [format!("127.0.0.1:{port}"), format!("[::1]:{port}")] {
-                if let Ok(l) = TcpListener::bind(&addr).await {
-                    out.push(l);
-                }
-            }
-            if out.is_empty() {
-                return Err(format!("Moomu Chat couldn't listen for the {} sign-in on port {port}. Close whatever is using it and try again.", p.name));
-            }
-            Ok((out, port))
-        }
-        None => {
-            let l = TcpListener::bind("127.0.0.1:0").await.map_err(|e| format!("Moomu Chat couldn't listen for the {} sign-in: {e}", p.name))?;
-            let port = l.local_addr().map_err(|e| e.to_string())?.port();
-            Ok((vec![l], port))
-        }
-    }
-}
-
-/// Opens the service's sign-in page and waits for its answer, then trades the code for tokens.
-/// Gives up after ten minutes or when `cancel` fires.
-pub async fn authorize(http: &reqwest::Client, p: &Provider, client_id: &str, client_secret: &str, cancel: &CancellationToken) -> Result<Tokens, String> {
-    let (listeners, port) = listen(p).await?;
-    let redirect = p.redirect_uri(port);
-    let verifier = random(48)?;
-    let state = random(16)?;
-    let mut params: Vec<(&str, String)> = vec![
-        ("client_id", client_id.to_string()),
-        ("response_type", "code".into()),
-        ("redirect_uri", redirect.clone()),
-        ("scope", p.scope.into()),
-        ("state", state.clone()),
-        ("code_challenge", challenge(&verifier)),
-        ("code_challenge_method", "S256".into()),
-    ];
-    params.extend(p.extra.iter().map(|(k, v)| (*k, v.to_string())));
-    let url = Url::parse_with_params(p.auth_url, &params).map_err(|e| e.to_string())?;
-    if open::that_detached(url.as_str()).is_err() {
-        return Err(format!("Moomu Chat couldn't open your browser for the {} sign-in.", p.name));
-    }
-
-    let (tx, mut rx) = mpsc::channel::<TcpStream>(8);
-    let stop = CancellationToken::new();
-    for l in listeners {
-        let (tx, stop) = (tx.clone(), stop.clone());
-        tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    _ = stop.cancelled() => break,
-                    a = l.accept() => match a {
-                        Ok((s, _)) => if tx.send(s).await.is_err() { break },
-                        Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
-                    },
-                }
-            }
-        });
-    }
-    drop(tx);
-    let _stop = stop.drop_guard();
-    let deadline = tokio::time::sleep(Duration::from_secs(600));
-    tokio::pin!(deadline);
-    let code = loop {
-        let mut s = tokio::select! {
-            _ = cancel.cancelled() => return Err("cancelled".into()),
-            _ = &mut deadline => return Err(format!("The {} sign-in took too long. Try again.", p.name)),
-            s = rx.recv() => s.ok_or_else(|| "sign-in stopped".to_string())?,
-        };
-        let Some(target) = read_target(&mut s).await else {
-            continue;
-        };
-        let Ok(u) = Url::parse(&format!("http://localhost{target}")) else {
-            respond(s, "400 Bad Request", FAIL_PAGE).await;
-            continue;
-        };
-        if u.path() != p.path {
-            respond(s, "404 Not Found", "").await;
-            continue;
-        }
-        let q: std::collections::HashMap<String, String> = u.query_pairs().into_owned().collect();
-        if q.get("state") != Some(&state) {
-            respond(s, "400 Bad Request", FAIL_PAGE).await;
-            continue;
-        }
-        if let Some(err) = q.get("error") {
-            respond(s, "200 OK", FAIL_PAGE).await;
-            let why = q.get("error_description").cloned().unwrap_or_else(|| err.clone());
-            return Err(if err == "access_denied" { format!("The {} sign-in was turned down.", p.name) } else { format!("{} said: {why}", p.name) });
-        }
-        let Some(code) = q.get("code").filter(|c| !c.is_empty()).cloned() else {
-            respond(s, "400 Bad Request", FAIL_PAGE).await;
-            continue;
-        };
-        respond(s, "200 OK", DONE_PAGE).await;
-        break code;
-    };
-    let form = [
-        ("grant_type", "authorization_code"),
-        ("client_id", client_id),
-        ("client_secret", client_secret),
-        ("redirect_uri", &redirect),
-        ("code_verifier", &verifier),
-        ("code", &code),
-    ];
-    let t = token_call(http, p, &form).await.map_err(|e| format!("{} didn't finish the sign-in: {e}", p.name))?;
-    Ok(Tokens { client_id: client_id.into(), client_secret: client_secret.into(), ..t })
 }
 
 async fn token_call(http: &reqwest::Client, p: &Provider, form: &[(&str, &str)]) -> Result<Tokens, ApiError> {
@@ -352,13 +175,6 @@ impl Account {
 
     pub fn http(&self) -> &reqwest::Client {
         &self.http
-    }
-
-    /// Changes the kept sign-in, like adding who it belongs to, and saves it.
-    pub async fn update(&self, f: impl FnOnce(&mut Tokens)) {
-        let mut t = self.tokens.lock().await;
-        f(&mut t);
-        (self.saved)(&t);
     }
 
     async fn bearer(&self, force: bool) -> Result<String, ApiError> {
@@ -522,12 +338,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pkce_challenge_matches_the_rfc() {
-        // RFC 7636, appendix B.
-        assert_eq!(challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
-    }
-
-    #[test]
     fn objects_from_pieces() {
         let mut s = ObjectScanner::default();
         assert!(s.push(b"[{\"a\":\"x}{\\\"").is_empty());
@@ -539,21 +349,5 @@ mod tests {
         let got = s.push(b"\n]data: {\"e\":3}\n\n");
         assert_eq!(got.len(), 1);
         assert_eq!(got[0]["e"], 3);
-    }
-
-    #[test]
-    fn redirects() {
-        let p = Provider {
-            name: "Kick",
-            auth_url: "",
-            token_url: "",
-            revoke_url: None,
-            scope: "",
-            extra: &[],
-            host: "localhost",
-            port: Some(51743),
-            path: "/kick",
-        };
-        assert_eq!(p.fixed_redirect().as_deref(), Some("http://localhost:51743/kick"));
     }
 }

@@ -19,14 +19,8 @@ use tokio_util::sync::CancellationToken;
 
 pub static PROVIDER: Provider = Provider {
     name: "YouTube",
-    auth_url: "https://accounts.google.com/o/oauth2/v2/auth",
     token_url: "https://oauth2.googleapis.com/token",
     revoke_url: Some("https://oauth2.googleapis.com/revoke"),
-    scope: "https://www.googleapis.com/auth/youtube.force-ssl",
-    extra: &[("access_type", "offline"), ("prompt", "consent")],
-    host: "127.0.0.1",
-    port: None,
-    path: "/",
 };
 
 const API: &str = "https://www.googleapis.com/youtube/v3";
@@ -35,25 +29,6 @@ const PARTS: &str = "id,snippet,authorDetails";
 const POLL_FLOOR: Duration = Duration::from_secs(6);
 /// YouTube's limit on one chat message.
 pub const MAX_LEN: usize = 200;
-
-/// The signed-in channel: its id, handle and name, for the account and for mentions.
-pub async fn whoami(acct: &Account) -> Result<(String, String, String, String), ApiError> {
-    let v = acct.call(Method::GET, &format!("{API}/channels"), &[("part", "snippet".into()), ("mine", "true".into())], None).await?;
-    let ch = &v["items"][0];
-    let id = ch["id"].as_str().unwrap_or_default().to_string();
-    if id.is_empty() {
-        return Err(ApiError {
-            status: 404,
-            message: "This Google account has no YouTube channel. Make one on YouTube, then sign in again.".into(),
-            reason: String::new(),
-        });
-    }
-    let s = &ch["snippet"];
-    let handle = s["customUrl"].as_str().unwrap_or_default().trim_start_matches('@').to_lowercase();
-    let name = s["title"].as_str().unwrap_or(&id).to_string();
-    let avatar = s["thumbnails"]["default"]["url"].as_str().unwrap_or_default().to_string();
-    Ok((id, handle, name, avatar))
-}
 
 /// A YouTube channel, and its live chat when it is streaming.
 #[derive(Debug, Clone, Default)]

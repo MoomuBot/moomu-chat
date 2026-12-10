@@ -47,6 +47,7 @@ pub struct Backend {
     allowing: Mutex<Option<CancellationToken>>,
     /// Kick through Moomu was signed out here; leave it until the next launch.
     kick_unlent: AtomicBool,
+    yt_unlent: AtomicBool,
 }
 
 /// One row of Twitch's subscriber list, or nothing when they don't subscribe.
@@ -109,6 +110,7 @@ impl Backend {
             broker: RwLock::new(None),
             allowing: Mutex::new(None),
             kick_unlent: AtomicBool::new(false),
+            yt_unlent: AtomicBool::new(false),
         })
     }
 
@@ -228,7 +230,7 @@ impl Backend {
                 Ok(c) => {
                     *self.twitch.write().await = Some(c);
                     self.start_chat().await;
-                    self.lend_kick().await;
+                    self.lend_platforms().await;
                     return;
                 }
                 Err(crate::moomu::LendError::Needs { url, .. }) => allow = Some(url),
@@ -244,7 +246,7 @@ impl Backend {
                     if let Some(url) = allow {
                         self.ask_allow(url);
                     } else if !signed_in_to_moomu {
-                        self.note("Sign in with Moomu in Settings, and Twitch and Kick stay signed in here for good.", true);
+                        self.note("Sign in with Moomu in Settings, and Twitch, Kick and YouTube stay signed in here for good.", true);
                     }
                     return;
                 }
@@ -253,7 +255,7 @@ impl Backend {
             Ok(None) => {}
             Err(e) => self.note(e, true),
         }
-        (self.notify)(Ui::SignedOut { suggested_client_id: secrets::desktop_client_id(), allow });
+        (self.notify)(Ui::SignedOut { allow });
     }
 
     /// Twitch through Moomu: a token Moomu keeps renewed, and who it belongs to.
@@ -326,7 +328,7 @@ impl Backend {
                         *self.twitch.write().await = Some(c);
                         self.start_chat().await;
                     }
-                    self.lend_kick().await;
+                    self.lend_platforms().await;
                     return;
                 }
                 Err(crate::moomu::LendError::SignedOut) => return,
@@ -533,11 +535,8 @@ impl Backend {
     }
 
     /// Twitch's device sign-in: shows a code, then waits for the user to approve it.
-    pub async fn sign_in(self: Arc<Self>, client_id: String) {
-        let client_id = client_id.trim().to_string();
-        if client_id.is_empty() {
-            return (self.notify)(Ui::SignInFailed("Paste your Twitch Client ID first.".into()));
-        }
+    pub async fn sign_in(self: Arc<Self>) {
+        let client_id = twitch::CLIENT_ID.to_string();
         let result = async {
             let http = twitch::http_client().map_err(|e| e.to_string())?;
             let code = twitch::start_device_flow(&http, &client_id, SCOPES).await.map_err(|e| e.to_string())?;
@@ -603,7 +602,7 @@ impl Backend {
         if let Err(e) = secrets::clear_twitch() {
             self.note(e, true);
         }
-        (self.notify)(Ui::SignedOut { suggested_client_id: secrets::desktop_client_id(), allow: None });
+        (self.notify)(Ui::SignedOut { allow: None });
     }
 
     /// Emote codes for Tab completion, shortest first.

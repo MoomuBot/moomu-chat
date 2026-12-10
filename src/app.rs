@@ -860,7 +860,7 @@ fn layout_row(row: &Row, width: f32, painter: &egui::Painter, images: &Images, c
 
 enum Screen {
     Starting,
-    SignIn { client_id: String, prefilled: bool, code: Option<DeviceCode>, busy: bool, allow: Option<String> },
+    SignIn { code: Option<DeviceCode>, busy: bool, allow: Option<String> },
     Chat,
 }
 
@@ -998,7 +998,6 @@ pub struct App {
     /// When the person last pressed Check now, in egui seconds.
     checked_at: Option<f64>,
     pinned: bool,
-    saved_client_id: String,
     focus_composer: bool,
     /// The settings and theme the rows were laid out with.
     shown_settings: Option<Arc<crate::settings::Settings>>,
@@ -1020,7 +1019,6 @@ pub struct PlatformAccount {
 
 const PINNED_KEY: &str = "pinned";
 const SETTINGS_KEY: &str = "settings";
-const CLIENT_KEY: &str = "client-id";
 const RECENT_KEY: &str = "recent-emotes";
 
 /// Whether the window draws dark: the setting, or the system's when it follows the system.
@@ -1051,7 +1049,6 @@ impl App {
         if let Some(json) = cc.storage.and_then(|s| s.get_string(SETTINGS_KEY)) {
             crate::settings::load(&json);
         }
-        let saved_client_id = cc.storage.and_then(|s| s.get_string(CLIENT_KEY)).unwrap_or_default();
         let recent_picks = cc
             .storage
             .and_then(|s| s.get_string(RECENT_KEY))
@@ -1127,7 +1124,6 @@ impl App {
             updating: false,
             checked_at: None,
             pinned,
-            saved_client_id,
             focus_composer: false,
             shown_settings: None,
             shown_dark: None,
@@ -1303,7 +1299,7 @@ impl App {
                         }
                     }
                 }
-                Event::SignedOut { suggested_client_id, allow } => {
+                Event::SignedOut { allow } => {
                     self.me = None;
                     self.me_profile = None;
                     self.rooms.clear();
@@ -1315,17 +1311,13 @@ impl App {
                     self.card = None;
                     self.ctx_menu = None;
                     self.picker.open = false;
-                    let suggested = suggested_client_id.unwrap_or_default();
-                    let client_id = if self.saved_client_id.is_empty() { suggested.clone() } else { self.saved_client_id.clone() };
-                    let prefilled = self.saved_client_id.is_empty() && !suggested.is_empty();
-                    // Reconnect signs out and straight back in with the same Client ID.
-                    let auto = std::mem::take(&mut self.reconnecting) && !client_id.trim().is_empty() && allow.is_none();
+                    // Reconnect signs out and straight back in.
+                    let auto = std::mem::take(&mut self.reconnecting) && allow.is_none();
                     if auto {
-                        self.saved_client_id = client_id.trim().to_string();
-                        let (b, id) = (self.backend.clone(), client_id.clone());
-                        self.rt.spawn(async move { b.sign_in(id).await });
+                        let b = self.backend.clone();
+                        self.rt.spawn(async move { b.sign_in().await });
                     }
-                    self.screen = Screen::SignIn { client_id, prefilled, code: None, busy: auto, allow };
+                    self.screen = Screen::SignIn { code: None, busy: auto, allow };
                 }
                 Event::DeviceCode(code) => {
                     if let Screen::SignIn { code: c, .. } = &mut self.screen {
@@ -2257,7 +2249,6 @@ impl eframe::App for App {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         storage.set_string(SETTINGS_KEY, crate::settings::to_json());
         storage.set_string(PINNED_KEY, if self.pinned { "1".into() } else { String::new() });
-        storage.set_string(CLIENT_KEY, self.saved_client_id.clone());
         storage.set_string(RECENT_KEY, self.recent_picks.join("\n"));
     }
 

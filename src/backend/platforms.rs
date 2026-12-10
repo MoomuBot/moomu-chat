@@ -5,6 +5,7 @@ use super::{Backend, CmdResult};
 use crate::lines::ChatEvent;
 use crate::oauth::{self, Account, Tokens};
 use crate::platform::{Platform, KICK, YT};
+use crate::moomu::LendError;
 use crate::secrets;
 use crate::ui_events::{AccountState, Problem, Profile, Ui};
 use crate::{kick, youtube};
@@ -94,150 +95,158 @@ impl Backend {
         }
     }
 
-    /// Signs in to Kick or YouTube in the browser with the app the person registered there. An
-    /// empty secret keeps the one saved before.
-    pub async fn platform_sign_in(&self, p: Platform, client_id: String, client_secret: String) {
-        let saved = secrets::load_platform(service(p)).ok().flatten().unwrap_or_default();
-        let client_id = client_id.trim().to_string();
-        let mut client_secret = client_secret.trim().to_string();
-        if client_secret.is_empty() && client_id == saved.client_id {
-            client_secret = saved.client_secret.clone();
-        }
-        let app = Tokens { client_id: client_id.clone(), client_secret: client_secret.clone(), ..Default::default() };
-        if client_id.is_empty() {
-            return self.tell_account(p, AccountState::Failed(format!("Paste the Client ID of your {} app first.", p.name())), &app);
-        }
-        if client_secret.is_empty() {
-            return self.tell_account(p, AccountState::Failed(format!("Paste the Client secret of your {} app too.", p.name())), &app);
-        }
-        let cancel = CancellationToken::new();
-        if let Some(old) = self.platform_login.lock().await.insert(p, cancel.clone()) {
-            old.cancel();
-        }
-        self.tell_account(p, AccountState::Waiting, &app);
-        let result = async {
-            let http = oauth::http_client()?;
-            let tokens = oauth::authorize(&http, provider(p), &client_id, &client_secret, &cancel).await?;
-            let acct = self.account_for(p, tokens)?;
-            match p {
-                Platform::Kick => {
-                    let (id, name, avatar) = kick::whoami(&acct).await.map_err(|e| format!("Kick said: {e}"))?;
-                    acct.update(|t| {
-                        t.user_id = id;
-                        t.login = name.to_lowercase();
-                        t.name = name;
-                        t.avatar = avatar;
-                    })
-                    .await;
-                }
-                _ => {
-                    let (id, handle, name, avatar) = youtube::whoami(&acct).await.map_err(|e| e.message.clone())?;
-                    acct.update(|t| {
-                        t.user_id = id;
-                        t.login = handle;
-                        t.name = name;
-                        t.avatar = avatar;
-                    })
-                    .await;
-                }
-            }
-            Ok::<_, String>(acct)
-        }
-        .await;
-        self.platform_login.lock().await.remove(&p);
-        match result {
-            Ok(acct) => {
-                let t = acct.tokens().await;
-                *self.account_slot(p).write().await = Some(acct);
-                self.tell_account(p, AccountState::On { name: t.name.clone(), avatar: t.avatar.clone(), moomu: false }, &t);
-                self.sync_merged().await;
-            }
-            Err(_) if cancel.is_cancelled() => self.tell_account(p, AccountState::Off, &app),
-            Err(e) => self.tell_account(p, AccountState::Failed(e), &app),
-        }
-    }
-
     pub async fn cancel_platform_sign_in(&self, p: Platform) {
         if let Some(c) = self.platform_login.lock().await.remove(&p) {
             c.cancel();
         }
     }
 
-    /// Signs out of Kick or YouTube and closes its chats. The app's Client ID and secret stay, so
-    /// signing in again needs nothing typed.
-    /// Kick through Moomu, when Kick is linked there: Moomu keeps it signed in, so nothing
-    /// here runs out. It takes the place of a Kick sign-in made on this computer.
-    pub(super) async fn lend_kick(&self) {
-        if self.kick_unlent.load(Ordering::Relaxed) {
-            return;
+    /// Whether this computer stopped using `p` from Moomu until the next launch.
+    fn unlent(&self, p: Platform) -> &std::sync::atomic::AtomicBool {
+        match p {
+            Platform::Kick => &self.kick_unlent,
+            _ => &self.yt_unlent,
         }
-        let Some(broker) = self.broker.read().await.clone() else { return };
-        let lent = match broker.lend("kick", false).await {
-            Ok(l) => l,
-            Err(e) => return log::info!("kick through moomu: {e}"),
+    }
+
+    /// Kick and YouTube through Moomu, where they are linked there.
+    pub(super) async fn lend_platforms(&self) {
+        for p in [Platform::Kick, Platform::YouTube] {
+            if self.unlent(p).load(Ordering::Relaxed) {
+                continue;
+            }
+            if let Err(e) = self.lend_platform(p).await {
+                log::info!("{} through moomu: {e}", service(p));
+            }
+        }
+    }
+
+    /// Uses the sign-in Moomu keeps for `p`: Moomu renews it, so nothing here runs out. It
+    /// takes the place of a sign-in made on this computer.
+    async fn lend_platform(&self, p: Platform) -> Result<(), LendError> {
+        let Some(broker) = self.broker.read().await.clone() else {
+            return Err(LendError::SignedOut);
         };
-        let p = Platform::Kick;
+        let lent = broker.lend(service(p), false).await?;
         let tokens = Tokens {
             client_id: lent.client_id,
             access: lent.access,
             expires_at: lent.expires_at,
             user_id: lent.user_id,
-            login: lent.login.to_lowercase(),
+            login: if p == Platform::Kick { lent.login.to_lowercase() } else { lent.login.clone() },
             name: if lent.name.is_empty() { lent.login.clone() } else { lent.name },
             avatar: lent.avatar,
             ..Default::default()
         };
         let notify = self.notify.clone();
-        let acct = match Account::lent(
+        let acct = Account::lent(
             provider(p),
             tokens.clone(),
             broker,
-            "kick",
+            service(p),
             Box::new(move || {
                 notify(Ui::Account {
                     platform: p,
-                    state: AccountState::Failed("Kick stopped accepting Moomu's sign-in. Link Kick again on moomu.live, on the Platforms page.".into()),
+                    state: AccountState::Failed(format!("{} stopped accepting Moomu's sign-in. Sign in again.", p.name())),
                     client_id: String::new(),
                     has_secret: false,
                 });
             }),
-        ) {
-            Ok(a) => Arc::new(a),
-            Err(e) => return log::warn!("{e}"),
-        };
+        )
+        .map(Arc::new)
+        .map_err(LendError::Other)?;
         let before = self.account_slot(p).write().await.replace(acct);
         if before.as_ref().is_some_and(|a| !a.is_lent()) {
-            self.kick_chats.lock().await.clear();
+            match p {
+                Platform::Kick => self.kick_chats.lock().await.clear(),
+                _ => self.yt_chats.lock().await.clear(),
+            }
         }
-        let saved = secrets::load_platform(service(p)).ok().flatten().unwrap_or_default();
         (self.notify)(Ui::Account {
             platform: p,
             state: AccountState::On { name: tokens.name.clone(), avatar: tokens.avatar.clone(), moomu: true },
-            client_id: saved.client_id.clone(),
-            has_secret: !saved.client_secret.is_empty(),
+            client_id: String::new(),
+            has_secret: false,
         });
         self.sync_merged().await;
+        Ok(())
     }
 
-    /// Moomu signed out here: Kick through Moomu goes with it.
-    pub(super) async fn drop_lent_kick(&self) {
-        let p = Platform::Kick;
-        let lent = self.account_slot(p).read().await.as_ref().is_some_and(|a| a.is_lent());
-        if !lent {
-            return;
+    /// Settings' Sign in key for Kick or YouTube: uses the account linked on Moomu, or opens
+    /// Moomu's page for linking it and waits, for ten minutes, until it is linked.
+    pub async fn platform_sign_in(&self, p: Platform) {
+        self.unlent(p).store(false, Ordering::Relaxed);
+        let off = Tokens::default();
+        let first = match self.lend_platform(p).await {
+            Ok(()) => return,
+            Err(e) => e,
+        };
+        let url = match first {
+            LendError::Needs { url, .. } => url,
+            LendError::SignedOut => return self.tell_account(p, AccountState::Failed("Sign in to Moomu first, under Moomu above.".into()), &off),
+            LendError::Other(m) => return self.tell_account(p, AccountState::Failed(m), &off),
+        };
+        // Only Moomu's own pages are opened.
+        if !url.starts_with(&format!("{}/", crate::moomu::BASE)) && !url.starts_with(&format!("{}/", crate::moomu::OLD_BASE)) {
+            return self.tell_account(p, AccountState::Failed(format!("Moomu couldn't open {} yet. Try again soon.", p.name())), &off);
         }
-        self.kick_chats.lock().await.clear();
-        self.account_slot(p).write().await.take();
-        let saved = secrets::load_platform(service(p)).ok().flatten().unwrap_or_default();
-        self.tell_account(p, AccountState::Off, &saved);
+        let cancel = CancellationToken::new();
+        if let Some(old) = self.platform_login.lock().await.insert(p, cancel.clone()) {
+            old.cancel();
+        }
+        let _ = open::that_detached(&url);
+        self.tell_account(p, AccountState::Waiting, &off);
+        let until = tokio::time::Instant::now() + std::time::Duration::from_secs(600);
+        let result = loop {
+            tokio::select! {
+                _ = cancel.cancelled() => break None,
+                _ = tokio::time::sleep(std::time::Duration::from_secs(4)) => {}
+            }
+            if tokio::time::Instant::now() > until {
+                break Some(AccountState::Failed(format!("Linking {} took too long. Try again.", p.name())));
+            }
+            match self.lend_platform(p).await {
+                Ok(()) => break None,
+                Err(LendError::SignedOut) => break Some(AccountState::Failed("Sign in to Moomu first, under Moomu above.".into())),
+                Err(_) => {}
+            }
+        };
+        self.platform_login.lock().await.remove(&p);
+        match result {
+            Some(state) => self.tell_account(p, state, &off),
+            None if cancel.is_cancelled() => self.tell_account(p, AccountState::Off, &off),
+            None => {}
+        }
     }
 
+    /// Moomu signed out here: Kick and YouTube through Moomu go with it.
+    pub(super) async fn drop_lent_platforms(&self) {
+        for p in [Platform::Kick, Platform::YouTube] {
+            let lent = self.account_slot(p).read().await.as_ref().is_some_and(|a| a.is_lent());
+            if !lent {
+                continue;
+            }
+            match p {
+                Platform::Kick => self.kick_chats.lock().await.clear(),
+                _ => self.yt_chats.lock().await.clear(),
+            }
+            self.account_slot(p).write().await.take();
+            self.tell_account(p, AccountState::Off, &Tokens::default());
+        }
+    }
+
+    /// Signs out of Kick or YouTube and closes its chats.
     pub async fn platform_sign_out(&self, p: Platform) {
         if self.account_slot(p).read().await.as_ref().is_some_and(|a| a.is_lent()) {
             // Moomu's own link stays; this computer stops using it until the next launch.
-            self.kick_unlent.store(true, Ordering::Relaxed);
-            self.drop_lent_kick().await;
-            return self.note("Kick stays linked on Moomu. To unlink it, use the Platforms page on moomu.live.", false);
+            self.unlent(p).store(true, Ordering::Relaxed);
+            match p {
+                Platform::Kick => self.kick_chats.lock().await.clear(),
+                _ => self.yt_chats.lock().await.clear(),
+            }
+            self.account_slot(p).write().await.take();
+            self.tell_account(p, AccountState::Off, &Tokens::default());
+            return self.note(format!("{} stays linked on Moomu. To unlink it, use the Platforms page on moomu.live.", p.name()), false);
         }
         match p {
             Platform::Kick => self.kick_chats.lock().await.clear(),

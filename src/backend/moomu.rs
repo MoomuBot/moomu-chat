@@ -197,7 +197,7 @@ impl Backend {
                 Err(e) => return self.note(format!("Moomu couldn't hand over Twitch yet: {e}"), true),
             }
         }
-        self.lend_kick().await;
+        self.lend_platforms().await;
     }
 
     /// Stops the feed and forgets Moomu Chat's sign-in. Moomu Control stays signed in. Twitch
@@ -213,14 +213,14 @@ impl Backend {
             self.note(e, true);
         }
         *self.broker.write().await = None;
-        self.drop_lent_kick().await;
+        self.drop_lent_platforms().await;
         let lent = self.twitch.read().await.as_ref().is_some_and(|c| c.is_lent());
         if lent {
             self.chats.lock().await.clear();
             self.clear_platform_chats().await;
             *self.twitch.write().await = None;
             let _ = secrets::clear_twitch();
-            (self.notify)(Ui::SignedOut { suggested_client_id: secrets::desktop_client_id(), allow: None });
+            (self.notify)(Ui::SignedOut { allow: None });
         }
         self.tell_moomu(MoomuState::Off);
     }

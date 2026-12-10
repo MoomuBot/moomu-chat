@@ -114,7 +114,6 @@ pub enum Ui {
     /// Restored or finished signing in.
     SignedIn(User),
     SignedOut {
-        suggested_client_id: Option<String>,
         /// Signed in to Moomu, which needs Twitch's OK once at this page.
         allow: Option<String>,
     },
