@@ -22,15 +22,15 @@ Twitch, Kick and YouTube chat as its own desktop app, in Moomu's look. Fully nat
 
 The usual way is **Sign in with Moomu**: approve the code on moomu.live, and allow Moomu on Twitch once. Moomu keeps the Twitch, Kick and YouTube sign-ins and renews them, and Moomu Chat asks it for a working token whenever one says the old token ran out (`GET /v1/channels/{key}/platforms/{twitch|kick|youtube}/token`, see `src/moomu.rs`). Nothing that renews a sign-in is kept on this computer, so the sign-in never runs out here. Moomu Control's Moomu sign-in on the same computer works too, so one sign-in covers both apps. Nobody makes a developer app of their own.
 
-Or **Sign in with Twitch** alone: Moomu Chat uses Twitch's device sign-in with its own built-in Twitch app (Client Type Public, `twitch::CLIENT_ID`). Scopes: `chat:read user:write:chat moderator:manage:banned_users moderator:manage:chat_messages channel:read:hype_train channel:read:polls channel:read:predictions`. Tokens live in the operating system's credential store under `app.moomu.chat` (copied from `app.sylva.chat` the first time Moomu Chat opens). If you signed in before the last three scopes were added, chat says so; sign out and in again.
+Moomu is the only sign-in Moomu Chat asks for. Tokens Moomu lends live in the operating system's credential store under `app.moomu.chat` (copied from `app.sylva.chat` the first time Moomu Chat opens). A Twitch sign-in saved by an older version on its own keeps working until you sign out; signing in again goes through Moomu. If Twitch says permissions are missing, Settings > Account shows Sign in again.
 
 ### Kick
 
-Press Sign in with Kick under Settings > Account > Kick. If Kick isn't linked on Moomu yet, moomu.live's Platforms page opens at the Kick row; link it there and Moomu Chat picks it up by itself. Moomu's Kick app does the signing in, and Moomu lends Moomu Chat the token. Sending and moderation use Kick's public API. Kick only delivers chat messages to webhooks, so lines from your own Kick channel come in through Moomu's live feed at moomu.live, which passes Kick's `chat.message.sent` events on (`src/moomu.rs`, parsed in `src/kick.rs`). Other people's Kick channels can be sent to, but their lines don't show.
+Press Link on the Kick row under Settings > Account > Platforms. If Kick isn't linked on Moomu yet, moomu.live's Platforms page opens at the Kick row; link it there and Moomu Chat picks it up by itself. Moomu's Kick app does the signing in, and Moomu lends Moomu Chat the token. Sending and moderation use Kick's public API. Kick only delivers chat messages to webhooks, so lines from your own Kick channel come in through Moomu's live feed at moomu.live, which passes Kick's `chat.message.sent` events on (`src/moomu.rs`, parsed in `src/kick.rs`). Other people's Kick channels can be sent to, but their lines don't show.
 
 ### YouTube
 
-Press Sign in with YouTube under Settings > Account > YouTube, the same way: link YouTube on moomu.live's Platforms page once and Moomu lends Moomu Chat the token. Scope: `https://www.googleapis.com/auth/youtube.force-ssl`. Every read and send counts against Moomu's Google project's daily quota.
+Press Link on the YouTube row under Settings > Account > Platforms, the same way: link YouTube on moomu.live's Platforms page once and Moomu lends Moomu Chat the token. Scope: `https://www.googleapis.com/auth/youtube.force-ssl`. Every read and send counts against Moomu's Google project's daily quota.
 
 Kick and YouTube tokens and secrets live in the same credential store as Twitch's.
 

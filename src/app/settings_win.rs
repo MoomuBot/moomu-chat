@@ -1,7 +1,7 @@
 //! The Settings window: a floating window of its own with a sidebar of sections, a search that
 //! finds rows across all of them, and panels of rows with their controls on one right edge.
 
-use super::widgets::{self, Glyph, Tone};
+use super::widgets::{self, Tone};
 use super::*;
 use crate::platform::Platform;
 use crate::settings::{Pattern, Settings};
@@ -183,6 +183,19 @@ impl<'a> Group<'a> {
                     content(ui);
                 });
             },
+        );
+    }
+
+    /// A row of free content that draws its own padding, like an account.
+    fn custom_flush(&mut self, ui: &mut egui::Ui, label: &str, content: impl FnOnce(&mut egui::Ui)) {
+        if !self.matches(label, None) {
+            return;
+        }
+        self.begin(ui);
+        let w = ui.available_width();
+        ui.scope_builder(
+            UiBuilder::new().max_rect(Rect::from_min_size(ui.cursor().min, vec2(w, f32::INFINITY))).layout(egui::Layout::top_down(egui::Align::Min)),
+            content,
         );
     }
 
@@ -556,7 +569,10 @@ fn highlights(ui: &mut egui::Ui, s: &mut Settings, q: &str) {
 
 /// What the Account and About sections ask the app to do.
 enum WinAsk {
+    /// Twitch: sign out and straight back in through Moomu.
     Reconnect,
+    /// Twitch: open the page where Twitch allows Moomu.
+    Allow,
     SignOut,
     Restart,
     Check,
@@ -572,166 +588,77 @@ enum WinAsk {
     MoomuOut,
 }
 
-impl App {
-    /// Kick or YouTube: who is signed in, or one key to sign in through Moomu.
-    fn platform_account(&self, ui: &mut egui::Ui, plat: Platform, q: &str, asks: &mut Vec<WinAsk>) {
-        use crate::ui_events::AccountState;
+/// One account in a settings panel: its picture or mark, a name, a status line with a dot, and
+/// at most one 32 tall key on the right. Returns true when the key is pressed.
+struct AccountRow<'a> {
+    tile: Tile,
+    title: String,
+    status: String,
+    /// The status dot: accent when it works, grey while waiting, red when it needs you, none when off.
+    dot: Option<Color32>,
+    key: Option<(&'a str, Tone, bool)>,
+}
+
+enum Tile {
+    Picture(Option<std::sync::Arc<crate::images::Anim>>),
+    Mark(crate::emotes::Badge),
+    Snout,
+}
+
+impl AccountRow<'_> {
+    fn show(self, ui: &mut egui::Ui, g: &mut Group, id: Id) -> bool {
         let c = p();
-        let acc = self.accounts.get(&plat).cloned().unwrap_or_default();
-        let pname = plat.name();
-        let mut g = Group::new(pname, q);
-        let (hue, tag_label, title, sub): (Option<Hue>, &str, String, String) = match &acc.state {
-            AccountState::Off => (None, "Signed out", "Not signed in".into(), format!("Sign in to read and send {pname} chat here.")),
-            AccountState::Waiting => (Some(Hue::Grey), "Waiting", "Finish in your browser".into(), format!("Link {pname} on the Moomu page that opened.")),
-            AccountState::On { name, moomu: true, .. } => (Some(Hue::Accent), "Connected", name.clone(), "Kept signed in by Moomu".into()),
-            AccountState::On { name, .. } => (Some(Hue::Accent), "Connected", name.clone(), "Signed in on this computer".into()),
-            AccountState::Failed(why) => (Some(Hue::Grey), "Not connected", "Not signed in".into(), why.clone()),
-        };
-        let avatar = match &acc.state {
-            AccountState::On { avatar, .. } if !avatar.is_empty() => self.images.get(avatar),
-            _ => None,
-        };
-        let mark = plat.mark();
-        g.custom(ui, &format!("{pname} account signed in name"), |ui| {
+        let mut pressed = false;
+        let label = format!("{} {} {}", self.title, self.status, g.title);
+        g.custom_flush(ui, &label, |ui| {
             let w = ui.available_width();
-            let (r, _) = ui.allocate_exact_size(vec2(w, 56.0), Sense::hover());
-            let av = Rect::from_min_size(pos2(r.left(), r.center().y - 16.0), vec2(32.0, 32.0));
-            match &avatar {
-                Some(a) => {
+            let (r, _) = ui.allocate_exact_size(vec2(w, 64.0), Sense::hover());
+            let inner = r.shrink2(vec2(16.0, 0.0));
+            let av = Rect::from_min_size(pos2(inner.left(), r.center().y - 16.0), vec2(32.0, 32.0));
+            match &self.tile {
+                Tile::Picture(Some(a)) => {
                     ui.put(av, egui::Image::new((a.frame(0).0.id(), av.size())).corner_radius(16));
                 }
-                None => {
+                Tile::Picture(None) => {
+                    ui.painter().circle_filled(av.center(), 16.0, c.bar);
+                    icons::paint(ui.painter(), "user", av.center(), 16.0, c.ink2);
+                }
+                Tile::Mark(mark) => {
                     if let Some((icon, h)) = crate::platform::parse_mark(&mark.src) {
                         let (fill, ink) = super::mark_colors(h);
                         ui.painter().rect_filled(av, R_SM, fill);
-                        icons::paint(ui.painter(), icon, av.center(), if icons::is_solid(icon) { 24.0 } else { 20.0 }, ink);
+                        icons::paint(ui.painter(), icon, av.center(), if icons::is_solid(icon) { 20.0 } else { 16.0 }, ink);
                     }
                 }
+                Tile::Snout => {
+                    ui.painter().rect_filled(av, R_SM, c.sunk);
+                    icons::paint(ui.painter(), "snout", av.center(), 20.0, c.ink);
+                }
             }
-            let tw = widgets::tag_width(ui.painter(), tag_label);
-            let text_w = (w - 32.0 - 16.0 - tw - 16.0).max(40.0);
-            let n = widgets::one_line(ui.painter(), title.clone(), text_m(14.0), c.ink, text_w);
-            ui.painter().galley(pos2(av.right() + 16.0, r.top() + 8.0), n, c.ink);
-            let s = widgets::one_line(ui.painter(), sub.clone(), theme::text(13.0), c.muted, text_w);
-            ui.painter().galley(pos2(av.right() + 16.0, r.top() + 28.0), s, c.muted);
-            widgets::tag(ui.painter(), pos2(r.right() - tw, r.center().y - 12.0), hue, Glyph::Dot, tag_label);
+            let kw = self.key.map(|(l, ..)| widgets::key_width(ui, l, None)).unwrap_or(0.0);
+            let text_w = (inner.width() - 32.0 - 16.0 - if kw > 0.0 { kw + 16.0 } else { 0.0 }).max(40.0);
+            let x = av.right() + 16.0;
+            let n = widgets::one_line(ui.painter(), self.title.clone(), text_m(14.0), c.ink, text_w);
+            ui.painter().galley(pos2(x, r.top() + 12.0), n, c.ink);
+            let sx = match self.dot {
+                Some(col) => {
+                    ui.painter().circle_filled(pos2(x + 4.0, r.top() + 42.0), 4.0, col);
+                    x + 16.0
+                }
+                None => x,
+            };
+            let s = widgets::one_line(ui.painter(), self.status.clone(), theme::text(13.0), c.muted, text_w - (sx - x));
+            ui.painter().galley(pos2(sx, r.top() + 42.0 - s.size().y / 2.0), s, c.muted);
+            if let Some((l, tone, on)) = self.key {
+                let kr = Rect::from_min_size(pos2(inner.right() - kw, r.center().y - 16.0), vec2(kw, 32.0));
+                pressed = widgets::key_at(ui, kr, id, l, None, tone, on).clicked();
+            }
         });
-        let signing_in = matches!(acc.state, AccountState::Off | AccountState::Failed(_));
-        if signing_in {
-            g.end(ui);
-            if q.is_empty() {
-                let moomu = matches!(self.moomu, crate::ui_events::MoomuState::On { .. });
-                ui.add_space(16.0);
-                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), KEY), Sense::hover());
-                let label = format!("Sign in with {pname}");
-                let a = widgets::key_width(ui, &label, None);
-                if widgets::key_at(ui, Rect::from_min_size(r.min, vec2(a, KEY)), Id::unique(("plat-in", pname)), &label, None, Tone::Primary, moomu).clicked() {
-                    asks.push(WinAsk::PlatformIn(plat));
-                }
-                note(
-                    ui,
-                    &if moomu {
-                        format!("Moomu keeps {pname} signed in for Moomu Chat and Moomu Control.")
-                    } else {
-                        format!("Sign in to Moomu above first. Moomu then keeps {pname} signed in here.")
-                    },
-                );
-            }
-            return;
-        }
-        g.end(ui);
-        if !q.is_empty() {
-            return;
-        }
-        ui.add_space(16.0);
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), KEY), Sense::hover());
-        if acc.state == AccountState::Waiting {
-            let a = widgets::key_width(ui, "Cancel", None);
-            if widgets::key_at(ui, Rect::from_min_size(r.min, vec2(a, KEY)), Id::unique(("plat-cancel", pname)), "Cancel", None, Tone::Plain, true).clicked() {
-                asks.push(WinAsk::PlatformCancel(plat));
-            }
-        } else {
-            let a = widgets::key_width(ui, "Sign out", Some("logout"));
-            if widgets::key_at(
-                ui,
-                Rect::from_min_size(r.min, vec2(a, KEY)),
-                Id::unique(("plat-out", pname)),
-                "Sign out",
-                Some("logout"),
-                Tone::QuietDanger,
-                true,
-            )
-            .clicked()
-            {
-                asks.push(WinAsk::PlatformOut(plat));
-            }
-        }
+        pressed
     }
+}
 
-    /// Moomu: Kick only hands chat to web servers, so your own Kick chat comes in from moomu.live.
-    fn moomu_account(&self, ui: &mut egui::Ui, q: &str, asks: &mut Vec<WinAsk>) {
-        use crate::ui_events::MoomuState;
-        let c = p();
-        let mut g = Group::new("Moomu", q);
-        let (hue, tag_label, title, sub): (Option<Hue>, &str, String, String) = match &self.moomu {
-            MoomuState::Off => (None, "Signed out", "Not signed in".into(), "Sign in once to stay signed in to Twitch, Kick and YouTube for good.".into()),
-            MoomuState::Waiting { code } => {
-                (Some(Hue::Grey), "Waiting", "Finish in your browser".into(), format!("Allow Moomu Chat on the page that opened. It shows {code}."))
-            }
-            MoomuState::On { name, control, live } => (
-                Some(if *live { Hue::Accent } else { Hue::Grey }),
-                if *live { "Connected" } else { "Connecting" },
-                name.clone(),
-                if *control { "Using Moomu Control's sign-in on this computer".into() } else { "Signed in on this computer".into() },
-            ),
-            MoomuState::Failed(why) => (Some(Hue::Grey), "Not connected", "Not signed in".into(), why.clone()),
-        };
-        g.custom(ui, "Moomu account signed in name Kick", |ui| {
-            let w = ui.available_width();
-            let (r, _) = ui.allocate_exact_size(vec2(w, 56.0), Sense::hover());
-            let av = Rect::from_min_size(pos2(r.left(), r.center().y - 16.0), vec2(32.0, 32.0));
-            ui.painter().rect_filled(av, R_SM, c.sunk);
-            icons::paint(ui.painter(), "snout", av.center(), 20.0, c.ink);
-            let tw = widgets::tag_width(ui.painter(), tag_label);
-            let text_w = (w - 32.0 - 16.0 - tw - 16.0).max(40.0);
-            let n = widgets::one_line(ui.painter(), title.clone(), text_m(14.0), c.ink, text_w);
-            ui.painter().galley(pos2(av.right() + 16.0, r.top() + 8.0), n, c.ink);
-            let s = widgets::one_line(ui.painter(), sub.clone(), theme::text(13.0), c.muted, text_w);
-            ui.painter().galley(pos2(av.right() + 16.0, r.top() + 28.0), s, c.muted);
-            widgets::tag(ui.painter(), pos2(r.right() - tw, r.center().y - 12.0), hue, Glyph::Dot, tag_label);
-        });
-        g.end(ui);
-        if !q.is_empty() {
-            return;
-        }
-        ui.add_space(16.0);
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), KEY), Sense::hover());
-        match &self.moomu {
-            MoomuState::Off | MoomuState::Failed(_) => {
-                let label = "Sign in with Moomu";
-                let a = widgets::key_width(ui, label, None);
-                if widgets::key_at(ui, Rect::from_min_size(r.min, vec2(a, KEY)), Id::unique("moomu-in"), label, None, Tone::Primary, true).clicked() {
-                    asks.push(WinAsk::MoomuIn);
-                }
-            }
-            MoomuState::Waiting { .. } => {
-                let a = widgets::key_width(ui, "Cancel", None);
-                if widgets::key_at(ui, Rect::from_min_size(r.min, vec2(a, KEY)), Id::unique("moomu-cancel"), "Cancel", None, Tone::Plain, true).clicked() {
-                    asks.push(WinAsk::MoomuCancel);
-                }
-            }
-            MoomuState::On { .. } => {
-                let a = widgets::key_width(ui, "Sign out", Some("logout"));
-                if widgets::key_at(ui, Rect::from_min_size(r.min, vec2(a, KEY)), Id::unique("moomu-out"), "Sign out", Some("logout"), Tone::QuietDanger, true)
-                    .clicked()
-                {
-                    asks.push(WinAsk::MoomuOut);
-                }
-            }
-        }
-        note(ui, "Moomu keeps your Twitch, Kick and YouTube sign-ins and renews them, so Moomu Chat and Moomu Control never ask again. Your own Kick chat comes in through moomu.live too. Moomu Control's sign-in works here as well, and signing out here leaves Moomu Control signed in.");
-    }
-
+impl App {
     /// How Kick and YouTube sit beside Twitch.
     fn platforms(&self, ui: &mut egui::Ui, s: &mut Settings, q: &str, asks: &mut Vec<WinAsk>) {
         let mut g = Group::new("Kick and YouTube", q);
@@ -748,98 +675,96 @@ impl App {
         }
     }
 
+    /// Moomu first, since it keeps the rest signed in, then one row for each platform.
     fn account(&self, ui: &mut egui::Ui, s: &mut Settings, q: &str, asks: &mut Vec<WinAsk>) {
+        use crate::ui_events::{AccountState, MoomuState};
         let c = p();
-        let mut g = Group::new("Twitch", q);
-        let name = self.me_profile.as_ref().map(|p| p.name.clone()).or_else(|| self.me.as_ref().map(|m| m.login.clone()));
-        let (tag_hue, tag_label) = match (&self.me, &self.problem, self.retrying) {
-            (None, ..) => (None, "Signed out"),
-            (_, _, true) => (Some(Hue::Grey), "Reconnecting"),
-            (_, Some((Problem::Rejected, _)), _) => (Some(Hue::Grey), "Signed out by Twitch"),
-            (_, Some((Problem::Scopes, _)), _) => (Some(Hue::Grey), "Needs permissions"),
-            (_, Some((Problem::Offline, _)), _) => (Some(Hue::Grey), "Can't reach Twitch"),
-            (_, Some((Problem::Allow, _)), _) => (Some(Hue::Grey), "Needs Twitch's OK"),
-            _ => (Some(Hue::Accent), "Connected"),
-        };
-        let avatar = self.me_profile.as_ref().filter(|p| !p.avatar.is_empty()).and_then(|p| self.images.get(&p.avatar));
-        g.custom(ui, "Account signed in name", |ui| {
-            let w = ui.available_width();
-            let (r, _) = ui.allocate_exact_size(vec2(w, 56.0), Sense::hover());
-            let av = Rect::from_min_size(pos2(r.left(), r.center().y - 16.0), vec2(32.0, 32.0));
-            match &avatar {
-                Some(a) => {
-                    ui.put(av, egui::Image::new((a.frame(0).0.id(), av.size())).corner_radius(16));
-                }
-                None => {
-                    ui.painter().circle_filled(av.center(), 16.0, c.bar);
-                    icons::paint(ui.painter(), "user", av.center(), 16.0, c.ink2);
-                }
+        let moomu_on = matches!(self.moomu, MoomuState::On { .. });
+        let (title, status, dot, key) = match &self.moomu {
+            MoomuState::Off => ("Moomu".to_string(), "Not signed in".to_string(), None, ("Sign in", Tone::Primary, WinAsk::MoomuIn)),
+            MoomuState::Waiting { code } => {
+                ("Moomu".into(), format!("Approve {code} on the page that opened"), Some(Hue::Grey.text()), ("Cancel", Tone::Plain, WinAsk::MoomuCancel))
             }
-            let tw = widgets::tag_width(ui.painter(), tag_label);
-            let text_w = (w - 32.0 - 16.0 - tw - 16.0).max(40.0);
-            let n = widgets::one_line(ui.painter(), name.clone().unwrap_or_else(|| "Not signed in".into()), text_m(14.0), c.ink, text_w);
-            ui.painter().galley(pos2(av.right() + 16.0, r.top() + 8.0), n, c.ink);
-            let sub = widgets::one_line(
-                ui.painter(),
-                match &self.me {
-                    Some(m) if m.moomu => "Kept signed in by Moomu",
-                    Some(_) => "Signed in on this computer",
-                    None => "Sign in from the main window",
-                },
-                theme::text(13.0),
-                c.muted,
-                text_w,
-            );
-            ui.painter().galley(pos2(av.right() + 16.0, r.top() + 28.0), sub, c.muted);
-            widgets::tag(ui.painter(), pos2(r.right() - tw, r.center().y - 12.0), tag_hue, Glyph::Dot, tag_label);
-        });
-        let by_moomu = self.me.as_ref().is_some_and(|m| m.moomu);
-        g.end(ui);
-        if self.me.is_some() && q.is_empty() {
-            ui.add_space(24.0);
-            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), KEY), Sense::hover());
-            let a = if by_moomu { -8.0 } else { widgets::key_width(ui, "Reconnect account", Some("refresh")) };
-            if !by_moomu
-                && widgets::key_at(
-                    ui,
-                    Rect::from_min_size(r.min, vec2(a, KEY)),
-                    Id::unique("acc-reconnect"),
-                    "Reconnect account",
-                    Some("refresh"),
-                    Tone::Plain,
-                    true,
-                )
-                .clicked()
-            {
-                asks.push(WinAsk::Reconnect);
-            }
-            let b = widgets::key_width(ui, "Sign out", Some("logout"));
-            if widgets::key_at(
-                ui,
-                Rect::from_min_size(pos2(r.left() + a + 8.0, r.top()), vec2(b, KEY)),
-                Id::unique("acc-signout"),
-                "Sign out",
-                Some("logout"),
-                Tone::QuietDanger,
-                true,
-            )
-            .clicked()
-            {
-                asks.push(WinAsk::SignOut);
-            }
-            note(
-                ui,
-                if by_moomu {
-                    "Moomu keeps Twitch, Kick and YouTube signed in for Moomu Chat and Moomu Control, so they never ask again. Signing out here signs this computer out of Moomu too."
+            MoomuState::On { name, control, live } => (
+                name.clone(),
+                if !*live {
+                    "Connecting".into()
+                } else if *control {
+                    "Signed in with Moomu Control's sign-in".into()
                 } else {
-                    "Reconnect account signs you out and straight back in, so Twitch asks for every permission again."
+                    "Signed in on this computer".into()
                 },
-            );
+                Some(if *live { theme::accent_text() } else { Hue::Grey.text() }),
+                ("Sign out", Tone::QuietDanger, WinAsk::MoomuOut),
+            ),
+            MoomuState::Failed(why) => ("Moomu".into(), why.clone(), Some(c.danger), ("Sign in", Tone::Primary, WinAsk::MoomuIn)),
+        };
+        let mut g = Group::new("Moomu", q);
+        let (kl, kt, ka) = key;
+        if (AccountRow { tile: Tile::Snout, title, status, dot, key: Some((kl, kt, true)) }).show(ui, &mut g, Id::unique("acc-moomu")) {
+            asks.push(ka);
+        }
+        g.end(ui);
+        if q.is_empty() {
+            note(ui, "Moomu keeps Twitch, Kick and YouTube signed in for Moomu Chat and Moomu Control and renews them, so neither app asks again. Signing out here leaves Moomu Control signed in.");
+        }
+
+        let mut g = Group::new("Platforms", q);
+        // Twitch is the account Moomu Chat runs on, so it comes from Moomu with the rest.
+        let avatar = self.me_profile.as_ref().filter(|p| !p.avatar.is_empty()).and_then(|p| self.images.get(&p.avatar));
+        let name = self.me_profile.as_ref().map(|p| p.name.clone()).or_else(|| self.me.as_ref().map(|m| m.login.clone()));
+        let lent = self.me.as_ref().is_some_and(|m| m.moomu);
+        let (status, dot, key): (&str, Option<Color32>, Option<(&str, Tone, WinAsk)>) = match (&self.me, &self.problem, self.retrying) {
+            (None, ..) => ("Not linked", None, None),
+            (_, _, true) => ("Reconnecting", Some(Hue::Grey.text()), None),
+            (_, Some((Problem::Rejected, _)), _) => ("Twitch ended the sign-in", Some(c.danger), Some(("Sign in again", Tone::Primary, WinAsk::Reconnect))),
+            (_, Some((Problem::Scopes, _)), _) => ("Needs more permissions", Some(c.danger), Some(("Sign in again", Tone::Plain, WinAsk::Reconnect))),
+            (_, Some((Problem::Allow, _)), _) => ("Needs your OK on Twitch", Some(c.danger), Some(("Allow on Twitch", Tone::Primary, WinAsk::Allow))),
+            (_, Some((Problem::Offline, _)), _) => ("Can't reach Twitch", Some(c.danger), None),
+            _ if lent => ("Kept signed in by Moomu", Some(theme::accent_text()), None),
+            _ => ("Signed in on this computer", Some(theme::accent_text()), Some(("Sign out", Tone::QuietDanger, WinAsk::SignOut))),
+        };
+        let (k, ask) = match key {
+            Some((l, t, a)) => (Some((l, t, true)), Some(a)),
+            None => (None, None),
+        };
+        let row = AccountRow { tile: Tile::Picture(avatar), title: name.unwrap_or_else(|| "Twitch".into()), status: status.into(), dot, key: k };
+        if row.show(ui, &mut g, Id::unique("acc-twitch")) {
+            asks.extend(ask);
         }
         for plat in [Platform::Kick, Platform::YouTube] {
-            self.platform_account(ui, plat, q, asks);
+            let acc = self.accounts.get(&plat).cloned().unwrap_or_default();
+            let pname = plat.name();
+            let (title, status, dot, key): (String, String, Option<Color32>, Option<(&str, Tone, bool, WinAsk)>) = match &acc.state {
+                AccountState::Off => (pname.into(), "Not linked".into(), None, Some(("Link", Tone::Plain, moomu_on, WinAsk::PlatformIn(plat)))),
+                AccountState::Waiting => (
+                    pname.into(),
+                    "Finish on the Moomu page that opened".into(),
+                    Some(Hue::Grey.text()),
+                    Some(("Cancel", Tone::Plain, true, WinAsk::PlatformCancel(plat))),
+                ),
+                AccountState::On { name, moomu: true, .. } => (name.clone(), "Kept signed in by Moomu".into(), Some(theme::accent_text()), None),
+                AccountState::On { name, .. } => {
+                    (name.clone(), "Signed in on this computer".into(), Some(theme::accent_text()), Some(("Sign out", Tone::QuietDanger, true, WinAsk::PlatformOut(plat))))
+                }
+                AccountState::Failed(why) => (pname.into(), why.clone(), Some(c.danger), Some(("Link", Tone::Plain, moomu_on, WinAsk::PlatformIn(plat)))),
+            };
+            let tile = match &acc.state {
+                AccountState::On { avatar, .. } if !avatar.is_empty() => Tile::Picture(self.images.get(avatar)),
+                _ => Tile::Mark(plat.mark()),
+            };
+            let (k, ask) = match key {
+                Some((l, t, on, a)) => (Some((l, t, on)), Some(a)),
+                None => (None, None),
+            };
+            if (AccountRow { tile, title, status, dot, key: k }).show(ui, &mut g, Id::unique(("acc-plat", pname))) {
+                asks.extend(ask);
+            }
         }
-        self.moomu_account(ui, q, asks);
+        g.end(ui);
+        if q.is_empty() && !moomu_on {
+            note(ui, "Sign in to Moomu first, then link Kick and YouTube here. Moomu keeps them signed in for both apps.");
+        }
         self.platforms(ui, s, q, asks);
     }
 
@@ -1063,6 +988,12 @@ impl App {
         for a in asks {
             match a {
                 WinAsk::Reconnect => self.reconnect_account(),
+                WinAsk::Allow => {
+                    if let Some(url) = self.allow_url.clone() {
+                        let b = self.backend.clone();
+                        self.spawn(async move { b.allow_on_twitch(url).await });
+                    }
+                }
                 WinAsk::SignOut => self.sign_out(),
                 WinAsk::Restart => self.restart_to_update(),
                 WinAsk::Check => {

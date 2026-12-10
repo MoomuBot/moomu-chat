@@ -1,20 +1,15 @@
-//! Twitch sign-in (device code flow, no client secret) and a Helix client that refreshes its
-//! token once when Twitch says it expired.
+//! A Helix client that refreshes its token once when Twitch says it expired. Moomu signs in to
+//! Twitch and lends Moomu Chat the token.
 //!
-//! References: dev.twitch.tv/docs/authentication/getting-tokens-oauth (device code grant),
-//! dev.twitch.tv/docs/authentication/refresh-tokens, dev.twitch.tv/docs/authentication/validate-tokens.
+//! References: dev.twitch.tv/docs/authentication/refresh-tokens, dev.twitch.tv/docs/authentication/validate-tokens.
 
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::sync::Mutex;
-use tokio_util::sync::CancellationToken;
 
-/// Moomu Chat's own Twitch app (Client Type Public), for signing in to Twitch alone. Public on
-/// purpose: a device sign-in needs no secret.
-pub const CLIENT_ID: &str = "zkv57b65ecp9kuftahzss8btpeh9hb";
 pub const ID_BASE: &str = "https://id.twitch.tv";
 pub const API_BASE: &str = "https://api.twitch.tv/helix";
 
@@ -96,15 +91,6 @@ pub struct TwitchTokens {
     pub login: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DeviceCode {
-    pub device_code: String,
-    pub user_code: String,
-    pub verification_uri: String,
-    pub expires_in: u64,
-    pub interval: u64,
-}
-
 #[derive(Debug, Deserialize)]
 struct TokenResponse {
     access_token: String,
@@ -120,47 +106,6 @@ struct ValidateResponse {
 
 pub fn http_client() -> Result<reqwest::Client> {
     Ok(reqwest::Client::builder().user_agent(concat!("MoomuChat/", env!("CARGO_PKG_VERSION"))).timeout(Duration::from_secs(20)).build()?)
-}
-
-/// Step 1 of sign-in: ask Twitch for a code the user enters at `verification_uri`.
-pub async fn start_device_flow(http: &reqwest::Client, client_id: &str, scopes: &str) -> Result<DeviceCode> {
-    let resp = http.post(format!("{ID_BASE}/oauth2/device")).form(&[("client_id", client_id), ("scopes", scopes)]).send().await?;
-    Ok(check(resp).await?.json().await?)
-}
-
-/// Step 2: poll until the user approves, the code expires, or `cancel` fires.
-pub async fn finish_device_flow(http: &reqwest::Client, client_id: &str, scopes: &str, code: &DeviceCode, cancel: &CancellationToken) -> Result<TwitchTokens> {
-    let deadline = Instant::now() + Duration::from_secs(code.expires_in);
-    let interval = Duration::from_secs(code.interval.max(1));
-    loop {
-        if Instant::now() >= deadline {
-            return Err(Error::Other("the Twitch sign-in code expired, please try again".into()));
-        }
-        tokio::select! {
-            _ = cancel.cancelled() => return Err(Error::Other("Twitch sign-in was cancelled".into())),
-            _ = tokio::time::sleep(interval) => {}
-        }
-        let resp = http
-            .post(format!("{ID_BASE}/oauth2/token"))
-            .form(&[
-                ("client_id", client_id),
-                ("scopes", scopes),
-                ("device_code", code.device_code.as_str()),
-                ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
-            ])
-            .send()
-            .await?;
-        if resp.status().as_u16() == 400 {
-            let body: Value = resp.json().await.unwrap_or(Value::Null);
-            if body.get("message").and_then(Value::as_str) == Some("authorization_pending") {
-                continue;
-            }
-            return Err(Error::Http { status: 400, body: body.to_string() });
-        }
-        let tok: TokenResponse = check(resp).await?.json().await?;
-        let (user_id, login) = validate(http, &tok.access_token).await?;
-        return Ok(TwitchTokens { client_id: client_id.to_string(), access_token: tok.access_token, refresh_token: tok.refresh_token, user_id, login });
-    }
 }
 
 /// `GET /oauth2/validate`: returns `(user_id, login)` for a user token.

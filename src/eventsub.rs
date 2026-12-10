@@ -207,7 +207,7 @@ async fn subscribe(client: &TwitchClient, shared: &Shared, session_id: &str, tx:
         });
         notify(Ui::Problem {
             kind: crate::ui_events::Problem::Scopes,
-            text: "Some permissions are missing, so hype trains, polls, predictions, redemptions and suspicious users will not show. Reconnect to let Twitch allow them.".into(),
+            text: "Some permissions are missing, so hype trains, polls, predictions, redemptions and suspicious users will not show. Sign in again to let Twitch allow them.".into(),
         });
     }
     true

@@ -20,13 +20,9 @@ use tokio_util::sync::CancellationToken;
 
 type CmdResult<T> = Result<T, String>;
 
-/// Reading chat, sending as yourself, deleting messages, timeouts and bans.
-const SCOPES: &str = "chat:read user:write:chat moderator:manage:banned_users moderator:manage:chat_messages channel:read:hype_train channel:read:polls channel:read:predictions channel:manage:vips channel:manage:moderators moderator:manage:shoutouts channel:read:redemptions moderator:read:followers moderator:read:suspicious_users channel:read:subscriptions";
-
 pub struct Backend {
     notify: Notify,
     twitch: RwLock<Option<Arc<TwitchClient>>>,
-    login: Mutex<Option<CancellationToken>>,
     /// One chat per channel, by login.
     chats: Mutex<HashMap<String, ChatSession>>,
     demo: AtomicBool,
@@ -97,7 +93,6 @@ impl Backend {
         Arc::new(Self {
             notify,
             twitch: RwLock::new(None),
-            login: Mutex::new(None),
             chats: Mutex::new(HashMap::new()),
             demo: AtomicBool::new(false),
             kick: RwLock::new(None),
@@ -403,7 +398,7 @@ impl Backend {
             }
         }
         if std::env::var_os("MOOMU_CHAT_DEMO_PROBLEM").is_some() {
-            (self.notify)(Ui::Problem { kind: Problem::Scopes, text: "Some permissions are missing, so hype trains, polls, predictions, redemptions and suspicious users will not show. Reconnect to let Twitch allow them.".into() });
+            (self.notify)(Ui::Problem { kind: Problem::Scopes, text: "Some permissions are missing, so hype trains, polls, predictions, redemptions and suspicious users will not show. Sign in again to let Twitch allow them.".into() });
         }
         chat(batch);
         self.demo_platform(channel, true);
@@ -534,43 +529,6 @@ impl Backend {
         self.sync_merged().await;
     }
 
-    /// Twitch's device sign-in: shows a code, then waits for the user to approve it.
-    pub async fn sign_in(self: Arc<Self>) {
-        let client_id = twitch::CLIENT_ID.to_string();
-        let result = async {
-            let http = twitch::http_client().map_err(|e| e.to_string())?;
-            let code = twitch::start_device_flow(&http, &client_id, SCOPES).await.map_err(|e| e.to_string())?;
-            Ok::<_, String>((http, code))
-        }
-        .await;
-        let (http, code) = match result {
-            Ok(v) => v,
-            Err(e) => return (self.notify)(Ui::SignInFailed(e)),
-        };
-        let cancel = CancellationToken::new();
-        if let Some(old) = self.login.lock().await.replace(cancel.clone()) {
-            old.cancel();
-        }
-        let _ = open::that_detached(&code.verification_uri);
-        (self.notify)(Ui::DeviceCode(code.clone()));
-        match twitch::finish_device_flow(&http, &client_id, SCOPES, &code, &cancel).await {
-            Ok(tokens) => {
-                if let Err(e) = secrets::save_twitch(&tokens) {
-                    log::warn!("{e}");
-                }
-                match client_for(tokens, self.notify.clone()) {
-                    Ok(c) => {
-                        *self.twitch.write().await = Some(c);
-                        self.start_chat().await;
-                    }
-                    Err(e) => (self.notify)(Ui::SignInFailed(e)),
-                }
-            }
-            Err(e) if !cancel.is_cancelled() => (self.notify)(Ui::SignInFailed(e.to_string())),
-            Err(_) => {}
-        }
-    }
-
     /// Starts every chat again with the same sign-in, after a dropped connection.
     pub async fn reconnect_chat(&self, channels: Vec<String>) {
         if self.demo.load(Ordering::Relaxed) {
@@ -582,12 +540,6 @@ impl Backend {
             self.join(ch).await;
         }
         self.sync_merged().await;
-    }
-
-    pub async fn cancel_sign_in(&self) {
-        if let Some(c) = self.login.lock().await.take() {
-            c.cancel();
-        }
     }
 
     pub async fn sign_out(&self) {

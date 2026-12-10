@@ -358,11 +358,10 @@ pub fn stepper(ui: &mut egui::Ui, id: Id, value: &mut u32, min: u32, max: u32, s
 /// What sits in a tag's hue square.
 #[derive(Clone, Copy)]
 pub enum Glyph {
-    Dot,
     Icon(&'static str),
 }
 
-/// A status key: a 24 point hue square (bright fill, deep dot or glyph), then a bar-filled label
+/// A label key: a 24 point hue square (bright fill, deep glyph), then a bar-filled label
 /// in Headline 14. No hue draws the square in bar with ink. Returns its width.
 pub fn tag(painter: &egui::Painter, at: Pos2, hue: Option<Hue>, glyph: Glyph, label: &str) -> f32 {
     let c = p();
@@ -424,12 +423,6 @@ pub fn menu_sep(ui: &mut egui::Ui) {
     ui.painter().hline((rect.left() + 8.0)..=(rect.right() - 8.0), rect.center().y, Stroke::new(1.0, p().line));
 }
 
-/// Words that open something, in the link colour.
-pub fn link(ui: &mut egui::Ui, text: &str) -> Response {
-    let r = ui.add(egui::Label::new(egui::RichText::new(text).font(theme::text(13.0)).color(Hue::Accent.text()).underline()).sense(Sense::click()));
-    r.on_hover_cursor(CursorIcon::PointingHand)
-}
-
 /// Text in one line that ends in an ellipsis when it would not fit.
 pub fn one_line(painter: &egui::Painter, text: impl Into<String>, font: egui::FontId, color: Color32, width: f32) -> Arc<Galley> {
     let mut job = LayoutJob::single_section(text.into(), TextFormat { font_id: font, color, ..Default::default() });
@@ -449,9 +442,6 @@ pub fn wrapped(painter: &egui::Painter, text: impl Into<String>, font: egui::Fon
 
 fn paint_glyph(painter: &egui::Painter, sq: Rect, glyph: Glyph, ink: Color32) {
     match glyph {
-        Glyph::Dot => {
-            painter.circle_filled(sq.center(), 4.0, ink);
-        }
         Glyph::Icon(name) => icons::paint(painter, name, sq.center(), if icons::is_solid(name) { 16.0 } else { 14.0 }, ink),
     }
 }

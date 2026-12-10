@@ -1,7 +1,6 @@
 //! What background work tells the window. Each send also asks the window to redraw.
 
 use crate::lines::ChatEvent;
-use crate::twitch::DeviceCode;
 use std::sync::Arc;
 
 #[derive(Debug, Clone)]
@@ -122,8 +121,6 @@ pub enum Ui {
         url: String,
         text: String,
     },
-    DeviceCode(DeviceCode),
-    SignInFailed(String),
     /// Lines for one channel's chat, by its login.
     Chat {
         channel: String,
