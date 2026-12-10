@@ -25,9 +25,13 @@ $arguments = @(
 for ($try = 1; $try -le 4; $try++) {
     & $env:SIGNTOOL_PATH @arguments
     if ($LASTEXITCODE -eq 0) {
-        $signature = Get-AuthenticodeSignature -FilePath $File
-        if ($signature.Status -ne 'Valid') { throw "Signed $File, but Windows reads its signature as $($signature.Status)." }
-        Write-Output "Signed $File as $($signature.SignerCertificate.Subject)"
+        # NSIS hands over the uninstaller as a .tmp file, which Windows won't check by name;
+        # the release workflow checks the app and the installer afterwards.
+        if ([IO.Path]::GetExtension($File) -eq '.exe') {
+            $signature = Get-AuthenticodeSignature -FilePath $File
+            if ($signature.Status -ne 'Valid') { throw "Signed $File, but Windows reads its signature as $($signature.Status)." }
+        }
+        Write-Output "Signed $File"
         exit 0
     }
     Write-Output "Signing $File failed (try $try of 4)."

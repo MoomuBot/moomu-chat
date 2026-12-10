@@ -22,6 +22,7 @@ $ErrorActionPreference = 'Stop'
 # Microsoft's signing client (the "dlib" SignTool loads). Pinned so a new upload can't change
 # what runs with the signing credentials.
 $ClientVersion = '1.0.151'
+$ClientSha256 = '35375A4BC4E1102DA729FC3D8D9925F774C3BAAE6B8B7FF6398D948CA9AB0D8A'
 
 $required = 'AZURE_TENANT_ID', 'AZURE_CLIENT_ID', 'AZURE_CLIENT_SECRET',
     'AZURE_SIGNING_ENDPOINT', 'AZURE_SIGNING_ACCOUNT', 'AZURE_SIGNING_PROFILE'
@@ -50,7 +51,8 @@ New-Item -ItemType Directory -Force -Path $dir | Out-Null
 $nupkg = Join-Path $dir "client.$ClientVersion.zip"
 $url = "https://api.nuget.org/v3-flatcontainer/microsoft.artifactsigning.client/$ClientVersion/microsoft.artifactsigning.client.$ClientVersion.nupkg"
 Invoke-WebRequest -Uri $url -OutFile $nupkg -MaximumRetryCount 5 -RetryIntervalSec 5
-Write-Output "Signing client $ClientVersion, SHA-256 $((Get-FileHash $nupkg -Algorithm SHA256).Hash)"
+$hash = (Get-FileHash $nupkg -Algorithm SHA256).Hash
+if ($hash -ne $ClientSha256) { throw "The signing client package's SHA-256 is $hash, expected $ClientSha256." }
 Expand-Archive -Path $nupkg -DestinationPath (Join-Path $dir 'client') -Force
 $dlib = Get-ChildItem (Join-Path $dir 'client') -Recurse -Filter 'Azure.CodeSigning.Dlib.dll' |
     Where-Object { $_.Directory.Name -eq 'x64' } |
