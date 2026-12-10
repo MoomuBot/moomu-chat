@@ -6,10 +6,6 @@ name: Release
 # set, it signs the update files and writes latest.json so installed copies update themselves.
 # The key format is shared by cargo-packager's updater and Tauri's, so copies of 0.1.0 (built
 # with Tauri) update to this one too.
-#
-# Windows builds are also code signed with Azure Artifact Signing once the AZURE_* secrets below
-# are set (see .github/scripts/setup-windows-signing.ps1): the app, its uninstaller and the
-# installer the updater downloads. Without them the build still succeeds, unsigned.
 
 on:
   push:
@@ -85,35 +81,9 @@ jobs:
           curl --proto '=https' --tlsv1.2 --retry 5 --fail --location --silent --show-error \
             -o "$d/AppRun-x86_64" https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
           chmod 755 "$d/AppRun-x86_64"
-      - name: Set up Windows code signing
-        if: runner.os == 'Windows'
-        shell: pwsh
-        env:
-          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
-          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
-          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
-          AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
-        run: .github/scripts/setup-windows-signing.ps1 -Manifest Cargo.toml -Description "Moomu Chat"
       - name: Package
         shell: bash
-        env:
-          # Read by the signing script that cargo-packager runs on Windows; unused elsewhere.
-          AZURE_TENANT_ID: ${{ runner.os == 'Windows' && secrets.AZURE_TENANT_ID || '' }}
-          AZURE_CLIENT_ID: ${{ runner.os == 'Windows' && secrets.AZURE_CLIENT_ID || '' }}
-          AZURE_CLIENT_SECRET: ${{ runner.os == 'Windows' && secrets.AZURE_CLIENT_SECRET || '' }}
         run: cargo packager --release --formats ${{ matrix.formats }}
-      - name: Check the Windows signatures
-        if: runner.os == 'Windows' && env.WINDOWS_SIGNING == '1'
-        shell: pwsh
-        run: |
-          foreach ($file in @(Get-Item target/release/moomu-chat.exe) + @(Get-ChildItem dist/*-setup.exe)) {
-            $s = Get-AuthenticodeSignature -FilePath $file.FullName
-            if ($s.Status -ne 'Valid') { throw "$($file.Name) is not validly signed: $($s.Status)" }
-            if (-not $s.TimeStamperCertificate) { throw "$($file.Name) has no timestamp, so its signature would expire with the certificate." }
-            Write-Output "$($file.Name): signed by $($s.SignerCertificate.Subject)"
-          }
       - name: Name, archive and sign the files
         shell: bash
         run: |
@@ -203,7 +173,7 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: Moomu Chat ${{ github.ref_type == 'tag' && github.ref_name || steps.version.outputs.tag }}
           body: |
-            Windows: download `Moomu-Chat_*_x64-setup.exe` and run it. If SmartScreen warns, click More info, then Run anyway.
+            Windows: download `Moomu-Chat_*_x64-setup.exe` and run it. It is not code signed yet, so if SmartScreen warns, click More info, then Run anyway.
             macOS: the `.dmg` (`aarch64` for Apple Silicon, `x64` for Intel). Not notarized yet: the first time, right click Moomu Chat in Applications and choose Open.
             Linux: the `.AppImage` or `.deb`.
             Installed copies update themselves: click Update at the top when it appears.
