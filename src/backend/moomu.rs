@@ -83,6 +83,7 @@ impl Backend {
         let name = me.name.clone();
         self.tell_moomu(MoomuState::On { name: name.clone(), control, live: false });
         let rt = tokio::runtime::Handle::current();
+        let rt_state = rt.clone();
         let me_events = Arc::clone(self);
         let me_state = Arc::clone(self);
         tokio::spawn(moomu::run_feed(
@@ -94,7 +95,12 @@ impl Backend {
                 rt.spawn(async move { b.relay(ev).await });
             },
             move |state| match state {
-                Feed::Live => me_state.tell_moomu(MoomuState::On { name: name.clone(), control, live: true }),
+                Feed::Live => {
+                    me_state.tell_moomu(MoomuState::On { name: name.clone(), control, live: true });
+                    // A link or unlink while the feed was away has no frame to replay.
+                    let b = Arc::clone(&me_state);
+                    rt_state.spawn(async move { b.recheck_lent().await });
+                }
                 Feed::Reconnecting => me_state.tell_moomu(MoomuState::On { name: name.clone(), control, live: false }),
                 Feed::SignedOut => {
                     if !control {
@@ -110,6 +116,10 @@ impl Backend {
 
     /// One event from Moomu's feed: a Kick chat line goes to the tabs that show your Kick chat.
     async fn relay(&self, ev: serde_json::Value) {
+        if ev["type"].as_str() == Some("platforms") {
+            let platform = ev["platform"].as_str().unwrap_or_default();
+            return self.platform_changed(platform, ev["linked"].as_bool().unwrap_or(false)).await;
+        }
         let Some((kind, raw)) = moomu::kick_chat(&ev) else {
             return;
         };

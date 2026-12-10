@@ -214,7 +214,10 @@ impl Backend {
         self.platform_login.lock().await.remove(&p);
         match result {
             Some(state) => self.tell_account(p, state, &off),
-            None if cancel.is_cancelled() => self.tell_account(p, AccountState::Off, &off),
+            // Cancelled from Settings, unless the link arrived from Moomu's feed meanwhile.
+            None if cancel.is_cancelled() && self.account_slot(p).read().await.is_none() => {
+                self.tell_account(p, AccountState::Off, &off)
+            }
             None => {}
         }
     }
@@ -222,16 +225,64 @@ impl Backend {
     /// Moomu signed out here: Kick and YouTube through Moomu go with it.
     pub(super) async fn drop_lent_platforms(&self) {
         for p in [Platform::Kick, Platform::YouTube] {
+            self.drop_lent(p).await;
+        }
+    }
+
+    /// Stops using the sign-in Moomu lends for `p`, if it is in use, and closes its chats.
+    async fn drop_lent(&self, p: Platform) {
+        let lent = self.account_slot(p).read().await.as_ref().is_some_and(|a| a.is_lent());
+        if !lent {
+            return;
+        }
+        match p {
+            Platform::Kick => self.kick_chats.lock().await.clear(),
+            _ => self.yt_chats.lock().await.clear(),
+        }
+        self.account_slot(p).write().await.take();
+        self.tell_account(p, AccountState::Off, &Tokens::default());
+        self.sync_merged().await;
+    }
+
+    /// Moomu says `key` (kick, youtube) was linked or unlinked on moomu.live: Settings and the
+    /// chats follow at once. A sign-in made on this computer stays, and a platform signed out
+    /// here stays signed out until the next launch.
+    pub(super) async fn platform_changed(&self, key: &str, linked: bool) {
+        let Some(p) = [Platform::Kick, Platform::YouTube].into_iter().find(|p| service(*p) == key) else {
+            return;
+        };
+        if !linked {
+            return self.drop_lent(p).await;
+        }
+        if self.unlent(p).load(Ordering::Relaxed) {
+            return;
+        }
+        let own = self.account_slot(p).read().await.as_ref().is_some_and(|a| !a.is_lent());
+        if own {
+            return;
+        }
+        match self.lend_platform(p).await {
+            Ok(()) => {
+                // Settings may be waiting for this link: it is here now.
+                if let Some(c) = self.platform_login.lock().await.remove(&p) {
+                    c.cancel();
+                }
+            }
+            Err(e) => log::info!("{} through moomu after linking: {e}", service(p)),
+        }
+    }
+
+    /// After Moomu's feed comes back: picks up a platform linked meanwhile, and lets go of one
+    /// that was unlinked.
+    pub(super) async fn recheck_lent(&self) {
+        let Some(broker) = self.broker.read().await.clone() else { return };
+        for p in [Platform::Kick, Platform::YouTube] {
             let lent = self.account_slot(p).read().await.as_ref().is_some_and(|a| a.is_lent());
-            if !lent {
-                continue;
+            match broker.lend(service(p), false).await {
+                Ok(_) if !lent => self.platform_changed(service(p), true).await,
+                Err(LendError::Needs { .. }) if lent => self.platform_changed(service(p), false).await,
+                _ => {}
             }
-            match p {
-                Platform::Kick => self.kick_chats.lock().await.clear(),
-                _ => self.yt_chats.lock().await.clear(),
-            }
-            self.account_slot(p).write().await.take();
-            self.tell_account(p, AccountState::Off, &Tokens::default());
         }
     }
 
