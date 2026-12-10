@@ -1,21 +1,15 @@
-//! Sign-in: through Moomu, which keeps Twitch and Kick signed in for good, or with your own
-//! Twitch app's Client ID and a code to enter on Twitch while Moomu Chat waits.
+//! Sign-in: through Moomu, which keeps Twitch, Kick and YouTube signed in for good, or to Twitch
+//! alone, with a code to enter on Twitch while Moomu Chat waits.
 
 use super::widgets::{self, Tone};
 use super::*;
 use crate::ui_events::MoomuState;
 
-const STEPS: [&str; 3] = [
-    "Open dev.twitch.tv/console/apps and register an application.",
-    "Set Client Type to Public. For the redirect URL, use http://localhost.",
-    "Paste the Client ID below.",
-];
-
 impl App {
     pub(super) fn sign_in(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let c = p();
         let moomu = self.moomu.clone();
-        let Screen::SignIn { client_id, prefilled, code, busy, allow } = &mut self.screen else {
+        let Screen::SignIn { code, busy, allow } = &mut self.screen else {
             return;
         };
         let allow_url = allow.clone();
@@ -24,7 +18,7 @@ impl App {
         let mut allow_now: Option<String> = None;
         let w = (rect.width() - 32.0).min(400.0);
         let inner = Rect::from_min_max(pos2(rect.center().x - w / 2.0, rect.top() + 16.0), pos2(rect.center().x + w / 2.0, rect.bottom() - 32.0));
-        let mut start: Option<String> = None;
+        let mut start = false;
         let mut cancel = false;
         let mut open_url: Option<String> = None;
         let mut copied = false;
@@ -88,7 +82,7 @@ impl App {
                             say(ui, why, c.danger);
                             ui.add_space(8.0);
                         }
-                        say(ui, "Sign in once, and Moomu keeps Twitch and Kick signed in for Moomu Chat and Moomu Control. No Twitch app of your own needed.", c.ink2);
+                        say(ui, "Sign in once, and Moomu keeps Twitch, Kick and YouTube signed in for Moomu Chat and Moomu Control. Nothing to set up.", c.ink2);
                         ui.add_space(16.0);
                         let (kr, _) = ui.allocate_exact_size(vec2(w, KEY), Sense::hover());
                         if widgets::key_at(ui, kr, Id::unique("moomu-in"), "Sign in with Moomu", None, Tone::Primary, !*busy).clicked() {
@@ -100,52 +94,15 @@ impl App {
                 painter.hline(inner.x_range(), ui.cursor().top(), Stroke::new(1.0, c.line));
                 ui.add_space(24.0);
                 let (r, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
-                painter.text(pos2(r.left(), r.center().y), Align2::LEFT_CENTER, "Or with your own Twitch app", text_m(14.0), c.ink);
+                painter.text(pos2(r.left(), r.center().y), Align2::LEFT_CENTER, "Or Twitch only", text_m(14.0), c.ink);
                 ui.add_space(8.0);
-                say(ui, "Twitch can sign this way out every so often, and only Moomu Chat uses it.", c.muted);
+                say(ui, "Twitch can ask you to sign in again every so often this way, and only Moomu Chat uses it.", c.muted);
                 ui.add_space(16.0);
-                if *prefilled {
-                    let g = widgets::wrapped(&painter, "Moomu Control's Client ID is filled in. Keep it, or paste another.", theme::text(13.0), c.muted, w, 4);
-                    let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
-                    painter.galley(r.min, g, c.muted);
-                    ui.add_space(16.0);
-                } else if client_id.trim().is_empty() && code.is_none() {
-                    let (r, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
-                    painter.text(pos2(r.left(), r.center().y), Align2::LEFT_CENTER, "You need a Twitch app first", text_m(14.0), c.ink);
-                    ui.add_space(8.0);
-                    for (i, s) in STEPS.iter().enumerate() {
-                        let g = widgets::wrapped(&painter, *s, theme::text(14.0), c.ink2, w - 40.0, 4);
-                        let h = (g.size().y).max(24.0) + 24.0;
-                        let (r, resp) = ui.allocate_exact_size(vec2(w, h), if i == 0 { Sense::click() } else { Sense::hover() });
-                        painter.hline(r.x_range(), r.top(), Stroke::new(1.0, c.line));
-                        let sq = Rect::from_min_size(pos2(r.left(), r.top() + 12.0), vec2(24.0, 24.0));
-                        painter.rect_filled(sq, R_SM, c.bar);
-                        painter.text(sq.center(), Align2::CENTER_CENTER, (i + 1).to_string(), mono_m(12.0), c.ink);
-                        painter.galley(pos2(sq.right() + 16.0, r.top() + 12.0 + (24.0 - g.size().y.min(24.0)) / 2.0), g, c.ink2);
-                        if i == 0 {
-                            if resp.hovered() {
-                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                            }
-                            if resp.clicked() {
-                                open_url = Some("https://dev.twitch.tv/console/apps".into());
-                            }
-                        }
-                    }
-                    ui.add_space(16.0);
-                }
-                // The Client ID.
-                let (r, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
-                painter.text(pos2(r.left(), r.center().y), Align2::LEFT_CENTER, "Client ID", text_m(14.0), c.ink);
-                ui.add_space(8.0);
-                let (fr, _) = ui.allocate_exact_size(vec2(w, KEY), Sense::hover());
-                let field = widgets::field_at(ui, fr, Id::unique("client-id"), client_id, "a1b2c3d4\u{2026}", mono(16.0), !*busy, false);
-                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                ui.add_space(24.0);
                 let (kr, _) = ui.allocate_exact_size(vec2(w, KEY), Sense::hover());
-                let ready = !*busy && !client_id.trim().is_empty();
-                if (widgets::key_at(ui, kr, Id::unique("continue"), "Continue on Twitch", None, Tone::Plain, ready).clicked() || (enter && ready)) && ready {
+                let ready = !*busy && code.is_none();
+                if widgets::key_at(ui, kr, Id::unique("continue"), "Sign in with Twitch", None, Tone::Plain, ready).clicked() && ready {
                     *busy = true;
-                    start = Some(client_id.trim().to_string());
+                    start = true;
                 }
                 if let Some(dc) = code.as_ref() {
                     ui.add_space(32.0);
@@ -211,10 +168,9 @@ impl App {
             let ctx = ui.ctx().clone();
             self.report(&ctx, "Code copied", false);
         }
-        if let Some(id) = start {
-            self.saved_client_id = id.clone();
+        if start {
             let b = self.backend.clone();
-            self.rt.spawn(async move { b.sign_in(id).await });
+            self.rt.spawn(async move { b.sign_in().await });
         }
     }
 }

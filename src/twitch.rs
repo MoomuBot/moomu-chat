@@ -12,6 +12,9 @@ use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
+/// Moomu Chat's own Twitch app (Client Type Public), for signing in to Twitch alone. Public on
+/// purpose: a device sign-in needs no secret.
+pub const CLIENT_ID: &str = "zkv57b65ecp9kuftahzss8btpeh9hb";
 pub const ID_BASE: &str = "https://id.twitch.tv";
 pub const API_BASE: &str = "https://api.twitch.tv/helix";
 

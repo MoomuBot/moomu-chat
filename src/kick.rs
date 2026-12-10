@@ -15,17 +15,11 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// The redirect to register on the Kick app, exactly: http://localhost:51743/kick
+/// Kick's token service, for a sign-in saved here before Moomu kept Kick.
 pub static PROVIDER: Provider = Provider {
     name: "Kick",
-    auth_url: "https://id.kick.com/oauth/authorize",
     token_url: "https://id.kick.com/oauth/token",
     revoke_url: Some("https://id.kick.com/oauth/revoke"),
-    scope: "user:read channel:read chat:write moderation:ban moderation:chat_message:manage events:subscribe",
-    extra: &[],
-    host: "localhost",
-    port: Some(51743),
-    path: "/kick",
 };
 
 const API: &str = "https://api.kick.com/public/v1";
@@ -38,17 +32,6 @@ fn id_str(v: &Value) -> String {
         Value::String(s) => s.clone(),
         _ => String::new(),
     }
-}
-
-/// The signed-in Kick user: id, username and picture.
-pub async fn whoami(acct: &Account) -> Result<(String, String, String), ApiError> {
-    let v = acct.call(Method::GET, &format!("{API}/users"), &[], None).await?;
-    let u = &v["data"][0];
-    let id = id_str(&u["user_id"]);
-    if id.is_empty() {
-        return Err(ApiError { status: 404, message: "Kick didn't say who this account is.".into(), reason: String::new() });
-    }
-    Ok((id, u["name"].as_str().unwrap_or_default().to_string(), u["profile_picture"].as_str().unwrap_or_default().to_string()))
 }
 
 /// A Kick channel: its broadcaster's id, slug and whether it is live.
