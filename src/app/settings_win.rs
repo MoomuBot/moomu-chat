@@ -597,6 +597,7 @@ impl App {
         let (hue, tag_label, title, sub): (Option<Hue>, &str, String, String) = match &acc.state {
             AccountState::Off => (None, "Signed out", "Not signed in".into(), format!("Sign in to read and send {pname} chat here.")),
             AccountState::Waiting => (Some(Hue::Grey), "Waiting", "Finish in your browser".into(), "Allow Moomu Chat on the page that opened.".into()),
+            AccountState::On { name, moomu: true, .. } => (Some(Hue::Accent), "Connected", name.clone(), "Kept signed in by Moomu".into()),
             AccountState::On { name, .. } => (Some(Hue::Accent), "Connected", name.clone(), "Signed in on this computer".into()),
             AccountState::Failed(why) => (Some(Hue::Grey), "Not connected", "Not signed in".into(), why.clone()),
         };
@@ -715,7 +716,7 @@ impl App {
         let c = p();
         let mut g = Group::new("Moomu", q);
         let (hue, tag_label, title, sub): (Option<Hue>, &str, String, String) = match &self.moomu {
-            MoomuState::Off => (None, "Signed out", "Not signed in".into(), "Sign in to bring your own Kick chat in.".into()),
+            MoomuState::Off => (None, "Signed out", "Not signed in".into(), "Sign in once to stay signed in to Twitch and Kick for good.".into()),
             MoomuState::Waiting { code } => {
                 (Some(Hue::Grey), "Waiting", "Finish in your browser".into(), format!("Allow Moomu Chat on the page that opened. It shows {code}."))
             }
@@ -770,7 +771,7 @@ impl App {
                 }
             }
         }
-        note(ui, "Kick hands chat only to web servers, so your own Kick chat comes in through moomu.live. Moomu Control's sign-in works here too. Signing out here leaves Moomu Control signed in.");
+        note(ui, "Moomu keeps your Twitch and Kick sign-ins and renews them, so Moomu Chat and Moomu Control never ask again. Your own Kick chat comes in through moomu.live too. Moomu Control's sign-in works here as well, and signing out here leaves Moomu Control signed in.");
     }
 
     /// How Kick and YouTube sit beside Twitch.
@@ -799,6 +800,7 @@ impl App {
             (_, Some((Problem::Rejected, _)), _) => (Some(Hue::Grey), "Signed out by Twitch"),
             (_, Some((Problem::Scopes, _)), _) => (Some(Hue::Grey), "Needs permissions"),
             (_, Some((Problem::Offline, _)), _) => (Some(Hue::Grey), "Can't reach Twitch"),
+            (_, Some((Problem::Allow, _)), _) => (Some(Hue::Grey), "Needs Twitch's OK"),
             _ => (Some(Hue::Accent), "Connected"),
         };
         let avatar = self.me_profile.as_ref().filter(|p| !p.avatar.is_empty()).and_then(|p| self.images.get(&p.avatar));
@@ -821,7 +823,11 @@ impl App {
             ui.painter().galley(pos2(av.right() + 16.0, r.top() + 8.0), n, c.ink);
             let sub = widgets::one_line(
                 ui.painter(),
-                if self.me.is_some() { "Signed in on this computer" } else { "Sign in from the main window" },
+                match &self.me {
+                    Some(m) if m.moomu => "Kept signed in by Moomu",
+                    Some(_) => "Signed in on this computer",
+                    None => "Sign in from the main window",
+                },
                 theme::text(13.0),
                 c.muted,
                 text_w,
@@ -829,27 +835,31 @@ impl App {
             ui.painter().galley(pos2(av.right() + 16.0, r.top() + 28.0), sub, c.muted);
             widgets::tag(ui.painter(), pos2(r.right() - tw, r.center().y - 12.0), tag_hue, Glyph::Dot, tag_label);
         });
-        let client = if self.saved_client_id.is_empty() { "None yet".to_string() } else { self.saved_client_id.clone() };
-        g.row(ui, "Client ID", None, |ui| {
-            let g = widgets::one_line(ui.painter(), client.clone(), mono(13.0), c.ink2, 260.0);
-            let (r, _) = ui.allocate_exact_size(vec2(g.size().x, KEY), Sense::hover());
-            ui.painter().galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g, c.ink2);
-        });
+        let by_moomu = self.me.as_ref().is_some_and(|m| m.moomu);
+        if !by_moomu {
+            let client = if self.saved_client_id.is_empty() { "None yet".to_string() } else { self.saved_client_id.clone() };
+            g.row(ui, "Client ID", None, |ui| {
+                let g = widgets::one_line(ui.painter(), client.clone(), mono(13.0), c.ink2, 260.0);
+                let (r, _) = ui.allocate_exact_size(vec2(g.size().x, KEY), Sense::hover());
+                ui.painter().galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g, c.ink2);
+            });
+        }
         g.end(ui);
         if self.me.is_some() && q.is_empty() {
             ui.add_space(24.0);
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), KEY), Sense::hover());
-            let a = widgets::key_width(ui, "Reconnect account", Some("refresh"));
-            if widgets::key_at(
-                ui,
-                Rect::from_min_size(r.min, vec2(a, KEY)),
-                Id::unique("acc-reconnect"),
-                "Reconnect account",
-                Some("refresh"),
-                Tone::Plain,
-                true,
-            )
-            .clicked()
+            let a = if by_moomu { -8.0 } else { widgets::key_width(ui, "Reconnect account", Some("refresh")) };
+            if !by_moomu
+                && widgets::key_at(
+                    ui,
+                    Rect::from_min_size(r.min, vec2(a, KEY)),
+                    Id::unique("acc-reconnect"),
+                    "Reconnect account",
+                    Some("refresh"),
+                    Tone::Plain,
+                    true,
+                )
+                .clicked()
             {
                 asks.push(WinAsk::Reconnect);
             }
@@ -867,7 +877,14 @@ impl App {
             {
                 asks.push(WinAsk::SignOut);
             }
-            note(ui, "Reconnect account signs you out and straight back in, so Twitch asks for every permission again.");
+            note(
+                ui,
+                if by_moomu {
+                    "Moomu keeps Twitch and Kick signed in for Moomu Chat and Moomu Control, so they never ask again. Signing out here signs this computer out of Moomu too."
+                } else {
+                    "Reconnect account signs you out and straight back in, so Twitch asks for every permission again."
+                },
+            );
         }
         for plat in [Platform::Kick, Platform::YouTube] {
             self.platform_account(ui, plat, q, asks);

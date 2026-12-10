@@ -137,6 +137,95 @@ pub async fn me(http: &reqwest::Client, base: &str, token: &str) -> Result<Me, M
     Ok(Me { key, name })
 }
 
+/// A Twitch or Kick sign-in that Moomu keeps and renews for the apps.
+#[derive(Debug, Clone, Default)]
+pub struct Lent {
+    pub access: String,
+    pub client_id: String,
+    pub user_id: String,
+    pub login: String,
+    pub name: String,
+    pub avatar: String,
+    /// Seconds since 1970, a minute early.
+    pub expires_at: i64,
+}
+
+#[derive(Debug, Clone)]
+pub enum LendError {
+    /// Something to do once in the browser: allow Moomu on Twitch, or link Kick.
+    Needs { url: String, message: String },
+    /// Moomu no longer takes this computer's sign-in.
+    SignedOut,
+    /// Moomu, Twitch or Kick couldn't be reached. Keep what you have and try later.
+    Other(String),
+}
+
+impl std::fmt::Display for LendError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LendError::Needs { message, .. } => write!(f, "{message}"),
+            LendError::SignedOut => write!(f, "Moomu signed Moomu Chat out. Sign in to Moomu again."),
+            LendError::Other(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+type NeedsHook = Box<dyn Fn(&str, &str, &str) + Send + Sync>;
+
+/// Moomu's sign-in on this computer, which lends Moomu Chat its Twitch and Kick sign-ins so
+/// they never run out here. API: "Twitch and Kick tokens" in docs/api.md of moomu-app.
+pub struct Broker {
+    http: reqwest::Client,
+    base: String,
+    token: String,
+    key: String,
+    /// Told `(platform, url, message)` when Moomu needs the streamer in the browser once.
+    needs: NeedsHook,
+}
+
+impl Broker {
+    pub fn new(base: &str, token: String, key: String, needs: NeedsHook) -> Result<Self, String> {
+        Ok(Self { http: http_client()?, base: base.to_string(), token, key, needs })
+    }
+
+    /// A working access token for `platform` (`twitch` or `kick`). `fresh` says the last one
+    /// was refused, so Moomu checks it and renews it.
+    pub async fn lend(&self, platform: &str, fresh: bool) -> Result<Lent, LendError> {
+        let url = format!("{}/v1/channels/{}/platforms/{platform}/token{}", self.base, self.key, if fresh { "?fresh=1" } else { "" });
+        let resp = self.http.get(url).bearer_auth(&self.token).send().await.map_err(|e| LendError::Other(format!("Could not reach Moomu: {e}")))?;
+        let status = resp.status().as_u16();
+        let v: Value = resp.json().await.unwrap_or(Value::Null);
+        let text = |k: &str| v[k].as_str().unwrap_or_default().to_string();
+        match status {
+            200 => {
+                let lent = Lent {
+                    access: text("accessToken"),
+                    client_id: text("clientId"),
+                    user_id: text("userId"),
+                    login: text("login"),
+                    name: text("name"),
+                    avatar: text("avatar"),
+                    expires_at: v["expiresAt"].as_i64().unwrap_or(0),
+                };
+                if lent.access.is_empty() {
+                    return Err(LendError::Other("Moomu sent no token.".into()));
+                }
+                Ok(lent)
+            }
+            401 | 403 => Err(LendError::SignedOut),
+            409 => {
+                let (url, message) = (text("url"), text("message"));
+                (self.needs)(platform, &url, &message);
+                Err(LendError::Needs { url, message })
+            }
+            _ => Err(LendError::Other(match v["message"].as_str().or(v.as_str()) {
+                Some(m) if !m.is_empty() => format!("Moomu said: {m}"),
+                _ => format!("Moomu answered {status}"),
+            })),
+        }
+    }
+}
+
 /// Where the live feed stands.
 pub enum Feed {
     Live,
@@ -269,5 +358,48 @@ mod tests {
         let (kind, raw) = kick_chat(&ev).unwrap();
         let lines = crate::kick::webhook(kind, raw, "");
         assert_eq!(lines.len(), 1);
+    }
+
+    /// Answers each request with the next canned reply, and keeps what was asked.
+    async fn canned(replies: Vec<(u16, &'static str)>) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            for (status, body) in replies {
+                let (mut s, _) = l.accept().await.unwrap();
+                let mut buf = vec![0u8; 4096];
+                let n = s.read(&mut buf).await.unwrap();
+                log.lock().unwrap().push(String::from_utf8_lossy(&buf[..n]).to_string());
+                let reply = format!("HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                s.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+        (base, seen)
+    }
+
+    #[tokio::test]
+    async fn moomu_lends_twitch_and_says_what_it_needs() {
+        let (base, seen) = canned(vec![
+            (200, r#"{"platform":"twitch","accessToken":"abc","clientId":"cid","userId":"42","expiresAt":99}"#),
+            (409, r#"{"error":"needs_permission","url":"https://moomu.live/app/reconnect?for=apps","message":"Allow it"}"#),
+            (401, r#"{}"#),
+        ])
+        .await;
+        let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let t = told.clone();
+        let b = Broker::new(&base, "moomu_x.y".into(), "twitch:42".into(), Box::new(move |p: &str, u: &str, _: &str| t.lock().unwrap().push(format!("{p} {u}")))).unwrap();
+        let lent = b.lend("twitch", false).await.unwrap();
+        assert_eq!((lent.access.as_str(), lent.client_id.as_str(), lent.user_id.as_str(), lent.expires_at), ("abc", "cid", "42", 99));
+        assert!(matches!(b.lend("twitch", true).await, Err(LendError::Needs { .. })));
+        assert_eq!(told.lock().unwrap().as_slice(), ["twitch https://moomu.live/app/reconnect?for=apps"]);
+        assert!(matches!(b.lend("kick", false).await, Err(LendError::SignedOut)));
+        let seen = seen.lock().unwrap();
+        assert!(seen[0].starts_with("GET /v1/channels/twitch:42/platforms/twitch/token HTTP"));
+        assert!(seen[0].to_lowercase().contains("authorization: bearer moomu_x.y"));
+        assert!(seen[1].starts_with("GET /v1/channels/twitch:42/platforms/twitch/token?fresh=1 HTTP"));
+        assert!(seen[2].starts_with("GET /v1/channels/twitch:42/platforms/kick/token HTTP"));
     }
 }

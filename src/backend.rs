@@ -41,6 +41,12 @@ pub struct Backend {
     /// Moomu's live feed while it runs, and a Moomu sign-in waiting on the browser.
     moomu_feed: Mutex<Option<CancellationToken>>,
     moomu_login: Mutex<Option<CancellationToken>>,
+    /// Moomu's sign-in on this computer, which keeps Twitch and Kick signed in here.
+    broker: RwLock<Option<Arc<crate::moomu::Broker>>>,
+    /// Waiting for Twitch to allow Moomu in the browser.
+    allowing: Mutex<Option<CancellationToken>>,
+    /// Kick through Moomu was signed out here; leave it until the next launch.
+    kick_unlent: AtomicBool,
 }
 
 /// One row of Twitch's subscriber list, or nothing when they don't subscribe.
@@ -100,6 +106,9 @@ impl Backend {
             kick_chats: Mutex::new(HashMap::new()),
             moomu_feed: Mutex::new(None),
             moomu_login: Mutex::new(None),
+            broker: RwLock::new(None),
+            allowing: Mutex::new(None),
+            kick_unlent: AtomicBool::new(false),
         })
     }
 
@@ -201,21 +210,42 @@ impl Backend {
         self.kick_chats.lock().await.remove(channel);
     }
 
-    /// On launch: use the saved sign-in, or show the sign-in screen.
+    /// On launch: Moomu keeps Twitch signed in when this computer is signed in to Moomu (here
+    /// or in Moomu Control). Otherwise the sign-in saved here, or the sign-in screen.
     pub async fn restore(self: &Arc<Self>) {
         self.restore_platforms().await;
         if std::env::var_os("MOOMU_CHAT_DEMO").is_some() {
             self.tell_moomu(crate::ui_events::MoomuState::On { name: "haruxee".into(), control: false, live: true });
             return self.demo();
         }
-        // Moomu can be slow to answer; Twitch doesn't wait for it.
+        // Moomu can be slow to answer, or down; Twitch waits for it only so long.
         let b = Arc::clone(self);
-        tokio::spawn(async move { b.restore_moomu().await });
+        let moomu = tokio::spawn(async move { b.restore_moomu().await });
+        let broker = tokio::time::timeout(std::time::Duration::from_secs(12), moomu).await.ok().and_then(Result::ok).flatten();
+        let mut allow = None;
+        if let Some(broker) = broker {
+            match self.lend_twitch(&broker).await {
+                Ok(c) => {
+                    *self.twitch.write().await = Some(c);
+                    self.start_chat().await;
+                    self.lend_kick().await;
+                    return;
+                }
+                Err(crate::moomu::LendError::Needs { url, .. }) => allow = Some(url),
+                Err(e) => log::warn!("twitch through moomu: {e}"),
+            }
+        }
+        let signed_in_to_moomu = matches!(secrets::load_moomu(), Ok(Some(_)));
         match secrets::load_twitch() {
             Ok(Some(tokens)) => match client_for(tokens, self.notify.clone()) {
                 Ok(c) => {
                     *self.twitch.write().await = Some(c);
                     self.start_chat().await;
+                    if let Some(url) = allow {
+                        self.ask_allow(url);
+                    } else if !signed_in_to_moomu {
+                        self.note("Sign in with Moomu in Settings, and Twitch and Kick stay signed in here for good.", true);
+                    }
                     return;
                 }
                 Err(e) => self.note(e, true),
@@ -223,13 +253,93 @@ impl Backend {
             Ok(None) => {}
             Err(e) => self.note(e, true),
         }
-        (self.notify)(Ui::SignedOut { suggested_client_id: secrets::desktop_client_id() });
+        (self.notify)(Ui::SignedOut { suggested_client_id: secrets::desktop_client_id(), allow });
+    }
+
+    /// Twitch through Moomu: a token Moomu keeps renewed, and who it belongs to.
+    async fn lend_twitch(&self, broker: &Arc<crate::moomu::Broker>) -> Result<Arc<TwitchClient>, crate::moomu::LendError> {
+        use crate::moomu::LendError;
+        let lent = broker.lend("twitch", false).await?;
+        let http = twitch::http_client().map_err(|e| LendError::Other(e.to_string()))?;
+        let lent = match twitch::validate(&http, &lent.access).await {
+            Ok(_) => lent,
+            // Twitch forgot it before it ran out: Moomu checks and renews.
+            Err(e) if e.is_unauthorized() => broker.lend("twitch", true).await?,
+            Err(e) => return Err(LendError::Other(e.to_string())),
+        };
+        let (user_id, login) = twitch::validate(&http, &lent.access).await.map_err(|e| LendError::Other(e.to_string()))?;
+        let tokens = TwitchTokens { client_id: lent.client_id, access_token: lent.access, refresh_token: None, user_id, login };
+        let notify = self.notify.clone();
+        TwitchClient::lent(
+            tokens,
+            Arc::clone(broker),
+            Some(Box::new(move || {
+                notify(Ui::Problem {
+                    kind: Problem::Rejected,
+                    text: "Moomu signed Moomu Chat out on this computer. Sign in to Moomu again to keep chatting.".into(),
+                });
+            })),
+        )
+        .map_err(|e| LendError::Other(e.to_string()))
+    }
+
+    /// Moomu needs Twitch's OK once, in the browser.
+    fn ask_allow(&self, url: String) {
+        (self.notify)(Ui::Allow { url, text: "Allow Moomu on Twitch once, and Moomu Chat and Moomu Control stay signed in for good.".into() });
+    }
+
+    /// Opens Twitch's page to allow Moomu, then waits for it and switches to Moomu's sign-in.
+    pub async fn allow_on_twitch(self: Arc<Self>, url: String) {
+        if !url.starts_with(crate::moomu::BASE) && !url.starts_with(crate::moomu::OLD_BASE) {
+            return;
+        }
+        let _ = open::that_detached(&url);
+        self.wait_for_allow().await;
+    }
+
+    /// Asks Moomu every few seconds, for ten minutes, until Twitch allowed it.
+    async fn wait_for_allow(self: &Arc<Self>) {
+        let cancel = CancellationToken::new();
+        if let Some(old) = self.allowing.lock().await.replace(cancel.clone()) {
+            old.cancel();
+        }
+        let until = tokio::time::Instant::now() + std::time::Duration::from_secs(600);
+        while tokio::time::Instant::now() < until {
+            tokio::select! {
+                _ = cancel.cancelled() => return,
+                _ = tokio::time::sleep(std::time::Duration::from_secs(4)) => {}
+            }
+            let Some(broker) = self.broker.read().await.clone() else { continue };
+            match self.lend_twitch(&broker).await {
+                Ok(c) => {
+                    self.allowing.lock().await.take();
+                    let same = match self.twitch.read().await.clone() {
+                        Some(old) if old.is_lent() => {
+                            old.take_lent(c.tokens().await.access_token).await;
+                            true
+                        }
+                        _ => false,
+                    };
+                    if same {
+                        (self.notify)(Ui::ProblemGone);
+                    } else {
+                        *self.twitch.write().await = Some(c);
+                        self.start_chat().await;
+                    }
+                    self.lend_kick().await;
+                    return;
+                }
+                Err(crate::moomu::LendError::SignedOut) => return,
+                Err(_) => {}
+            }
+        }
+        self.allowing.lock().await.take();
     }
 
     /// Sample chat for checking the look without signing in (MOOMU_CHAT_DEMO=1).
     fn demo(&self) {
         self.demo.store(true, Ordering::Relaxed);
-        (self.notify)(Ui::SignedIn(User { login: "haruxee".into(), user_id: "1".into() }));
+        (self.notify)(Ui::SignedIn(User { login: "haruxee".into(), user_id: "1".into(), moomu: false }));
     }
 
     /// Sample chat for a demo channel: the full set in the person's own, a few lines elsewhere.
@@ -297,7 +407,7 @@ impl Backend {
         self.demo_platform(channel, true);
         // MOOMU_CHAT_DEMO_NOTICES=1 fills the bell and the status line; =open also opens the list.
         if own && std::env::var_os("MOOMU_CHAT_DEMO_NOTICES").is_some() {
-            (self.notify)(Ui::UpdateReady("0.15.0".into()));
+            (self.notify)(Ui::UpdateReady("0.16.0".into()));
             (self.notify)(Ui::Account {
                 platform: crate::platform::Platform::Kick,
                 state: crate::ui_events::AccountState::Failed("Kick ended the sign-in. Sign in again.".into()),
@@ -418,7 +528,7 @@ impl Backend {
         let t = c.tokens().await;
         self.chats.lock().await.clear();
         self.clear_platform_chats().await;
-        (self.notify)(Ui::SignedIn(User { login: t.login, user_id: t.user_id }));
+        (self.notify)(Ui::SignedIn(User { login: t.login, user_id: t.user_id, moomu: c.is_lent() }));
         self.sync_merged().await;
     }
 
@@ -484,11 +594,16 @@ impl Backend {
     pub async fn sign_out(&self) {
         self.chats.lock().await.clear();
         self.clear_platform_chats().await;
-        *self.twitch.write().await = None;
+        // Kept by Moomu: signing out here signs this computer out of Moomu too, or the next
+        // launch would sign straight back in.
+        let lent = self.twitch.write().await.take().is_some_and(|c| c.is_lent());
+        if lent {
+            self.moomu_sign_out().await;
+        }
         if let Err(e) = secrets::clear_twitch() {
             self.note(e, true);
         }
-        (self.notify)(Ui::SignedOut { suggested_client_id: secrets::desktop_client_id() });
+        (self.notify)(Ui::SignedOut { suggested_client_id: secrets::desktop_client_id(), allow: None });
     }
 
     /// Emote codes for Tab completion, shortest first.

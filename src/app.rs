@@ -860,7 +860,7 @@ fn layout_row(row: &Row, width: f32, painter: &egui::Painter, images: &Images, c
 
 enum Screen {
     Starting,
-    SignIn { client_id: String, prefilled: bool, code: Option<DeviceCode>, busy: bool },
+    SignIn { client_id: String, prefilled: bool, code: Option<DeviceCode>, busy: bool, allow: Option<String> },
     Chat,
 }
 
@@ -971,6 +971,8 @@ pub struct App {
     sel: Option<Sel>,
     /// What is wrong with the Twitch account or connection, shown as a notice with ways out.
     problem: Option<(Problem, String)>,
+    /// Where Twitch allows Moomu, when [`Problem::Allow`] shows.
+    allow_url: Option<String>,
     /// Reconnect chat was pressed and chat is not back yet.
     retrying: bool,
     reconnecting: bool,
@@ -1104,6 +1106,7 @@ impl App {
             settings_query: String::new(),
             sel: None,
             problem: None,
+            allow_url: None,
             retrying: false,
             reconnecting: false,
             link_seen: None,
@@ -1273,7 +1276,8 @@ impl App {
                 Event::Problem { kind, text } => {
                     // A lost sign-in outranks a missing permission, which outranks a dropped connection.
                     let rank = |k: Problem| match k {
-                        Problem::Rejected => 3,
+                        Problem::Rejected => 4,
+                        Problem::Allow => 3,
                         Problem::Scopes => 2,
                         Problem::Offline => 1,
                     };
@@ -1284,11 +1288,22 @@ impl App {
                 }
                 Event::ProblemGone => {
                     self.retrying = false;
-                    if self.problem.as_ref().is_some_and(|(k, _)| *k == Problem::Offline) {
+                    if self.problem.as_ref().is_some_and(|(k, _)| matches!(k, Problem::Offline | Problem::Allow)) {
                         self.problem = None;
                     }
                 }
-                Event::SignedOut { suggested_client_id } => {
+                Event::Allow { url, text } => {
+                    self.allow_url = Some(url.clone());
+                    match &mut self.screen {
+                        Screen::SignIn { allow, .. } => *allow = Some(url),
+                        _ => {
+                            if self.problem.as_ref().is_none_or(|(k, _)| matches!(k, Problem::Offline | Problem::Scopes | Problem::Allow)) {
+                                self.problem = Some((Problem::Allow, text));
+                            }
+                        }
+                    }
+                }
+                Event::SignedOut { suggested_client_id, allow } => {
                     self.me = None;
                     self.me_profile = None;
                     self.rooms.clear();
@@ -1304,13 +1319,13 @@ impl App {
                     let client_id = if self.saved_client_id.is_empty() { suggested.clone() } else { self.saved_client_id.clone() };
                     let prefilled = self.saved_client_id.is_empty() && !suggested.is_empty();
                     // Reconnect signs out and straight back in with the same Client ID.
-                    let auto = std::mem::take(&mut self.reconnecting) && !client_id.trim().is_empty();
+                    let auto = std::mem::take(&mut self.reconnecting) && !client_id.trim().is_empty() && allow.is_none();
                     if auto {
                         self.saved_client_id = client_id.trim().to_string();
                         let (b, id) = (self.backend.clone(), client_id.clone());
                         self.rt.spawn(async move { b.sign_in(id).await });
                     }
-                    self.screen = Screen::SignIn { client_id, prefilled, code: None, busy: auto };
+                    self.screen = Screen::SignIn { client_id, prefilled, code: None, busy: auto, allow };
                 }
                 Event::DeviceCode(code) => {
                     if let Screen::SignIn { code: c, .. } = &mut self.screen {
@@ -1632,6 +1647,7 @@ impl App {
             (_, true) => ("refresh", Hue::Grey.text(), "Reconnecting to Twitch", "Chat comes back by itself once Twitch answers.".into(), &[]),
             (Some((Problem::Offline, t)), _) => ("warn", p().danger, "Can't reach Twitch", t.clone(), &[("Reconnect chat", 0), ("Sign out", 1)]),
             (Some((Problem::Rejected, t)), _) => ("alert", c.danger, "Twitch signed you out", t.clone(), &[("Reconnect account", 2), ("Sign out", 1)]),
+            (Some((Problem::Allow, t)), _) => ("info", theme::accent_text(), "Stay signed in for good", t.clone(), &[("Allow on Twitch", 4), ("Dismiss", 3)]),
             (Some((Problem::Scopes, t)), _) => {
                 ("info", theme::accent_text(), "Moomu Chat needs more permissions", t.clone(), &[("Reconnect account", 2), ("Sign out", 1), ("Dismiss", 3)])
             }
@@ -1673,6 +1689,12 @@ impl App {
             Some(1) => self.sign_out(),
             Some(2) => self.reconnect_account(),
             Some(3) => self.problem = None,
+            Some(4) => {
+                if let Some(url) = self.allow_url.clone() {
+                    let b = self.backend.clone();
+                    self.spawn(async move { b.allow_on_twitch(url).await });
+                }
+            }
             _ => {}
         }
         y + 16.0 - rect.top()

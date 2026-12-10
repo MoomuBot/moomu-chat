@@ -161,7 +161,7 @@ pub async fn finish_device_flow(http: &reqwest::Client, client_id: &str, scopes:
 }
 
 /// `GET /oauth2/validate`: returns `(user_id, login)` for a user token.
-async fn validate(http: &reqwest::Client, access_token: &str) -> Result<(String, String)> {
+pub async fn validate(http: &reqwest::Client, access_token: &str) -> Result<(String, String)> {
     let resp = http.get(format!("{ID_BASE}/oauth2/validate")).header("Authorization", format!("OAuth {access_token}")).send().await?;
     let v: ValidateResponse = check(resp).await?.json().await?;
     match (v.user_id, v.login) {
@@ -181,11 +181,43 @@ pub struct TwitchClient {
     /// Called once when Twitch stops accepting this sign-in (revoked, expired or changed).
     on_lost: Option<LostHook>,
     lost: std::sync::atomic::AtomicBool,
+    /// Set when Moomu keeps this sign-in: renewals ask Moomu, and nothing is saved here.
+    broker: Option<Arc<crate::moomu::Broker>>,
 }
 
 impl TwitchClient {
     pub fn new(tokens: TwitchTokens, on_refresh: Option<RefreshHook>, on_lost: Option<LostHook>) -> Result<Arc<Self>> {
-        Ok(Arc::new(Self { http: http_client()?, tokens: Mutex::new(tokens), on_refresh, on_lost, lost: std::sync::atomic::AtomicBool::new(false) }))
+        Ok(Arc::new(Self {
+            http: http_client()?,
+            tokens: Mutex::new(tokens),
+            on_refresh,
+            on_lost,
+            lost: std::sync::atomic::AtomicBool::new(false),
+            broker: None,
+        }))
+    }
+
+    /// A sign-in Moomu keeps and renews. `on_lost` hears when Moomu signs this computer out.
+    pub fn lent(tokens: TwitchTokens, broker: Arc<crate::moomu::Broker>, on_lost: Option<LostHook>) -> Result<Arc<Self>> {
+        Ok(Arc::new(Self {
+            http: http_client()?,
+            tokens: Mutex::new(tokens),
+            on_refresh: None,
+            on_lost,
+            lost: std::sync::atomic::AtomicBool::new(false),
+            broker: Some(broker),
+        }))
+    }
+
+    /// True when Moomu keeps this sign-in.
+    pub fn is_lent(&self) -> bool {
+        self.broker.is_some()
+    }
+
+    /// Takes a new token from Moomu, after the streamer allowed it in the browser.
+    pub async fn take_lent(&self, access: String) {
+        self.tokens.lock().await.access_token = access;
+        self.lost.store(false, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub async fn tokens(&self) -> TwitchTokens {
@@ -210,6 +242,21 @@ impl TwitchClient {
 
     async fn refresh_inner(&self) -> Result<()> {
         let mut t = self.tokens.lock().await;
+        if let Some(broker) = &self.broker {
+            use crate::moomu::LendError;
+            return match broker.lend("twitch", true).await {
+                Ok(lent) => {
+                    t.access_token = lent.access;
+                    if !lent.client_id.is_empty() {
+                        t.client_id = lent.client_id;
+                    }
+                    Ok(())
+                }
+                Err(LendError::SignedOut) => Err(Error::Unauthorized { status: 401, body: "Moomu signed Moomu Chat out".into() }),
+                // The window already shows what to allow; this sign-in isn't lost.
+                Err(e) => Err(Error::Other(e.to_string())),
+            };
+        }
         let Some(rt) = t.refresh_token.clone() else {
             return Err(Error::Unauthorized { status: 401, body: "Twitch session expired".into() });
         };

@@ -20,7 +20,9 @@ Twitch, Kick and YouTube chat as its own desktop app, in Moomu's look. Fully nat
 
 ## Sign in
 
-Moomu Chat uses Twitch's device sign-in, so it needs a Twitch application with Client Type **Public**. If Moomu Control is signed in to Twitch on the same computer, its Client ID is filled in for you. Scopes: `chat:read user:write:chat moderator:manage:banned_users moderator:manage:chat_messages channel:read:hype_train channel:read:polls channel:read:predictions`. Tokens live in the operating system's credential store under `app.moomu.chat` (copied from `app.sylva.chat` the first time Moomu Chat opens). If you signed in before the last three scopes were added, chat says so; sign out and in again.
+The usual way is **Sign in with Moomu**: approve the code on moomu.live, and allow Moomu on Twitch once. Moomu keeps the Twitch sign-in (and Kick's, once Kick is linked on moomu.live's Platforms page) and renews it, and Moomu Chat asks it for a working token whenever Twitch or Kick says the old one ran out (`GET /v1/channels/{key}/platforms/{twitch|kick}/token`, see `src/moomu.rs`). Nothing that renews a sign-in is kept on this computer, so the sign-in never runs out here. Moomu Control's Moomu sign-in on the same computer works too, so one sign-in covers both apps.
+
+Or sign in with your own Twitch app: Moomu Chat uses Twitch's device sign-in, so it needs a Twitch application with Client Type **Public**. If Moomu Control is signed in to Twitch on the same computer, its Client ID is filled in for you. Scopes: `chat:read user:write:chat moderator:manage:banned_users moderator:manage:chat_messages channel:read:hype_train channel:read:polls channel:read:predictions`. Tokens live in the operating system's credential store under `app.moomu.chat` (copied from `app.sylva.chat` the first time Moomu Chat opens). If you signed in before the last three scopes were added, chat says so; sign out and in again.
 
 ### Kick
 

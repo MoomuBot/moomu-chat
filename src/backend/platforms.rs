@@ -87,7 +87,7 @@ impl Backend {
             match self.account_for(p, saved.clone()) {
                 Ok(a) => {
                     *self.account_slot(p).write().await = Some(a);
-                    self.tell_account(p, AccountState::On { name: saved.name.clone(), avatar: saved.avatar.clone() }, &saved);
+                    self.tell_account(p, AccountState::On { name: saved.name.clone(), avatar: saved.avatar.clone(), moomu: false }, &saved);
                 }
                 Err(e) => self.tell_account(p, AccountState::Failed(e), &saved),
             }
@@ -149,7 +149,7 @@ impl Backend {
             Ok(acct) => {
                 let t = acct.tokens().await;
                 *self.account_slot(p).write().await = Some(acct);
-                self.tell_account(p, AccountState::On { name: t.name.clone(), avatar: t.avatar.clone() }, &t);
+                self.tell_account(p, AccountState::On { name: t.name.clone(), avatar: t.avatar.clone(), moomu: false }, &t);
                 self.sync_merged().await;
             }
             Err(_) if cancel.is_cancelled() => self.tell_account(p, AccountState::Off, &app),
@@ -165,7 +165,80 @@ impl Backend {
 
     /// Signs out of Kick or YouTube and closes its chats. The app's Client ID and secret stay, so
     /// signing in again needs nothing typed.
+    /// Kick through Moomu, when Kick is linked there: Moomu keeps it signed in, so nothing
+    /// here runs out. It takes the place of a Kick sign-in made on this computer.
+    pub(super) async fn lend_kick(&self) {
+        if self.kick_unlent.load(Ordering::Relaxed) {
+            return;
+        }
+        let Some(broker) = self.broker.read().await.clone() else { return };
+        let lent = match broker.lend("kick", false).await {
+            Ok(l) => l,
+            Err(e) => return log::info!("kick through moomu: {e}"),
+        };
+        let p = Platform::Kick;
+        let tokens = Tokens {
+            client_id: lent.client_id,
+            access: lent.access,
+            expires_at: lent.expires_at,
+            user_id: lent.user_id,
+            login: lent.login.to_lowercase(),
+            name: if lent.name.is_empty() { lent.login.clone() } else { lent.name },
+            avatar: lent.avatar,
+            ..Default::default()
+        };
+        let notify = self.notify.clone();
+        let acct = match Account::lent(
+            provider(p),
+            tokens.clone(),
+            broker,
+            "kick",
+            Box::new(move || {
+                notify(Ui::Account {
+                    platform: p,
+                    state: AccountState::Failed("Kick stopped accepting Moomu's sign-in. Link Kick again on moomu.live, on the Platforms page.".into()),
+                    client_id: String::new(),
+                    has_secret: false,
+                });
+            }),
+        ) {
+            Ok(a) => Arc::new(a),
+            Err(e) => return log::warn!("{e}"),
+        };
+        let before = self.account_slot(p).write().await.replace(acct);
+        if before.as_ref().is_some_and(|a| !a.is_lent()) {
+            self.kick_chats.lock().await.clear();
+        }
+        let saved = secrets::load_platform(service(p)).ok().flatten().unwrap_or_default();
+        (self.notify)(Ui::Account {
+            platform: p,
+            state: AccountState::On { name: tokens.name.clone(), avatar: tokens.avatar.clone(), moomu: true },
+            client_id: saved.client_id.clone(),
+            has_secret: !saved.client_secret.is_empty(),
+        });
+        self.sync_merged().await;
+    }
+
+    /// Moomu signed out here: Kick through Moomu goes with it.
+    pub(super) async fn drop_lent_kick(&self) {
+        let p = Platform::Kick;
+        let lent = self.account_slot(p).read().await.as_ref().is_some_and(|a| a.is_lent());
+        if !lent {
+            return;
+        }
+        self.kick_chats.lock().await.clear();
+        self.account_slot(p).write().await.take();
+        let saved = secrets::load_platform(service(p)).ok().flatten().unwrap_or_default();
+        self.tell_account(p, AccountState::Off, &saved);
+    }
+
     pub async fn platform_sign_out(&self, p: Platform) {
+        if self.account_slot(p).read().await.as_ref().is_some_and(|a| a.is_lent()) {
+            // Moomu's own link stays; this computer stops using it until the next launch.
+            self.kick_unlent.store(true, Ordering::Relaxed);
+            self.drop_lent_kick().await;
+            return self.note("Kick stays linked on Moomu. To unlink it, use the Platforms page on moomu.live.", false);
+        }
         match p {
             Platform::Kick => self.kick_chats.lock().await.clear(),
             _ => self.yt_chats.lock().await.clear(),

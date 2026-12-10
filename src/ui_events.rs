@@ -8,6 +8,8 @@ use std::sync::Arc;
 pub struct User {
     pub login: String,
     pub user_id: String,
+    /// Moomu keeps this sign-in.
+    pub moomu: bool,
 }
 
 /// What Twitch says about a chatter, for their card.
@@ -52,6 +54,8 @@ pub enum Problem {
     Scopes,
     /// Chat cannot reach Twitch.
     Offline,
+    /// Moomu keeps Twitch signed in once Twitch allows it in the browser.
+    Allow,
 }
 
 /// Where a Kick or YouTube sign-in stands.
@@ -64,6 +68,8 @@ pub enum AccountState {
     On {
         name: String,
         avatar: String,
+        /// Moomu keeps this sign-in for this computer.
+        moomu: bool,
     },
     /// The sign-in didn't work, and why.
     Failed(String),
@@ -109,6 +115,13 @@ pub enum Ui {
     SignedIn(User),
     SignedOut {
         suggested_client_id: Option<String>,
+        /// Signed in to Moomu, which needs Twitch's OK once at this page.
+        allow: Option<String>,
+    },
+    /// Moomu needs Twitch's OK once at `url` to keep Twitch signed in here.
+    Allow {
+        url: String,
+        text: String,
     },
     DeviceCode(DeviceCode),
     SignInFailed(String),
