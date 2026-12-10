@@ -7,7 +7,7 @@
 
 use crate::lines::{self, ChatEvent, Part};
 use crate::oauth::{Account, ApiError, Provider};
-use crate::platform::{mark, Platform, KICK};
+use crate::platform::{Platform, KICK};
 use crate::ui_events::{Notify, Ui};
 use reqwest::Method;
 use serde_json::{json, Value};
@@ -200,29 +200,37 @@ pub fn parts(content: &str) -> Vec<Part> {
     lines::parts(&text, "", &found, 0)
 }
 
+/// Kick's badges on a line, drawn with Kick's own icons, after the Kick mark. Types Moomu Chat
+/// has no icon for are left out.
 fn badges(identity: &Value) -> Vec<crate::emotes::Badge> {
     let mut out = vec![Platform::Kick.mark()];
     for b in identity["badges"].as_array().into_iter().flatten() {
-        let text = b["text"].as_str().unwrap_or_default();
-        let m = match b["type"].as_str().unwrap_or_default() {
-            "broadcaster" => mark("video", "Broadcaster", "broadcaster", "accent"),
-            "moderator" => mark("sword", "Moderator", "moderator", "grey"),
-            "vip" => mark("spark", "VIP", "vip", "grey"),
-            "og" => mark("spark", "OG", "og", "grey"),
-            "founder" => mark("sstar", "Founder", "founder", "grey"),
-            "subscriber" => {
-                let title = match b["count"].as_u64() {
-                    Some(n) if n > 0 => format!("Subscriber, {n} months"),
-                    _ => "Subscriber".into(),
-                };
-                mark("sstar", &title, "subscriber", "grey")
-            }
-            "sub_gifter" => mark("star", if text.is_empty() { "Sub Gifter" } else { text }, "sub_gifter", "grey"),
-            "verified" => mark("check", "Verified", "verified", "grey"),
-            "staff" => mark("check", "Staff", "staff", "grey"),
-            _ => continue,
+        let kind = b["type"].as_str().unwrap_or_default();
+        let count = b["count"].as_u64();
+        let Some(src) = crate::kick_badges::key(kind, count) else { continue };
+        let text = b["text"].as_str().filter(|t| !t.is_empty());
+        let title = match kind {
+            "broadcaster" => "Broadcaster".to_string(),
+            "moderator" => "Moderator".to_string(),
+            "vip" => "VIP".to_string(),
+            "og" => "OG".to_string(),
+            "founder" => "Founder".to_string(),
+            "verified" => "Verified".to_string(),
+            "staff" => "Staff".to_string(),
+            "subscriber" => match count {
+                Some(1) => "Subscriber, 1 month".to_string(),
+                Some(n) if n > 1 => format!("Subscriber, {n} months"),
+                _ => "Subscriber".to_string(),
+            },
+            "sub_gifter" => match count {
+                Some(1) => "Sub Gifter, 1 gift".to_string(),
+                Some(n) if n > 1 => format!("Sub Gifter, {n} gifts"),
+                _ => "Sub Gifter".to_string(),
+            },
+            _ => text.unwrap_or(kind).to_string(),
         };
-        out.push(m);
+        let months = matches!(kind, "subscriber" | "founder").then(|| count.map(|n| n as u32)).flatten();
+        out.push(crate::emotes::Badge { set: kind.to_string(), src, srcset: String::new(), title, version: String::new(), months });
     }
     out
 }
@@ -320,10 +328,26 @@ mod tests {
         assert_eq!(*ts, 1_736_870_885_000);
         let titles: Vec<&str> = badges.iter().map(|b| b.title.as_str()).collect();
         assert_eq!(titles, ["Kick", "Moderator", "Subscriber, 3 months"]);
+        let srcs: Vec<&str> = badges.iter().skip(1).map(|b| b.src.as_str()).collect();
+        assert_eq!(srcs, ["kick-badge:moderator", "kick-badge:subscriber"]);
+        assert_eq!(badges[2].months, Some(3));
         let emotes: Vec<&str> = parts.iter().filter_map(|p| if let Part::Emote { code, .. } = p { Some(code.as_str()) } else { None }).collect();
         assert_eq!(emotes, ["HYPERCLAP", "KEKW"]);
         assert!(matches!(parts.first(), Some(Part::Text { v }) if v.trim() == "Hello"));
         assert!(matches!(parts.last(), Some(Part::Mention { login, .. }) if login == "haruxee"));
+    }
+
+    #[test]
+    fn kick_badges_use_kick_icons() {
+        let id = json!({ "badges": [
+            { "text": "Sub Gifter", "type": "sub_gifter", "count": 60 },
+            { "text": "OG", "type": "og" },
+            { "text": "Level 12", "type": "level", "count": 12 },
+            { "text": "Broadcaster", "type": "broadcaster" } ] });
+        let b = badges(&id);
+        let got: Vec<(&str, &str)> = b.iter().skip(1).map(|b| (b.src.as_str(), b.title.as_str())).collect();
+        assert_eq!(got, [("kick-badge:sub_gifter-50", "Sub Gifter, 60 gifts"), ("kick-badge:og", "OG"), ("kick-badge:broadcaster", "Broadcaster")]);
+        assert_eq!(b[0].set, "platform");
     }
 
     #[test]

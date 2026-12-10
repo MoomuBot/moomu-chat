@@ -165,6 +165,18 @@ impl Images {
         drop(map);
         let this = self.clone();
         let url = url.to_string();
+        // Kick's badges are built in: drawn from their SVG, no download.
+        if let Some(svg) = crate::kick_badges::svg(&url) {
+            self.rt.spawn_blocking(move || {
+                let slot = match draw_svg(&this.ctx, &url, svg, BUILT_IN_PX) {
+                    Some(a) => Slot::Ready(Arc::new(a)),
+                    None => Slot::Failed,
+                };
+                this.map.lock().unwrap_or_else(|e| e.into_inner()).insert(url, slot);
+                this.ctx.request_repaint();
+            });
+            return None;
+        }
         self.rt.spawn(async move {
             let bytes = match this.http.get(&url).send().await {
                 Ok(r) if r.status().is_success() => r.bytes().await.ok(),
@@ -288,6 +300,22 @@ fn delay_ms(d: image::Delay) -> u32 {
     } else {
         ms
     }
+}
+
+/// Built-in pictures are drawn this many pixels square: sharp at badge size on any screen, and in
+/// the card's hover picture.
+const BUILT_IN_PX: u32 = 112;
+
+/// A built-in SVG drawn `px` pixels square, as a still image.
+fn draw_svg(ctx: &egui::Context, name: &str, svg: &str, px: u32) -> Option<Anim> {
+    let tree = resvg::usvg::Tree::from_str(svg, &resvg::usvg::Options::default()).ok()?;
+    let mut pix = resvg::tiny_skia::Pixmap::new(px, px)?;
+    let size = tree.size();
+    let t = resvg::tiny_skia::Transform::from_scale(px as f32 / size.width(), px as f32 / size.height());
+    resvg::render(&tree, t, &mut pix.as_mut());
+    let img = ColorImage::from_rgba_premultiplied([px as usize, px as usize], pix.data());
+    let tex = ctx.load_texture(format!("{name}#0"), img, TextureOptions::LINEAR);
+    Some(Anim { frames: vec![(tex, 0)], total_ms: 0, size: egui::vec2(px as f32, px as f32) })
 }
 
 fn decode(ctx: &egui::Context, name: &str, bytes: &[u8]) -> Option<Anim> {
