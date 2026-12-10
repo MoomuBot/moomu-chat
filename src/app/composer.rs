@@ -1,9 +1,13 @@
-//! The chat box: reply bar, the field with its emote key, Tab completion, sent history and the
-//! emote picker that opens over chat.
+//! The chat box: reply bar, the field with its emote key, Tab completion, sent history, the
+//! list of emotes or chat bot commands that opens while one is typed, and the emote picker
+//! that opens over chat.
 
 use super::widgets::{self, Tone};
 use super::*;
 use crate::backend::PickEmote;
+use crate::commands::{self, Level};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 /// The picker's tabs, in order.
 const TABS: [&str; 6] = ["Recent", "Twitch", "7TV", "BTTV", "FFZ", "Emoji"];
@@ -28,19 +32,40 @@ struct Cell {
     set: String,
 }
 
-/// The emote list that opens over the message box while ":name" is typed.
+/// One row of the list over the message box.
+#[derive(Clone)]
+enum Pick {
+    Emote(Cell),
+    Command(commands::Match),
+}
+
+impl Pick {
+    /// What picking it types.
+    fn insert(&self) -> String {
+        match self {
+            Pick::Emote(c) => c.insert.clone(),
+            Pick::Command(m) => format!("!{}", m.word),
+        }
+    }
+}
+
+/// The list that opens over the message box while ":name" or a "!command" is typed.
 #[derive(Default)]
 pub struct Suggest {
-    /// Where the ":" is, in chars, and the name typed after it.
+    /// Where the ":" or "!" is, in chars, and what follows it.
     start: usize,
     query: String,
-    items: Vec<Cell>,
+    /// The list is chat bot commands, not emotes.
+    commands: bool,
+    items: Vec<Pick>,
     /// The one Tab or Enter would take.
     i: usize,
-    /// The ":" whose list Esc closed; it stays closed until another word is typed.
+    /// The word whose list Esc closed; it stays closed until another word is typed.
     closed_at: Option<usize>,
     /// Where the list was last drawn, so a press on it isn't taken for a press elsewhere.
     rect: Option<Rect>,
+    /// Which command list the rows came from, so they follow it when it changes.
+    from: u64,
 }
 
 impl Suggest {
@@ -55,6 +80,84 @@ impl Suggest {
         self.items.clear();
         self.rect = None;
     }
+
+    /// The row Enter would take is exactly the command typed, so Enter sends it.
+    fn typed_exactly(&self) -> bool {
+        self.commands && matches!(self.items.get(self.i), Some(Pick::Command(m)) if m.word.eq_ignore_ascii_case(&self.query))
+    }
+}
+
+/// A channel's chat bot commands, as Moomu last sent them.
+struct Known {
+    list: Arc<Vec<commands::Command>>,
+    asked: Instant,
+    waiting: Option<mpsc::Receiver<Result<Vec<commands::Command>, String>>>,
+}
+
+/// Each channel's chat bot commands, by Twitch login. Asked for when a channel opens, again
+/// every few minutes, and sooner when "!" is typed, so a command added on the dashboard shows
+/// up here within half a minute.
+#[derive(Default)]
+pub struct BotCommands {
+    by_login: HashMap<String, Known>,
+    /// Goes up whenever a list changes.
+    version: u64,
+}
+
+/// How old a list may get before it is asked for again: while chat is open, and while "!" is
+/// being typed.
+const COMMANDS_FRESH: Duration = Duration::from_secs(300);
+const COMMANDS_TYPING: Duration = Duration::from_secs(30);
+
+impl BotCommands {
+    fn get(&self, login: &str) -> Option<Arc<Vec<commands::Command>>> {
+        self.by_login.get(login).map(|k| Arc::clone(&k.list))
+    }
+
+    /// Asks Moomu for `login`'s commands, unless a list younger than `fresh` is here or an
+    /// answer is on its way.
+    fn want(&mut self, rt: &tokio::runtime::Handle, ctx: &egui::Context, login: &str, fresh: Duration) {
+        if let Some(k) = self.by_login.get(login) {
+            if k.waiting.is_some() || k.asked.elapsed() < fresh {
+                return;
+            }
+        }
+        let (tx, rx) = mpsc::channel();
+        let (c, who) = (ctx.clone(), login.to_string());
+        rt.spawn(async move {
+            let got = match crate::moomu::http_client() {
+                Ok(http) => commands::fetch(&http, &who).await,
+                Err(e) => Err(e),
+            };
+            let _ = tx.send(got);
+            c.request_repaint();
+        });
+        let k = self.by_login.entry(login.to_string()).or_insert_with(|| Known { list: Arc::default(), asked: Instant::now(), waiting: None });
+        k.asked = Instant::now();
+        k.waiting = Some(rx);
+    }
+
+    /// Takes in the answers that arrived. A failed ask keeps the list there was.
+    pub(super) fn receive(&mut self) {
+        for (login, k) in self.by_login.iter_mut() {
+            let Some(rx) = &k.waiting else { continue };
+            match rx.try_recv() {
+                Ok(Ok(list)) => {
+                    k.waiting = None;
+                    if *k.list != list {
+                        k.list = Arc::new(list);
+                        self.version += 1;
+                    }
+                }
+                Ok(Err(e)) => {
+                    log::info!("commands for {login}: {e}");
+                    k.waiting = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => k.waiting = None,
+            }
+        }
+    }
 }
 
 /// Emotes in the message box are drawn 24 tall.
@@ -62,9 +165,10 @@ const INLINE_H: f32 = 24.0;
 /// Rows in the emote list at most.
 const SUGGEST_MAX: usize = 8;
 
-/// The word the caret is at the end of, when it is ":" and two or more more characters: where
-/// the ":" is, in chars, and what follows it.
-fn colon_word(text: &str, caret: usize) -> Option<(usize, String)> {
+/// The word the caret is at the end of, when it opens a list: ":" and two or more more
+/// characters for an emote, or "!" and what follows it at the start of the message for a chat
+/// bot command. Where the ":" or "!" is, in chars, whether it is a command, and what follows.
+fn trigger_word(text: &str, caret: usize) -> Option<(usize, bool, String)> {
     let chars: Vec<char> = text.chars().collect();
     if caret > chars.len() {
         return None;
@@ -72,8 +176,11 @@ fn colon_word(text: &str, caret: usize) -> Option<(usize, String)> {
     let start = chars[..caret].iter().rposition(|c| c.is_whitespace()).map_or(0, |i| i + 1);
     let word = &chars[start..caret];
     let (first, rest) = word.split_first()?;
-    let ok = *first == ':' && rest.len() >= 2 && rest.iter().all(|c| c.is_alphanumeric() || *c == '_');
-    ok.then(|| (start, rest.iter().collect()))
+    let name = rest.iter().all(|c| c.is_alphanumeric() || *c == '_');
+    // The bot reads a command only at the start of a message, spaces before it aside.
+    let command = *first == '!' && name && chars[..start].iter().all(|c| c.is_whitespace());
+    let emote = *first == ':' && rest.len() >= 2 && name;
+    (command || emote).then(|| (start, command, rest.iter().collect()))
 }
 
 /// Where an emote is from, in a word or two, for the end of its row in the list.
@@ -282,7 +389,7 @@ impl App {
         let focused = ctx.memory(|m| m.has_focus(id));
         self.normalize_composer(&ctx, id);
 
-        // Keys the text field would otherwise take. With the emote list open, the arrows move
+        // Keys the text field would otherwise take. With the list open, the arrows move
         // through it, Tab and Enter take the one shown, Esc closes it. Otherwise Tab completes
         // and Up and Down walk history.
         let mut accept = false;
@@ -293,6 +400,9 @@ impl App {
                 self.suggest.i = (self.suggest.i + 1) % n;
             } else if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowUp)) {
                 self.suggest.i = (self.suggest.i + n - 1) % n;
+            } else if self.suggest.typed_exactly() && ctx.input(|i| i.key_pressed(Key::Enter)) {
+                // "!uptime" typed in full: Enter sends it, as it would with no list open.
+                self.suggest.close();
             } else if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab) || i.consume_key(Modifiers::NONE, Key::Enter)) {
                 accept = true;
             } else if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
@@ -366,11 +476,21 @@ impl App {
             let font = theme::text(14.0);
             let ink = c.ink;
             let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, _wrap: f32| inline_galley(ui, buf.as_str(), &font, ink, &widths);
+            // Tab and Esc are the box's own while there is something to complete or a list to
+            // close; they act there (above) and don't move focus away or drop it. An empty box
+            // lets Tab move on to the emote key.
+            let keys = egui::EventFilter {
+                horizontal_arrows: true,
+                vertical_arrows: true,
+                tab: self.suggest.is_open() || !self.composer.is_empty(),
+                escape: self.suggest.is_open() || self.picker.open || self.reply.is_some(),
+            };
             let out = ui
                 .scope_builder(UiBuilder::new().max_rect(te), |ui| {
                     ui.add_enabled_ui(!offline, |ui| {
                         egui::TextEdit::singleline(&mut self.composer)
                             .id(id)
+                            .event_filter(keys)
                             .frame(egui::Frame::NONE)
                             .hint_text(egui::RichText::new(if offline { "Sending waits for Twitch" } else { "Send a message" }).color(c.muted))
                             .font(theme::text(14.0))
@@ -569,7 +689,35 @@ impl App {
         });
     }
 
-    /// Finds the ":name" the caret is at the end of and lists the emotes and emoji it could be.
+    /// The Twitch channel whose bot answers in the open chat: the chat's own, or yours in your
+    /// own Kick or YouTube chat, where Moomu's bot answers too.
+    fn commands_login(&self) -> Option<String> {
+        let room = self.rooms.get(self.active)?;
+        match crate::platform::Platform::of(&room.login) {
+            crate::platform::Platform::Twitch if !room.login.is_empty() => Some(room.login.clone()),
+            _ if room.broadcaster => self.me.as_ref().map(|m| m.login.clone()).filter(|l| !l.is_empty()),
+            _ => None,
+        }
+    }
+
+    /// Keeps the open chat's bot commands at hand.
+    pub(super) fn keep_commands(&mut self, ctx: &egui::Context) {
+        if let Some(login) = self.commands_login() {
+            self.bot_commands.want(&self.rt, ctx, &login, COMMANDS_FRESH);
+        }
+    }
+
+    /// Who the person is in the open chat, for which commands to list. Being a subscriber or
+    /// VIP isn't known here, so those commands show to everyone.
+    fn command_level(&self) -> Level {
+        match self.rooms.get(self.active) {
+            Some(r) if r.broadcaster => Level::Broadcaster,
+            Some(r) if r.moderator => Level::Moderator,
+            _ => Level::Vip,
+        }
+    }
+
+    /// Finds the ":name" or "!command" the caret is at the end of and lists what it could be.
     fn update_suggestions(&mut self, ctx: &egui::Context, id: Id, offline: bool) {
         // A press on the list takes focus from the box for a moment; keep the list for it.
         let on_list = self
@@ -582,33 +730,50 @@ impl App {
         let focused = ctx.memory(|m| m.has_focus(id));
         let caret = egui::TextEdit::load_state(ctx, id).and_then(|s| s.cursor.char_range()).filter(|r| r.is_empty()).map(|r| r.primary.index.0);
         let found = match caret {
-            Some(caret) if focused && !offline && !self.picker.open => colon_word(&self.composer, caret),
+            Some(caret) if focused && !offline && !self.picker.open => trigger_word(&self.composer, caret),
             _ => None,
         };
-        let Some((start, query)) = found else {
+        let Some((start, command, query)) = found else {
             self.suggest.items.clear();
             self.suggest.rect = None;
             self.suggest.closed_at = None;
             return;
         };
+        if command {
+            if let Some(login) = self.commands_login() {
+                self.bot_commands.want(&self.rt, ctx, &login, COMMANDS_TYPING);
+            }
+        }
         if self.suggest.closed_at == Some(start) {
             self.suggest.items.clear();
             return;
         }
         self.suggest.closed_at = None;
-        if self.suggest.start == start && self.suggest.query == query && !self.suggest.items.is_empty() {
+        let from = if command { self.bot_commands.version } else { 0 };
+        let same = self.suggest.start == start && self.suggest.commands == command && self.suggest.query == query && self.suggest.from == from;
+        if same && !self.suggest.items.is_empty() {
             return;
         }
-        let keep = self.suggest.items.get(self.suggest.i).map(|c| c.insert.clone());
-        self.suggest.items = self.suggestions(&query);
-        self.suggest.i = keep.and_then(|k| self.suggest.items.iter().position(|c| c.insert == k)).unwrap_or(0);
+        let keep = self.suggest.items.get(self.suggest.i).map(Pick::insert);
+        self.suggest.items = if command { self.command_suggestions(&query) } else { self.suggestions(&query) };
+        self.suggest.i = keep.and_then(|k| self.suggest.items.iter().position(|c| c.insert() == k)).unwrap_or(0);
         self.suggest.start = start;
+        self.suggest.commands = command;
         self.suggest.query = query;
+        self.suggest.from = from;
+    }
+
+    /// The open chat's bot commands that start with `query`, by name or alias.
+    fn command_suggestions(&self, query: &str) -> Vec<Pick> {
+        let Some(list) = self.commands_login().and_then(|l| self.bot_commands.get(&l)) else {
+            return Vec::new();
+        };
+        commands::matches(&list, query, self.command_level()).into_iter().map(Pick::Command).collect()
     }
 
     /// Emotes whose name starts with `query` come first, then ones that only hold it, then emoji
     /// by their short names, eight at most.
-    fn suggestions(&self, query: &str) -> Vec<Cell> {
+    fn suggestions(&self, query: &str) -> Vec<Pick> {
         let room = self.room();
         let channel = if room.name.is_empty() { room.login.clone() } else { room.name.clone() };
         let q = query.to_lowercase();
@@ -644,12 +809,13 @@ impl App {
                 emoji.into_iter().filter_map(|(code, e)| emoji_cell(e).map(|cell| Cell { name: code.to_string(), ..cell })).take(SUGGEST_MAX - out.len()),
             );
         }
-        out
+        out.into_iter().map(Pick::Emote).collect()
     }
 
-    /// Puts the chosen emote or emoji in place of ":name", with a space after it.
+    /// Puts the chosen emote, emoji or command in place of what was typed, with a space after it.
     fn accept_suggestion(&mut self, ctx: &egui::Context, id: Id) {
-        let Some(cell) = self.suggest.items.get(self.suggest.i).cloned() else { return };
+        let Some(pick) = self.suggest.items.get(self.suggest.i).cloned() else { return };
+        let insert = pick.insert();
         let start = self.suggest.start;
         let end = start + 1 + self.suggest.query.chars().count();
         let chars: Vec<char> = self.composer.chars().collect();
@@ -660,12 +826,12 @@ impl App {
         let head: String = chars[..start].iter().collect();
         let tail: String = chars[end..].iter().collect();
         let trail = if tail.starts_with(' ') { "" } else { " " };
-        let text = format!("{head}{}{trail}{tail}", cell.insert);
+        let text = format!("{head}{insert}{trail}{tail}");
         if self.inline.sent_len(&text) > self.max_len() {
             self.suggest.close();
             return;
         }
-        let pos = head.chars().count() + cell.insert.chars().count() + 1;
+        let pos = head.chars().count() + insert.chars().count() + 1;
         self.composer = text;
         let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
         state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(pos))));
@@ -673,14 +839,17 @@ impl App {
         ctx.memory_mut(|m| m.request_focus(id));
         self.suggest.items.clear();
         self.completion = None;
-        self.recent_picks.retain(|c| c != &cell.insert);
-        self.recent_picks.insert(0, cell.insert);
-        self.recent_picks.truncate(RECENT_MAX);
+        if let Pick::Emote(_) = pick {
+            self.recent_picks.retain(|c| c != &insert);
+            self.recent_picks.insert(0, insert);
+            self.recent_picks.truncate(RECENT_MAX);
+        }
         self.normalize_composer(ctx, id);
     }
 
-    /// The list over the message box while ":name" is typed: a raised box with a row for each
-    /// match, the picture at 24, its name and where it's from.
+    /// The list over the message box while ":name" or "!command" is typed: a raised box with a
+    /// row for each match. An emote row has its picture at 24, its name and where it's from; a
+    /// command row has the command, what it does in a column of its own, and who may use it.
     fn suggest_window(&mut self, ctx: &egui::Context, field: Rect, id: Id) {
         let c = p();
         let screen = ctx.content_rect();
@@ -706,40 +875,87 @@ impl App {
             ui.painter().add(widgets::shadow().as_shape(rect, R_MD));
             ui.painter().rect_filled(rect, R_MD, c.raised);
             ui.allocate_exact_size(rect.size(), Sense::hover());
-            for (i, cell) in items.iter().take(rows).enumerate() {
+            // Commands line up in a column as wide as the longest one shown, so what each does
+            // starts at the same place on every row.
+            let name_font = text_sb(14.0);
+            let name_col = items
+                .iter()
+                .take(rows)
+                .filter_map(|p| match p {
+                    Pick::Command(m) => Some(ui.painter().layout_no_wrap(format!("!{}", m.word), name_font.clone(), c.ink).size().x),
+                    Pick::Emote(_) => None,
+                })
+                .fold(0.0_f32, f32::max)
+                .min((w - 32.0) * 0.45);
+            for (i, pick) in items.iter().take(rows).enumerate() {
                 let row = Rect::from_min_size(pos2(rect.left() + 4.0, rect.top() + 4.0 + i as f32 * KEY), vec2(w - 8.0, KEY));
                 let resp = ui.interact(row, Id::unique(("suggest-row", i)), Sense::click());
                 if resp.hovered() {
                     hovered = Some(i);
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
+                // The row Tab or Enter takes stands out from the list as clearly as a pressed key.
                 let fill = if resp.is_pointer_button_down_on() {
                     c.barp
                 } else if i == current {
-                    c.bar
+                    c.barh
                 } else {
                     Color32::TRANSPARENT
                 };
                 ui.painter().rect_filled(row, R_SM, fill);
-                let slot = Rect::from_min_size(pos2(row.left() + 8.0, row.center().y - 12.0), vec2(24.0, 24.0));
-                match self.images.get(&cell.url) {
-                    Some(a) => {
-                        let (tex, next) = if animate { a.frame(now_ms) } else { (a.frame(0).0, None) };
-                        ui.painter().image(tex.id(), fit_rect(slot, a.size), uv(), Color32::WHITE);
-                        if let Some(n) = next {
-                            next_frame = Some(next_frame.map_or(n, |m| m.min(n)));
+                match pick {
+                    Pick::Emote(cell) => {
+                        let slot = Rect::from_min_size(pos2(row.left() + 8.0, row.center().y - 12.0), vec2(24.0, 24.0));
+                        match self.images.get(&cell.url) {
+                            Some(a) => {
+                                let (tex, next) = if animate { a.frame(now_ms) } else { (a.frame(0).0, None) };
+                                ui.painter().image(tex.id(), fit_rect(slot, a.size), uv(), Color32::WHITE);
+                                if let Some(n) = next {
+                                    next_frame = Some(next_frame.map_or(n, |m| m.min(n)));
+                                }
+                            }
+                            None => {
+                                ui.painter().rect_filled(slot, R_SM, c.sunk);
+                            }
+                        }
+                        let set = short_set(&cell.set);
+                        let sg = ui.painter().layout_no_wrap(set.to_string(), theme::text(13.0), c.muted);
+                        let name_w = row.right() - 16.0 - sg.size().x - 16.0 - (slot.right() + 8.0);
+                        let ng = widgets::one_line(ui.painter(), cell.name.clone(), theme::text(14.0), c.ink, name_w.max(24.0));
+                        ui.painter().galley(pos2(slot.right() + 8.0, row.center().y - ng.size().y / 2.0), ng, c.ink);
+                        ui.painter().galley(pos2(row.right() - 8.0 - sg.size().x, row.center().y - sg.size().y / 2.0), sg, c.muted);
+                    }
+                    Pick::Command(m) => {
+                        // 16 in from the box, like the text in the message box, so "!so" here
+                        // sits right over the "!so" typed there.
+                        let left = row.left() + 12.0;
+                        let ng = widgets::one_line(ui.painter(), format!("!{}", m.word), name_font.clone(), c.ink, name_col.max(24.0));
+                        ui.painter().galley(pos2(left, row.center().y - ng.size().y / 2.0), ng, c.ink);
+                        let lg = m.level.label().map(|l| ui.painter().layout_no_wrap(l.to_string(), theme::text(13.0), c.muted));
+                        let about_x = left + name_col + 16.0;
+                        let about_r = row.right() - 12.0 - lg.as_ref().map_or(0.0, |g| g.size().x + 16.0);
+                        let mut job = LayoutJob::default();
+                        if let Some(name) = &m.alias_of {
+                            job.append("Same as ", 0.0, TextFormat { font_id: theme::text(13.0), color: c.ink2, ..Default::default() });
+                            job.append(&format!("!{name}"), 0.0, TextFormat { font_id: text_sb(13.0), color: c.ink2, ..Default::default() });
+                            if !m.about.is_empty() {
+                                job.append(&m.about, 8.0, TextFormat { font_id: theme::text(13.0), color: c.muted, ..Default::default() });
+                            }
+                        } else {
+                            job.append(&m.about, 0.0, TextFormat { font_id: theme::text(13.0), color: c.muted, ..Default::default() });
+                        }
+                        if about_r - about_x >= 48.0 {
+                            job.wrap.max_width = about_r - about_x;
+                            job.wrap.max_rows = 1;
+                            job.wrap.break_anywhere = true;
+                            let ag = ui.painter().layout_job(job);
+                            ui.painter().galley(pos2(about_x, row.center().y - ag.size().y / 2.0), ag, c.muted);
+                        }
+                        if let Some(g) = lg {
+                            ui.painter().galley(pos2(row.right() - 12.0 - g.size().x, row.center().y - g.size().y / 2.0), g, c.muted);
                         }
                     }
-                    None => {
-                        ui.painter().rect_filled(slot, R_SM, c.sunk);
-                    }
                 }
-                let set = short_set(&cell.set);
-                let sg = ui.painter().layout_no_wrap(set.to_string(), theme::text(13.0), c.muted);
-                let name_w = row.right() - 16.0 - sg.size().x - 16.0 - (slot.right() + 8.0);
-                let ng = widgets::one_line(ui.painter(), cell.name.clone(), theme::text(14.0), c.ink, name_w.max(24.0));
-                ui.painter().galley(pos2(slot.right() + 8.0, row.center().y - ng.size().y / 2.0), ng, c.ink);
-                ui.painter().galley(pos2(row.right() - 8.0 - sg.size().x, row.center().y - sg.size().y / 2.0), sg, c.muted);
                 if resp.clicked() {
                     picked = Some(i);
                 }

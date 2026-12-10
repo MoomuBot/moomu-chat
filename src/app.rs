@@ -985,8 +985,10 @@ pub struct App {
     completion: Option<composer::Completion>,
     /// Emotes shown as pictures in the message box.
     inline: inline::Inline,
-    /// The list that opens while ":name" is typed.
+    /// The list that opens while ":name" or "!command" is typed.
     suggest: composer::Suggest,
+    /// Each channel's chat bot commands, for that list.
+    bot_commands: composer::BotCommands,
     picker: composer::Picker,
     recent_picks: Vec<String>,
     recent_names: Vec<String>,
@@ -1115,6 +1117,7 @@ impl App {
             completion: None,
             inline: inline::Inline::default(),
             suggest: composer::Suggest::default(),
+            bot_commands: composer::BotCommands::default(),
             picker: composer::Picker::default(),
             recent_picks,
             recent_names: Vec::new(),
@@ -1458,6 +1461,7 @@ impl App {
                 }
             }
         }
+        self.bot_commands.receive();
         for r in &mut self.rooms {
             if let Some(rx) = &r.pending_emotes {
                 if let Ok(list) = rx.try_recv() {
@@ -2219,6 +2223,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.sync_settings(&ctx);
         self.drain_events(&ctx);
+        self.keep_commands(&ctx);
         let c = p();
         let full = ctx.content_rect();
         ui.painter().rect_filled(full, 0.0, c.paper);
