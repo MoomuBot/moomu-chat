@@ -66,7 +66,7 @@ pub const LIGHT: Palette = Palette {
     focusbar: rgb(0x2f56d6),
     side: rgb(0xffffff),
     pane: rgb(0xffffff),
-    panel: rgb(0xffffff),
+    panel: rgb(0xf6f7f8),
     shade: rgba(25, 26, 28, 0.12),
     selection: rgba(47, 86, 214, 0.18),
 };

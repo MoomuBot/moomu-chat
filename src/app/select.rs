@@ -181,11 +181,13 @@ impl App {
 impl App {
     /// How far to scroll this frame, in points (positive moves the view up): the mouse wheel at the
     /// chosen speed, eased over the chosen time, and middle-click autoscroll.
-    pub(super) fn scroll_input(&self, ctx: &egui::Context, salt: &str, area: Rect, pointer: Option<Pos2>) -> f32 {
+    /// Only the list's own layer takes the wheel: over an open menu, picker or card, that one
+    /// scrolls and the list behind it stays put.
+    pub(super) fn scroll_input(&self, ctx: &egui::Context, layer: egui::LayerId, salt: &str, area: Rect, pointer: Option<Pos2>) -> f32 {
         let s = crate::settings::get();
         let now = ctx.input(|i| i.time);
         let dt = ctx.input(|i| i.stable_dt).min(0.1);
-        let over = pointer.is_some_and(|p| area.contains(p));
+        let over = pointer.is_some_and(|p| area.contains(p) && ctx.layer_id_at(p).is_none_or(|top| top == layer));
 
         // Middle click starts autoscroll: the farther the pointer is from where it began, the faster.
         let aid = Id::unique(("autoscroll", salt));

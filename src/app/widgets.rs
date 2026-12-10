@@ -35,7 +35,11 @@ fn key_colors(ui: &egui::Ui, id: Id, resp: &Response, tone: Tone, enabled: bool)
         Tone::Plain | Tone::Toggle(false) => (if pressed { c.barp } else { mix(c.bar, c.barh, t) }, c.ink),
         Tone::Quiet => (if pressed { c.barp } else { mix(Color32::TRANSPARENT, c.bar, t) }, c.ink),
         Tone::QuietDanger => (if pressed { c.barp } else { mix(Color32::TRANSPARENT, c.bar, t) }, c.danger),
-        Tone::Primary => (if pressed { mix(c.ink, c.ink2, 0.6) } else { mix(c.ink, c.ink2, t) }, c.surface),
+        // Moomu's royal blue, a step darker in light and lighter in dark on hover, as on moomu.live.
+        Tone::Primary => {
+            let (rest, over) = if theme::is_dark() { (theme::ACCENT_DARK, rgb(0x4a6de3)) } else { (theme::ACCENT_LIGHT, rgb(0x2749bf)) };
+            (if pressed { over } else { mix(rest, over, t) }, theme::ON_ACCENT)
+        }
         Tone::Danger => (if pressed { mix(c.red, Color32::BLACK, 0.2) } else { mix(c.red, mix(c.red, Color32::BLACK, 0.12), t) }, ON_RED),
         Tone::Toggle(true) => (if pressed { c.barp } else { c.barh }, c.ink),
     }
@@ -52,14 +56,37 @@ pub fn focus_ring(ui: &egui::Ui, rect: Rect, resp: &Response, radius: CornerRadi
 
 /// Width of a key with this label and icon, in Headline 16 with 16 padding.
 pub fn key_width(ui: &egui::Ui, label: &str, icon: Option<&str>) -> f32 {
-    let g = ui.painter().layout_no_wrap(label.to_string(), head(16.0), p().ink);
+    let g = ui.painter().layout_no_wrap(label.to_string(), theme::text_m(15.0), p().ink);
     let icon_w = if icon.is_some() { 20.0 + if label.is_empty() { 0.0 } else { 8.0 } } else { 0.0 };
     (g.size().x + icon_w + 32.0).max(KEY)
 }
 
+/// The width of a 32 tall key: 14 type and 12 each side, as in Settings rows and menus. Moomu
+/// Control's small keys and the site's `.btn.sm` keep the same proportions.
+pub fn small_key_width(ui: &egui::Ui, label: &str) -> f32 {
+    small_key_width_with(ui, label, None)
+}
+
+/// The width of a small key with an icon: 12, the 16 icon, 8, the label, 12.
+pub fn small_key_width_with(ui: &egui::Ui, label: &str, icon: Option<&str>) -> f32 {
+    let g = ui.painter().layout_no_wrap(label.to_string(), theme::text_m(14.0), p().ink);
+    let icon_w = if icon.is_some() { 16.0 + if label.is_empty() { 0.0 } else { 8.0 } } else { 0.0 };
+    (g.size().x + icon_w + 24.0).max(32.0)
+}
+
+/// A 32 tall key filling `rect`.
+pub fn small_key_at(ui: &mut egui::Ui, rect: Rect, id: Id, label: &str, tone: Tone, enabled: bool) -> Response {
+    key_font_at(ui, rect, id, label, None, theme::text_m(14.0), tone, enabled)
+}
+
+/// A 32 tall key with an icon, filling `rect`.
+pub fn small_key_with(ui: &mut egui::Ui, rect: Rect, id: Id, label: &str, icon: Option<&str>, tone: Tone, enabled: bool) -> Response {
+    key_font_at(ui, rect, id, label, icon, theme::text_m(14.0), tone, enabled)
+}
+
 /// A key filling `rect`.
 pub fn key_at(ui: &mut egui::Ui, rect: Rect, id: Id, label: &str, icon: Option<&str>, tone: Tone, enabled: bool) -> Response {
-    key_font_at(ui, rect, id, label, icon, head(16.0), tone, enabled)
+    key_font_at(ui, rect, id, label, icon, theme::text_m(15.0), tone, enabled)
 }
 
 /// A key filling `rect` with its label in `font`, such as mono for durations.
@@ -69,11 +96,13 @@ pub fn key_font_at(ui: &mut egui::Ui, rect: Rect, id: Id, label: &str, icon: Opt
     let (fill, ink) = key_colors(ui, id, &resp, tone, enabled);
     ui.painter().rect_filled(rect, R_SM, fill);
     let g = ui.painter().layout_no_wrap(label.to_string(), font, ink);
-    let icon_w = if icon.is_some() { 20.0 + if label.is_empty() { 0.0 } else { 8.0 } } else { 0.0 };
+    // Small keys carry a 16 icon, full keys a 20 one.
+    let isz = 16.0;
+    let icon_w = if icon.is_some() { isz + if label.is_empty() { 0.0 } else { 8.0 } } else { 0.0 };
     let total = icon_w + g.size().x;
     let x = rect.center().x - total / 2.0;
     if let Some(name) = icon {
-        icons::paint(ui.painter(), name, pos2(x + 10.0, rect.center().y), 20.0, ink);
+        icons::paint(ui.painter(), name, pos2(x + isz / 2.0, rect.center().y), isz, ink);
     }
     ui.painter().galley(pos2(x + icon_w, rect.center().y - g.size().y / 2.0), g, ink);
     focus_ring(ui, rect, &resp, R_SM);
@@ -156,6 +185,44 @@ pub fn switch(ui: &mut egui::Ui, rect: Rect, id: Id, on: bool) -> Response {
 #[allow(clippy::too_many_arguments)]
 pub fn field_at(ui: &mut egui::Ui, rect: Rect, id: Id, text: &mut String, hint: &str, font: egui::FontId, enabled: bool, invalid: bool) -> Response {
     field_inner(ui, rect, id, text, hint, font, enabled, invalid, false)
+}
+
+/// A 32 tall search field with its icon at the left: 12, a 16 icon, 8, then the text, as
+/// small keys are laid out.
+pub fn search_field_at(ui: &mut egui::Ui, rect: Rect, id: Id, text: &mut String, hint: &str) -> Response {
+    let c = p();
+    let focused = ui.ctx().memory(|m| m.has_focus(id));
+    let painter = ui.painter().clone();
+    if focused {
+        painter.rect_filled(rect, R_SM, c.raised);
+        let bar = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 2.0), rect.max);
+        painter.rect_filled(bar, CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, c.focusbar);
+    } else {
+        painter.rect_filled(rect, R_SM, c.paper);
+        painter.rect_stroke(rect, R_SM, Stroke::new(1.0, c.edge), egui::StrokeKind::Inside);
+    }
+    crate::icons::paint(&painter, "search", pos2(rect.left() + 12.0 + 8.0, rect.center().y), 16.0, c.muted);
+    let inner = Rect::from_min_max(pos2(rect.left() + 36.0, rect.top()), pos2(rect.right() - 12.0, rect.bottom()));
+    let font = theme::text(14.0);
+    let resp = ui
+        .scope_builder(UiBuilder::new().max_rect(inner), |ui| {
+            ui.add(
+                egui::TextEdit::singleline(text)
+                    .id(id)
+                    .frame(egui::Frame::NONE)
+                    .hint_text(egui::RichText::new(hint).color(c.muted).font(font.clone()))
+                    .font(font)
+                    .text_color(c.ink)
+                    .desired_width(inner.width())
+                    .min_size(vec2(inner.width(), rect.height()))
+                    .align(egui::Align2::LEFT_CENTER),
+            )
+        })
+        .inner;
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::Text);
+    }
+    resp
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -358,11 +425,10 @@ pub fn stepper(ui: &mut egui::Ui, id: Id, value: &mut u32, min: u32, max: u32, s
 /// What sits in a tag's hue square.
 #[derive(Clone, Copy)]
 pub enum Glyph {
-    Dot,
     Icon(&'static str),
 }
 
-/// A status key: a 24 point hue square (bright fill, deep dot or glyph), then a bar-filled label
+/// A label key: a 24 point hue square (bright fill, deep glyph), then a bar-filled label
 /// in Headline 14. No hue draws the square in bar with ink. Returns its width.
 pub fn tag(painter: &egui::Painter, at: Pos2, hue: Option<Hue>, glyph: Glyph, label: &str) -> f32 {
     let c = p();
@@ -424,12 +490,6 @@ pub fn menu_sep(ui: &mut egui::Ui) {
     ui.painter().hline((rect.left() + 8.0)..=(rect.right() - 8.0), rect.center().y, Stroke::new(1.0, p().line));
 }
 
-/// Words that open something, in the link colour.
-pub fn link(ui: &mut egui::Ui, text: &str) -> Response {
-    let r = ui.add(egui::Label::new(egui::RichText::new(text).font(theme::text(13.0)).color(Hue::Accent.text()).underline()).sense(Sense::click()));
-    r.on_hover_cursor(CursorIcon::PointingHand)
-}
-
 /// Text in one line that ends in an ellipsis when it would not fit.
 pub fn one_line(painter: &egui::Painter, text: impl Into<String>, font: egui::FontId, color: Color32, width: f32) -> Arc<Galley> {
     let mut job = LayoutJob::single_section(text.into(), TextFormat { font_id: font, color, ..Default::default() });
@@ -449,9 +509,10 @@ pub fn wrapped(painter: &egui::Painter, text: impl Into<String>, font: egui::Fon
 
 fn paint_glyph(painter: &egui::Painter, sq: Rect, glyph: Glyph, ink: Color32) {
     match glyph {
-        Glyph::Dot => {
-            painter.circle_filled(sq.center(), 4.0, ink);
-        }
         Glyph::Icon(name) => icons::paint(painter, name, sq.center(), if icons::is_solid(name) { 16.0 } else { 14.0 }, ink),
     }
+}
+
+const fn rgb(hex: u32) -> Color32 {
+    Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }

@@ -11,7 +11,6 @@ use crate::icons;
 use crate::images::Images;
 use crate::lines::{ChatEvent, Part};
 use crate::theme::{self, *};
-use crate::twitch::DeviceCode;
 use crate::ui_events::{Problem, Profile, Ui as Event, User};
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
@@ -860,7 +859,7 @@ fn layout_row(row: &Row, width: f32, painter: &egui::Painter, images: &Images, c
 
 enum Screen {
     Starting,
-    SignIn { code: Option<DeviceCode>, busy: bool, allow: Option<String> },
+    SignIn { busy: bool, allow: Option<String> },
     Chat,
 }
 
@@ -1162,7 +1161,7 @@ impl App {
         self.spawn(async move { b.sign_out().await });
     }
 
-    /// Signs out and straight back in, so Twitch asks for every permission again.
+    /// Signs out and straight back in through Moomu, so Twitch asks for every permission again.
     fn reconnect_account(&mut self) {
         self.reconnecting = true;
         self.problem = None;
@@ -1314,25 +1313,13 @@ impl App {
                     self.card = None;
                     self.ctx_menu = None;
                     self.picker.open = false;
-                    // Reconnect signs out and straight back in.
+                    // Signing in again signs out and straight back in through Moomu.
                     let auto = std::mem::take(&mut self.reconnecting) && allow.is_none();
                     if auto {
                         let b = self.backend.clone();
-                        self.rt.spawn(async move { b.sign_in().await });
+                        self.rt.spawn(async move { b.moomu_sign_in().await });
                     }
-                    self.screen = Screen::SignIn { code: None, busy: auto, allow };
-                }
-                Event::DeviceCode(code) => {
-                    if let Screen::SignIn { code: c, .. } = &mut self.screen {
-                        *c = Some(code);
-                    }
-                }
-                Event::SignInFailed(e) => {
-                    if let Screen::SignIn { code, busy, .. } = &mut self.screen {
-                        *code = None;
-                        *busy = false;
-                    }
-                    self.report(ctx, e, true);
+                    self.screen = Screen::SignIn { busy: auto, allow };
                 }
                 Event::ChatReady { channel } => {
                     self.retrying = false;
@@ -1642,10 +1629,10 @@ impl App {
         let (icon, ink, title, body, keys): (&str, Color32, &str, String, &[(&str, u8)]) = match (&self.problem, self.retrying) {
             (_, true) => ("refresh", Hue::Grey.text(), "Reconnecting to Twitch", "Chat comes back by itself once Twitch answers.".into(), &[]),
             (Some((Problem::Offline, t)), _) => ("warn", p().danger, "Can't reach Twitch", t.clone(), &[("Reconnect chat", 0), ("Sign out", 1)]),
-            (Some((Problem::Rejected, t)), _) => ("alert", c.danger, "Twitch signed you out", t.clone(), &[("Reconnect account", 2), ("Sign out", 1)]),
+            (Some((Problem::Rejected, t)), _) => ("alert", c.danger, "Twitch signed you out", t.clone(), &[("Sign in again", 2), ("Sign out", 1)]),
             (Some((Problem::Allow, t)), _) => ("info", theme::accent_text(), "Stay signed in for good", t.clone(), &[("Allow on Twitch", 4), ("Dismiss", 3)]),
             (Some((Problem::Scopes, t)), _) => {
-                ("info", theme::accent_text(), "Moomu Chat needs more permissions", t.clone(), &[("Reconnect account", 2), ("Sign out", 1), ("Dismiss", 3)])
+                ("info", theme::accent_text(), "Moomu Chat needs more permissions", t.clone(), &[("Sign in again", 2), ("Sign out", 1), ("Dismiss", 3)])
             }
             (None, false) => return 0.0,
         };
@@ -1893,7 +1880,7 @@ impl App {
         if jump {
             mem.follow = true;
         }
-        let mut step = self.scroll_input(&ctx, salt, list_rect, pointer);
+        let mut step = self.scroll_input(&ctx, ui.layer_id(), salt, list_rect, pointer);
         if dragging {
             if let Some(pt) = pointer {
                 if pt.y < list_rect.top() + 12.0 {

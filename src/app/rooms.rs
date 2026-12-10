@@ -268,8 +268,7 @@ impl App {
             .map(|(i, r)| {
                 let wide = widgets::one_line(&painter, r.name.clone(), text_m(14.0), c.ink, 192.0);
                 let g = if i == self.active { wide.clone() } else { widgets::one_line(&painter, r.name.clone(), theme::text(14.0), c.ink, 192.0) };
-                let dot: f32 = if prefs.unread_dots { 8.0 + 8.0 } else { 0.0 };
-                (g, 8.0 + 8.0 + 8.0 + wide.size().x + dot + 12.0)
+                (g, 12.0 + 8.0 + 8.0 + wide.size().x + 12.0)
             })
             .collect();
         let total: f32 = widths.iter().map(|w| w.1).sum::<f32>() + TAB_GAP * widths.len().saturating_sub(1) as f32;
@@ -318,16 +317,17 @@ impl App {
             } else {
                 mix(Color32::TRANSPARENT, c.bar, t)
             };
-            painter.rect_filled(r, R_MD, fill);
-            painter.circle_filled(pos2(r.left() + 8.0 + 4.0, cy), 4.0, dot_fill);
+            painter.rect_filled(r, R_SM, fill);
+            painter.circle_filled(pos2(r.left() + 12.0 + 4.0, cy), 4.0, dot_fill);
             let ink = if on || room.unread > 0 || room.mentioned { c.ink } else { c.ink2 };
-            painter.galley(pos2(r.left() + 8.0 + 8.0 + 8.0, cy - g.size().y / 2.0), g.clone(), ink);
+            painter.galley(pos2(r.left() + 12.0 + 8.0 + 8.0, cy - g.size().y / 2.0), g.clone(), ink);
             if prefs.unread_dots && !on && (room.unread > 0 || room.mentioned) {
-                let dot = pos2(r.right() - 12.0 - 4.0, cy);
-                painter.circle_filled(dot, 4.0, if room.mentioned { c.danger } else { c.muted });
+                // In the pill's top right corner, so it takes no room and opening a tab moves nothing.
+                let dot = pos2(r.right() - 6.0, r.top() + 6.0);
+                painter.circle_filled(dot, 3.0, if room.mentioned { c.danger } else { c.ink2 });
             }
             if resp.has_focus() {
-                painter.rect_stroke(r.expand(2.0), R_MD + 2, Stroke::new(2.0, c.ink), egui::StrokeKind::Outside);
+                painter.rect_stroke(r.expand(2.0), R_SM + 2, Stroke::new(2.0, c.ink), egui::StrokeKind::Outside);
             }
             let mut tip = room.name.clone();
             let plat = crate::platform::Platform::of(&room.login);
