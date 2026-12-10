@@ -317,6 +317,8 @@ async fn session(
                         }
                         on_event(frame);
                     }
+                    // A platform was linked or unlinked on moomu.live.
+                    Some("platforms") => on_event(frame),
                     _ => {}
                 }
             }

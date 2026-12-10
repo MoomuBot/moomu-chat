@@ -294,20 +294,17 @@ pub fn segmented(ui: &mut egui::Ui, id: Id, choices: &[&str], value: &mut u8) ->
         let resp = ui.interact(hit, rid, Sense::click());
         let chosen = *value as usize == i;
         let t = hover_t(ui.ctx(), rid.with("h"), resp.hovered());
-        // The chosen one sits on paper inside the grey track, as the dashboard's small segments do.
+        // The chosen one is filled with ink, as on moomu.live, so it reads at a glance.
         let fill = if chosen {
-            c.paper
+            mix(c.ink, c.ink2, t)
         } else if resp.is_pointer_button_down_on() {
             c.barp
         } else {
             mix(Color32::TRANSPARENT, c.barh, t)
         };
         ui.painter().rect_filled(r, R_SM, fill);
-        if chosen {
-            ui.painter().rect_stroke(r, R_SM, Stroke::new(1.0, c.line), egui::StrokeKind::Inside);
-        }
         let font = if chosen { theme::text_m(14.0) } else { theme::text(14.0) };
-        ui.painter().text(r.center(), Align2::CENTER_CENTER, *label, font, if chosen { c.ink } else { c.ink2 });
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, *label, font, if chosen { c.paper } else { c.ink2 });
         focus_ring(ui, r, &resp, R_SM);
         if resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
