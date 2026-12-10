@@ -57,6 +57,18 @@ pub fn key_width(ui: &egui::Ui, label: &str, icon: Option<&str>) -> f32 {
     (g.size().x + icon_w + 32.0).max(KEY)
 }
 
+/// The width of a 32 tall key: 14 type and 12 each side, as in Settings rows and menus. Moomu
+/// Control's small keys and the site's `.btn.sm` keep the same proportions.
+pub fn small_key_width(ui: &egui::Ui, label: &str) -> f32 {
+    let g = ui.painter().layout_no_wrap(label.to_string(), theme::text(14.0), p().ink);
+    (g.size().x + 24.0).max(32.0)
+}
+
+/// A 32 tall key filling `rect`.
+pub fn small_key_at(ui: &mut egui::Ui, rect: Rect, id: Id, label: &str, tone: Tone, enabled: bool) -> Response {
+    key_font_at(ui, rect, id, label, None, theme::text(14.0), tone, enabled)
+}
+
 /// A key filling `rect`.
 pub fn key_at(ui: &mut egui::Ui, rect: Rect, id: Id, label: &str, icon: Option<&str>, tone: Tone, enabled: bool) -> Response {
     key_font_at(ui, rect, id, label, icon, head(16.0), tone, enabled)

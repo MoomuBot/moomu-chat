@@ -635,7 +635,7 @@ impl AccountRow<'_> {
                     icons::paint(ui.painter(), "snout", av.center(), 20.0, c.ink);
                 }
             }
-            let kw = self.key.map(|(l, ..)| widgets::key_width(ui, l, None)).unwrap_or(0.0);
+            let kw = self.key.map(|(l, ..)| widgets::small_key_width(ui, l)).unwrap_or(0.0);
             let text_w = (inner.width() - 32.0 - 16.0 - if kw > 0.0 { kw + 16.0 } else { 0.0 }).max(40.0);
             let x = av.right() + 16.0;
             let n = widgets::one_line(ui.painter(), self.title.clone(), text_m(14.0), c.ink, text_w);
@@ -651,7 +651,7 @@ impl AccountRow<'_> {
             ui.painter().galley(pos2(sx, r.top() + 42.0 - s.size().y / 2.0), s, c.muted);
             if let Some((l, tone, on)) = self.key {
                 let kr = Rect::from_min_size(pos2(inner.right() - kw, r.center().y - 16.0), vec2(kw, 32.0));
-                pressed = widgets::key_at(ui, kr, id, l, None, tone, on).clicked();
+                pressed = widgets::small_key_at(ui, kr, id, l, tone, on).clicked();
             }
         });
         pressed

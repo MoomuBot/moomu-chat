@@ -157,9 +157,9 @@ impl App {
         }
         let n = self.notices.list.len();
         let tip = match n {
-            0 => "Notices".to_string(),
-            1 => "1 notice".to_string(),
-            n => format!("{n} notices"),
+            0 => "Notifications".to_string(),
+            1 => "1 notification".to_string(),
+            n => format!("{n} notifications"),
         };
         let tone = if self.notices.open { Tone::Toggle(true) } else { Tone::Quiet };
         if widgets::icon_key(ui, rect, Id::unique("bell-key"), "bell", 20.0, &tip, tone).clicked() {
@@ -185,64 +185,98 @@ impl App {
         let w = PANEL_W.min(screen.width() - 16.0);
         let x = (bell.right() - w).clamp(screen.left() + 8.0, screen.right() - w - 8.0);
         let at = pos2(x, bell.bottom() + 4.0);
+        let max_h = (screen.bottom() - at.y - 8.0).max(160.0);
         let mut act: Option<NoticeAction> = None;
         let mut clear: Option<String> = None;
         let mut clear_all = false;
+        let needs = self.notices.list.iter().filter(|n| n.weight == Weight::NeedsYou).count();
         let resp = egui::Area::new(Id::unique("notices")).order(Order::Foreground).fixed_pos(at).show(ctx, |ui| {
-            widgets::float_frame(8).show(ui, |ui| {
-                ui.set_width(w - 16.0);
-                ui.spacing_mut().item_spacing.y = 0.0;
-                // Header: the title, and Clear all when there is something to clear.
-                let (head_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), KEY), Sense::hover());
-                ui.painter().text(pos2(head_rect.left() + 8.0, head_rect.center().y), Align2::LEFT_CENTER, "Notices", head(16.0), c.ink);
+            widgets::float_frame(0).show(ui, |ui| {
+                ui.set_width(w);
+                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                // Header, 48: the title and how many need you, Clear all at the right.
+                let (head_rect, _) = ui.allocate_exact_size(vec2(w, 48.0), Sense::hover());
+                let title = ui.painter().layout_no_wrap("Notifications".into(), text_m(15.0), c.ink);
+                let tw = title.size().x;
+                ui.painter().galley(pos2(head_rect.left() + 16.0, head_rect.center().y - title.size().y / 2.0), title, c.ink);
+                if needs > 0 {
+                    let g = ui.painter().layout_no_wrap(needs.to_string(), mono_m(12.0), c.danger);
+                    let pill = Rect::from_min_size(pos2(head_rect.left() + 16.0 + tw + 8.0, head_rect.center().y - 10.0), vec2((g.size().x + 12.0).max(20.0), 20.0));
+                    ui.painter().rect_filled(pill, R_SM, c.danger.gamma_multiply(0.16));
+                    ui.painter().galley(pill.center() - g.size() / 2.0, g, c.danger);
+                }
                 if !self.notices.list.is_empty() {
                     let label = "Clear all";
-                    let kw = widgets::key_width(ui, label, None);
-                    let r = Rect::from_min_size(pos2(head_rect.right() - kw, head_rect.top()), vec2(kw, KEY));
-                    if widgets::key_at(ui, r, Id::unique("notices-clear"), label, None, Tone::Quiet, true).clicked() {
+                    let kw = widgets::small_key_width(ui, label);
+                    let r = Rect::from_min_size(pos2(head_rect.right() - 8.0 - kw, head_rect.center().y - 16.0), vec2(kw, 32.0));
+                    if widgets::small_key_at(ui, r, Id::unique("notices-clear"), label, Tone::Quiet, true).clicked() {
                         clear_all = true;
                     }
                 }
+                ui.painter().hline(head_rect.x_range(), head_rect.bottom() - 0.5, Stroke::new(1.0, c.line));
                 if self.notices.list.is_empty() {
-                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
-                    ui.painter().text(pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, "Nothing needs you", text(14.0), c.muted);
+                    let (r, _) = ui.allocate_exact_size(vec2(w, 144.0), Sense::hover());
+                    let well = Rect::from_center_size(pos2(r.center().x, r.top() + 24.0 + 20.0), vec2(40.0, 40.0));
+                    ui.painter().rect_filled(well, R_MD, c.bar);
+                    icons::paint(ui.painter(), "bell", well.center(), 20.0, c.ink2);
+                    ui.painter().text(pos2(r.center().x, well.bottom() + 16.0), Align2::CENTER_TOP, "You're all caught up", text_m(14.0), c.ink);
+                    ui.painter().text(pos2(r.center().x, well.bottom() + 16.0 + 20.0), Align2::CENTER_TOP, "Updates and anything that needs you show up here.", text(13.0), c.muted);
                     return;
                 }
-                for n in self.notices.list.iter().rev() {
-                    widgets::menu_sep(ui);
-                    let width = ui.available_width();
-                    let x_rect_w = KEY;
-                    let act_w = n.action.map_or(0.0, |(l, _)| widgets::key_width(ui, l, None) + 4.0);
-                    let text_w = width - 8.0 - 28.0 - act_w - x_rect_w - 4.0;
-                    let g = widgets::wrapped(ui.painter(), n.text.clone(), text(14.0), c.ink, text_w, 3);
-                    let h = (g.size().y + 16.0 + 16.0).max(56.0);
-                    let (row, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
-                    let (icon, tint) = match (n.weight, n.action) {
-                        (Weight::NeedsYou, _) => ("alert", c.danger),
-                        (Weight::News, Some((_, NoticeAction::RestartToUpdate))) => ("dl", Hue::Accent.text()),
-                        _ => ("info", c.ink2),
-                    };
-                    let top = row.top() + 8.0;
-                    icons::paint(ui.painter(), icon, pos2(row.left() + 8.0 + 10.0, top + 10.0), 20.0, tint);
-                    let tx = row.left() + 8.0 + 28.0;
-                    let gh = g.size().y;
-                    ui.painter().galley(pos2(tx, top), g, c.ink);
-                    ui.painter().text(pos2(tx, top + gh + 2.0), Align2::LEFT_TOP, &n.at, text(12.0), c.muted);
-                    let xr = Rect::from_min_size(pos2(row.right() - KEY, row.center().y - KEY / 2.0), vec2(KEY, KEY));
-                    if widgets::icon_key(ui, xr, Id::unique(("notice-x", &n.key)), "x", 16.0, "Clear", Tone::Quiet).clicked() {
-                        clear = Some(n.key.clone());
-                    }
-                    if let Some((label, a)) = n.action {
-                        let kw = act_w - 4.0;
-                        let r = Rect::from_min_size(pos2(xr.left() - 4.0 - kw, xr.top()), vec2(kw, KEY));
-                        if widgets::key_at(ui, r, Id::unique(("notice-act", &n.key)), label, None, Tone::Quiet, true).clicked() {
-                            act = Some(a);
-                            if n.weight == Weight::News {
-                                clear = Some(n.key.clone());
+                egui::ScrollArea::vertical().id_salt("notices-scroll").max_height(max_h - 48.0).auto_shrink([false, true]).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                    for (i, n) in self.notices.list.iter().rev().enumerate() {
+                        // A 32 tile, the words beside it, when, and the one key under them.
+                        let text_x = 16.0 + 32.0 + 12.0;
+                        let text_w = w - text_x - 8.0 - 32.0 - 8.0;
+                        let g = widgets::wrapped(ui.painter(), n.text.clone(), text(14.0), c.ink, text_w, 3);
+                        let gh = g.size().y;
+                        let key_h = if n.action.is_some() { 8.0 + 32.0 } else { 0.0 };
+                        let h = 12.0 + gh + 4.0 + 16.0 + key_h + 12.0;
+                        let (row, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+                        if i > 0 {
+                            ui.painter().hline((row.left() + 16.0)..=(row.right() - 16.0), row.top(), Stroke::new(1.0, c.line));
+                        }
+                        let (icon, tint) = match (n.weight, n.action) {
+                            (Weight::NeedsYou, _) => ("alert", c.danger),
+                            (Weight::News, Some((_, NoticeAction::RestartToUpdate))) => ("dl", Hue::Accent.text()),
+                            _ => ("info", c.ink2),
+                        };
+                        let tile = Rect::from_min_size(pos2(row.left() + 16.0, row.top() + 12.0), vec2(32.0, 32.0));
+                        let fill = if tint == c.ink2 { c.bar } else { tint.gamma_multiply(0.16) };
+                        ui.painter().rect_filled(tile, R_SM, fill);
+                        icons::paint(ui.painter(), icon, tile.center(), 16.0, tint);
+                        let tx = row.left() + text_x;
+                        let ty = row.top() + 12.0;
+                        ui.painter().galley(pos2(tx, ty), g, c.ink);
+                        let meta_y = ty + gh + 4.0;
+                        let mut mx = tx;
+                        if n.weight == Weight::NeedsYou {
+                            let g = ui.painter().layout_no_wrap("Needs you".into(), text_m(12.0), c.danger);
+                            mx += g.size().x;
+                            ui.painter().galley(pos2(tx, meta_y), g, c.danger);
+                            let dot = ui.painter().layout_no_wrap("  \u{b7}  ".into(), text(12.0), c.muted);
+                            mx += dot.size().x;
+                            ui.painter().galley(pos2(mx - dot.size().x, meta_y), dot, c.muted);
+                        }
+                        ui.painter().text(pos2(mx, meta_y), Align2::LEFT_TOP, &n.at, text(12.0), c.muted);
+                        let xr = Rect::from_min_size(pos2(row.right() - 8.0 - 32.0, row.top() + 8.0), vec2(32.0, 32.0));
+                        if widgets::icon_key(ui, xr, Id::unique(("notice-x", &n.key)), "x", 16.0, "Clear", Tone::Quiet).clicked() {
+                            clear = Some(n.key.clone());
+                        }
+                        if let Some((label, a)) = n.action {
+                            let kw = widgets::small_key_width(ui, label);
+                            let r = Rect::from_min_size(pos2(tx, meta_y + 16.0 + 8.0), vec2(kw, 32.0));
+                            let tone = if n.weight == Weight::NeedsYou { Tone::Primary } else { Tone::Plain };
+                            if widgets::small_key_at(ui, r, Id::unique(("notice-act", &n.key)), label, tone, true).clicked() {
+                                act = Some(a);
+                                if n.weight == Weight::News {
+                                    clear = Some(n.key.clone());
+                                }
                             }
                         }
                     }
-                }
+                });
             });
         });
         let (esc, clicked_away) = ctx.input(|i| {
