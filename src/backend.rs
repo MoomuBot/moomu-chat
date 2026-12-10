@@ -941,7 +941,7 @@ impl Backend {
     pub fn install_on_close(&self) {
         match cargo_packager_updater::check_update(current_version(), updater_config()) {
             Ok(Some(update)) => {
-                if let Err(e) = update.download_and_install() {
+                if let Err(e) = crate::update_install::download_and_install(&update) {
                     log::warn!("update on close: {e}");
                 }
             }
@@ -958,7 +958,7 @@ impl Backend {
             let update = cargo_packager_updater::check_update(current_version(), updater_config())
                 .map_err(|e| e.to_string())?
                 .ok_or("Moomu Chat is already up to date.")?;
-            update.download_and_install().map_err(|e| e.to_string())
+            crate::update_install::download_and_install(&update)
         })
         .await;
         match result {

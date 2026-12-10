@@ -23,6 +23,7 @@ mod settings;
 mod theme;
 mod twitch;
 mod ui_events;
+mod update_install;
 mod youtube;
 
 use eframe::egui;

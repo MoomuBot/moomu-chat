@@ -1,6 +1,6 @@
 [package]
 name = "moomu-chat"
-version = "0.19.1"
+version = "0.19.2"
 edition = "2021"
 license = "MIT"
 description = "Moomu Chat: fast native Twitch chat with 7TV, BTTV and FFZ emotes and moderation."
