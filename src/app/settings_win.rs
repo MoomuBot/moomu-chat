@@ -478,15 +478,15 @@ fn ignores(ui: &mut egui::Ui, s: &mut Settings, q: &str) {
                 widgets::field_at(ui, r, Id::unique(("rep", i)), &mut pat.replacement, "Replacement", theme::text(16.0), true, false);
             }
             ui.add_space(8.0);
-            let (r, _) = ui.allocate_exact_size(vec2(w, KEY), Sense::hover());
+            let (r, _) = ui.allocate_exact_size(vec2(w, 32.0), Sense::hover());
             let mut x = r.left();
             for (label, act, show) in [("Move up", 0u8, i > 0), ("Move down", 1, i + 1 < n), ("Remove", 2, true)] {
                 if !show {
                     continue;
                 }
-                let kw = widgets::key_width(ui, label, None);
+                let kw = widgets::small_key_width(ui, label);
                 let tone = if act == 2 { Tone::QuietDanger } else { Tone::Plain };
-                if widgets::key_at(ui, Rect::from_min_size(pos2(x, r.top()), vec2(kw, KEY)), Id::unique(("pat-key", i, act)), label, None, tone, true).clicked()
+                if widgets::small_key_at(ui, Rect::from_min_size(pos2(x, r.top()), vec2(kw, 32.0)), Id::unique(("pat-key", i, act)), label, tone, true).clicked()
                 {
                     match act {
                         0 => swap = Some((i, i - 1)),
@@ -767,9 +767,10 @@ impl App {
                 let updating = self.updating;
                 g.row(ui, &title, Some("It restarts in a few seconds and opens your chat where it was."), |ui| {
                     let label = if updating { "Updating\u{2026}" } else { "Restart to update" };
-                    let kw = widgets::key_width(ui, label, Some("dl"));
+                    let kw = widgets::small_key_width_with(ui, label, Some("dl"));
                     let (r, _) = ui.allocate_exact_size(vec2(kw, KEY), Sense::hover());
-                    if widgets::key_at(ui, r, Id::unique("about-restart"), label, Some("dl"), Tone::Primary, !updating).clicked() {
+                    let r = Rect::from_center_size(r.center(), vec2(kw, 32.0));
+                    if widgets::small_key_with(ui, r, Id::unique("about-restart"), label, Some("dl"), Tone::Primary, !updating).clicked() {
                         asks.push(WinAsk::Restart);
                     }
                 });
@@ -783,9 +784,10 @@ impl App {
                     _ => "Checks by itself every few hours".to_string(),
                 };
                 g.row(ui, "Up to date", Some(&checked), |ui| {
-                    let kw = widgets::key_width(ui, "Check now", None);
+                    let kw = widgets::small_key_width(ui, "Check for updates");
                     let (r, _) = ui.allocate_exact_size(vec2(kw, KEY), Sense::hover());
-                    if widgets::key_at(ui, r, Id::unique("about-check"), "Check now", None, Tone::Quiet, true).clicked() {
+                    let r = Rect::from_center_size(r.center(), vec2(kw, 32.0));
+                    if widgets::small_key_at(ui, r, Id::unique("about-check"), "Check for updates", Tone::Plain, true).clicked() {
                         asks.push(WinAsk::Check);
                     }
                 });

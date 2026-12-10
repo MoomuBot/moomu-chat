@@ -60,13 +60,24 @@ pub fn key_width(ui: &egui::Ui, label: &str, icon: Option<&str>) -> f32 {
 /// The width of a 32 tall key: 14 type and 12 each side, as in Settings rows and menus. Moomu
 /// Control's small keys and the site's `.btn.sm` keep the same proportions.
 pub fn small_key_width(ui: &egui::Ui, label: &str) -> f32 {
+    small_key_width_with(ui, label, None)
+}
+
+/// The width of a small key with an icon: 12, the 16 icon, 8, the label, 12.
+pub fn small_key_width_with(ui: &egui::Ui, label: &str, icon: Option<&str>) -> f32 {
     let g = ui.painter().layout_no_wrap(label.to_string(), theme::text(14.0), p().ink);
-    (g.size().x + 24.0).max(32.0)
+    let icon_w = if icon.is_some() { 16.0 + if label.is_empty() { 0.0 } else { 8.0 } } else { 0.0 };
+    (g.size().x + icon_w + 24.0).max(32.0)
 }
 
 /// A 32 tall key filling `rect`.
 pub fn small_key_at(ui: &mut egui::Ui, rect: Rect, id: Id, label: &str, tone: Tone, enabled: bool) -> Response {
     key_font_at(ui, rect, id, label, None, theme::text(14.0), tone, enabled)
+}
+
+/// A 32 tall key with an icon, filling `rect`.
+pub fn small_key_with(ui: &mut egui::Ui, rect: Rect, id: Id, label: &str, icon: Option<&str>, tone: Tone, enabled: bool) -> Response {
+    key_font_at(ui, rect, id, label, icon, theme::text(14.0), tone, enabled)
 }
 
 /// A key filling `rect`.
@@ -81,11 +92,13 @@ pub fn key_font_at(ui: &mut egui::Ui, rect: Rect, id: Id, label: &str, icon: Opt
     let (fill, ink) = key_colors(ui, id, &resp, tone, enabled);
     ui.painter().rect_filled(rect, R_SM, fill);
     let g = ui.painter().layout_no_wrap(label.to_string(), font, ink);
-    let icon_w = if icon.is_some() { 20.0 + if label.is_empty() { 0.0 } else { 8.0 } } else { 0.0 };
+    // Small keys carry a 16 icon, full keys a 20 one.
+    let isz = if rect.height() < 40.0 { 16.0 } else { 20.0 };
+    let icon_w = if icon.is_some() { isz + if label.is_empty() { 0.0 } else { 8.0 } } else { 0.0 };
     let total = icon_w + g.size().x;
     let x = rect.center().x - total / 2.0;
     if let Some(name) = icon {
-        icons::paint(ui.painter(), name, pos2(x + 10.0, rect.center().y), 20.0, ink);
+        icons::paint(ui.painter(), name, pos2(x + isz / 2.0, rect.center().y), isz, ink);
     }
     ui.painter().galley(pos2(x + icon_w, rect.center().y - g.size().y / 2.0), g, ink);
     focus_ring(ui, rect, &resp, R_SM);
