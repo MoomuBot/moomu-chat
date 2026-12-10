@@ -4,6 +4,7 @@
 mod app;
 mod backend;
 mod chat;
+mod commands;
 mod emotes;
 mod eventsub;
 mod icons;
