@@ -1880,7 +1880,7 @@ impl App {
         if jump {
             mem.follow = true;
         }
-        let mut step = self.scroll_input(&ctx, salt, list_rect, pointer);
+        let mut step = self.scroll_input(&ctx, ui.layer_id(), salt, list_rect, pointer);
         if dragging {
             if let Some(pt) = pointer {
                 if pt.y < list_rect.top() + 12.0 {
