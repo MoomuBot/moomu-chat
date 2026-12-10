@@ -25,7 +25,7 @@ impl Section {
             Section::Links => "Links",
             Section::Ignores => "Ignores",
             Section::Highlights => "Highlights",
-            Section::Account => "Account",
+            Section::Account => "Accounts",
             Section::About => "About",
         }
     }
@@ -45,13 +45,17 @@ impl Section {
             Section::Links => "Previews of the pages people link in chat.",
             Section::Ignores => "People and words you don't want to see.",
             Section::Highlights => "Messages that stand out, each with its own tag.",
-            Section::Account => "The Twitch, Kick and YouTube accounts Moomu Chat uses.",
+            Section::Account => "The Moomu, Twitch, Kick and YouTube sign-ins this app uses.",
             Section::About => "Your version of Moomu Chat and its updates.",
         }
     }
 }
 
-const SIDEBAR: f32 = 200.0;
+/// The sections list: 16 each side, lined up with the title bar's logo, and 192 for the
+/// search field and the sections.
+const SIDEBAR: f32 = 224.0;
+/// One section in the list, and the gap between rows of sections when they wrap on top.
+const NAV_ROW: f32 = 36.0;
 const COLUMN: f32 = 520.0;
 
 /// Rows of one group: the label at 24 above and 8 below, then a panel of rows. Rows that don't
@@ -588,19 +592,19 @@ enum WinAsk {
     MoomuOut,
 }
 
-/// One account in a settings panel: its picture or mark, a name, a status line with a dot, and
-/// at most one 32 tall key on the right. Returns true when the key is pressed.
+/// One account in a settings panel, 56 tall as in Moomu Control: a 32 tile, the account's name,
+/// where its sign-in stands under it, and at most one small key on the right. Returns true when
+/// the key is pressed.
 struct AccountRow<'a> {
     tile: Tile,
     title: String,
     status: String,
-    /// The status dot: accent when it works, grey while waiting, red when it needs you, none when off.
-    dot: Option<Color32>,
+    /// The status needs you: it reads in the danger colour.
+    alert: bool,
     key: Option<(&'a str, Tone, bool)>,
 }
 
 enum Tile {
-    Picture(Option<std::sync::Arc<crate::images::Anim>>),
     Mark(crate::emotes::Badge),
     Snout,
 }
@@ -612,26 +616,19 @@ impl AccountRow<'_> {
         let label = format!("{} {} {}", self.title, self.status, g.title);
         g.custom_flush(ui, &label, |ui| {
             let w = ui.available_width();
-            let (r, _) = ui.allocate_exact_size(vec2(w, 64.0), Sense::hover());
+            let (r, _) = ui.allocate_exact_size(vec2(w, 56.0), Sense::hover());
             let inner = r.shrink2(vec2(16.0, 0.0));
             let av = Rect::from_min_size(pos2(inner.left(), r.center().y - 16.0), vec2(32.0, 32.0));
             match &self.tile {
-                Tile::Picture(Some(a)) => {
-                    ui.put(av, egui::Image::new((a.frame(0).0.id(), av.size())).corner_radius(16));
-                }
-                Tile::Picture(None) => {
-                    ui.painter().circle_filled(av.center(), 16.0, c.bar);
-                    icons::paint(ui.painter(), "user", av.center(), 16.0, c.ink2);
-                }
                 Tile::Mark(mark) => {
                     if let Some((icon, h)) = crate::platform::parse_mark(&mark.src) {
                         let (fill, ink) = super::mark_colors(h);
                         ui.painter().rect_filled(av, R_SM, fill);
-                        icons::paint(ui.painter(), icon, av.center(), if icons::is_solid(icon) { 20.0 } else { 16.0 }, ink);
+                        icons::paint(ui.painter(), icon, av.center(), 20.0, ink);
                     }
                 }
                 Tile::Snout => {
-                    ui.painter().rect_filled(av, R_SM, c.sunk);
+                    ui.painter().rect_filled(av, R_SM, c.barh);
                     icons::paint(ui.painter(), "snout", av.center(), 20.0, c.ink);
                 }
             }
@@ -639,16 +636,10 @@ impl AccountRow<'_> {
             let text_w = (inner.width() - 32.0 - 16.0 - if kw > 0.0 { kw + 16.0 } else { 0.0 }).max(40.0);
             let x = av.right() + 16.0;
             let n = widgets::one_line(ui.painter(), self.title.clone(), text_m(14.0), c.ink, text_w);
-            ui.painter().galley(pos2(x, r.top() + 12.0), n, c.ink);
-            let sx = match self.dot {
-                Some(col) => {
-                    ui.painter().circle_filled(pos2(x + 4.0, r.top() + 42.0), 4.0, col);
-                    x + 16.0
-                }
-                None => x,
-            };
-            let s = widgets::one_line(ui.painter(), self.status.clone(), theme::text(13.0), c.muted, text_w - (sx - x));
-            ui.painter().galley(pos2(sx, r.top() + 42.0 - s.size().y / 2.0), s, c.muted);
+            ui.painter().galley(pos2(x, r.top() + 18.0 - n.size().y / 2.0), n, c.ink);
+            let col = if self.alert { c.danger } else { c.muted };
+            let s = widgets::one_line(ui.painter(), self.status.clone(), theme::text(13.0), col, text_w);
+            ui.painter().galley(pos2(x, r.top() + 38.0 - s.size().y / 2.0), s, col);
             if let Some((l, tone, on)) = self.key {
                 let kr = Rect::from_min_size(pos2(inner.right() - kw, r.center().y - 16.0), vec2(kw, 32.0));
                 pressed = widgets::small_key_at(ui, kr, id, l, tone, on).clicked();
@@ -678,92 +669,86 @@ impl App {
     /// Moomu first, since it keeps the rest signed in, then one row for each platform.
     fn account(&self, ui: &mut egui::Ui, s: &mut Settings, q: &str, asks: &mut Vec<WinAsk>) {
         use crate::ui_events::{AccountState, MoomuState};
-        let c = p();
         let moomu_on = matches!(self.moomu, MoomuState::On { .. });
-        let (title, status, dot, key) = match &self.moomu {
-            MoomuState::Off => ("Moomu".to_string(), "Not signed in".to_string(), None, ("Sign in", Tone::Primary, WinAsk::MoomuIn)),
+        // One panel, as in Moomu Control: Moomu, then the platforms it keeps signed in.
+        let mut g = Group::new("Sign-ins", q);
+        let (title, status, alert, key) = match &self.moomu {
+            MoomuState::Off => ("Not signed in to Moomu".to_string(), "Moomu".to_string(), false, ("Sign in", Tone::Primary, WinAsk::MoomuIn)),
             MoomuState::Waiting { code } => {
-                ("Moomu".into(), format!("Approve {code} on the page that opened"), Some(Hue::Grey.text()), ("Cancel", Tone::Plain, WinAsk::MoomuCancel))
+                ("Signing in to Moomu".into(), format!("Approve {code} on the page that opened"), false, ("Cancel", Tone::Plain, WinAsk::MoomuCancel))
             }
             MoomuState::On { name, control, live } => (
-                name.clone(),
+                format!("Signed in as {name}"),
                 if !*live {
-                    "Connecting".into()
+                    "Moomu, connecting".into()
                 } else if *control {
-                    "Signed in with Moomu Control's sign-in".into()
+                    "Moomu, with Moomu Control's sign-in".into()
                 } else {
-                    "Signed in on this computer".into()
+                    "Moomu".into()
                 },
-                Some(if *live { theme::accent_text() } else { Hue::Grey.text() }),
+                false,
                 ("Sign out", Tone::QuietDanger, WinAsk::MoomuOut),
             ),
-            MoomuState::Failed(why) => ("Moomu".into(), why.clone(), Some(c.danger), ("Sign in", Tone::Primary, WinAsk::MoomuIn)),
+            MoomuState::Failed(why) => ("Not signed in to Moomu".into(), why.clone(), true, ("Sign in", Tone::Primary, WinAsk::MoomuIn)),
         };
-        let mut g = Group::new("Moomu", q);
         let (kl, kt, ka) = key;
-        if (AccountRow { tile: Tile::Snout, title, status, dot, key: Some((kl, kt, true)) }).show(ui, &mut g, Id::unique("acc-moomu")) {
+        if (AccountRow { tile: Tile::Snout, title, status, alert, key: Some((kl, kt, true)) }).show(ui, &mut g, Id::unique("acc-moomu")) {
             asks.push(ka);
         }
-        g.end(ui);
-        if q.is_empty() {
-            note(ui, "Moomu keeps Twitch, Kick and YouTube signed in for Moomu Chat and Moomu Control and renews them, so neither app asks again. Signing out here leaves Moomu Control signed in.");
-        }
-
-        let mut g = Group::new("Platforms", q);
         // Twitch is the account Moomu Chat runs on, so it comes from Moomu with the rest.
-        let avatar = self.me_profile.as_ref().filter(|p| !p.avatar.is_empty()).and_then(|p| self.images.get(&p.avatar));
         let name = self.me_profile.as_ref().map(|p| p.name.clone()).or_else(|| self.me.as_ref().map(|m| m.login.clone()));
         let lent = self.me.as_ref().is_some_and(|m| m.moomu);
-        let (status, dot, key): (&str, Option<Color32>, Option<(&str, Tone, WinAsk)>) = match (&self.me, &self.problem, self.retrying) {
-            (None, ..) => ("Not linked", None, None),
-            (_, _, true) => ("Reconnecting", Some(Hue::Grey.text()), None),
-            (_, Some((Problem::Rejected, _)), _) => ("Twitch ended the sign-in", Some(c.danger), Some(("Sign in again", Tone::Primary, WinAsk::Reconnect))),
-            (_, Some((Problem::Scopes, _)), _) => ("Needs more permissions", Some(c.danger), Some(("Sign in again", Tone::Plain, WinAsk::Reconnect))),
-            (_, Some((Problem::Allow, _)), _) => ("Needs your OK on Twitch", Some(c.danger), Some(("Allow on Twitch", Tone::Primary, WinAsk::Allow))),
-            (_, Some((Problem::Offline, _)), _) => ("Can't reach Twitch", Some(c.danger), None),
-            _ if lent => ("Kept signed in by Moomu", Some(theme::accent_text()), None),
-            _ => ("Signed in on this computer", Some(theme::accent_text()), Some(("Sign out", Tone::QuietDanger, WinAsk::SignOut))),
+        let (status, alert, key): (&str, bool, Option<(&str, Tone, WinAsk)>) = match (&self.me, &self.problem, self.retrying) {
+            (None, ..) if moomu_on => ("Waiting for Moomu", false, None),
+            (None, ..) => ("Not linked", false, None),
+            (_, _, true) => ("Reconnecting", false, None),
+            (_, Some((Problem::Rejected, _)), _) => ("Twitch ended the sign-in", true, Some(("Sign in again", Tone::Primary, WinAsk::Reconnect))),
+            (_, Some((Problem::Scopes, _)), _) => ("Needs more permissions", true, Some(("Sign in again", Tone::Plain, WinAsk::Reconnect))),
+            (_, Some((Problem::Allow, _)), _) => ("Needs your OK on Twitch", true, Some(("Allow on Twitch", Tone::Primary, WinAsk::Allow))),
+            (_, Some((Problem::Offline, _)), _) => ("Can't reach Twitch", true, None),
+            _ if lent => ("Kept signed in by Moomu", false, None),
+            _ => ("Signed in on this computer", false, Some(("Sign out", Tone::Quiet, WinAsk::SignOut))),
         };
         let (k, ask) = match key {
             Some((l, t, a)) => (Some((l, t, true)), Some(a)),
             None => (None, None),
         };
-        let row = AccountRow { tile: Tile::Picture(avatar), title: name.unwrap_or_else(|| "Twitch".into()), status: status.into(), dot, key: k };
+        let row = AccountRow { tile: Tile::Mark(Platform::Twitch.mark()), title: name.unwrap_or_else(|| "Twitch".into()), status: status.into(), alert, key: k };
         if row.show(ui, &mut g, Id::unique("acc-twitch")) {
             asks.extend(ask);
         }
         for plat in [Platform::Kick, Platform::YouTube] {
             let acc = self.accounts.get(&plat).cloned().unwrap_or_default();
             let pname = plat.name();
-            let (title, status, dot, key): (String, String, Option<Color32>, Option<(&str, Tone, bool, WinAsk)>) = match &acc.state {
-                AccountState::Off => (pname.into(), "Not linked".into(), None, Some(("Link", Tone::Plain, moomu_on, WinAsk::PlatformIn(plat)))),
-                AccountState::Waiting => (
-                    pname.into(),
-                    "Finish on the Moomu page that opened".into(),
-                    Some(Hue::Grey.text()),
-                    Some(("Cancel", Tone::Plain, true, WinAsk::PlatformCancel(plat))),
-                ),
-                AccountState::On { name, moomu: true, .. } => (name.clone(), "Kept signed in by Moomu".into(), Some(theme::accent_text()), None),
-                AccountState::On { name, .. } => {
-                    (name.clone(), "Signed in on this computer".into(), Some(theme::accent_text()), Some(("Sign out", Tone::QuietDanger, true, WinAsk::PlatformOut(plat))))
+            let (title, status, alert, key): (String, String, bool, Option<(&str, Tone, bool, WinAsk)>) = match &acc.state {
+                AccountState::Off => (pname.into(), "Not linked".into(), false, Some(("Link", Tone::Plain, moomu_on, WinAsk::PlatformIn(plat)))),
+                AccountState::Waiting => {
+                    (pname.into(), "Finish on the Moomu page that opened".into(), false, Some(("Cancel", Tone::Plain, true, WinAsk::PlatformCancel(plat))))
                 }
-                AccountState::Failed(why) => (pname.into(), why.clone(), Some(c.danger), Some(("Link", Tone::Plain, moomu_on, WinAsk::PlatformIn(plat)))),
-            };
-            let tile = match &acc.state {
-                AccountState::On { avatar, .. } if !avatar.is_empty() => Tile::Picture(self.images.get(avatar)),
-                _ => Tile::Mark(plat.mark()),
+                AccountState::On { name, moomu: true, .. } => (name.clone(), "Kept signed in by Moomu".into(), false, None),
+                AccountState::On { name, .. } => {
+                    (name.clone(), "Signed in on this computer".into(), false, Some(("Sign out", Tone::Quiet, true, WinAsk::PlatformOut(plat))))
+                }
+                AccountState::Failed(why) => (pname.into(), why.clone(), true, Some(("Link again", Tone::Primary, moomu_on, WinAsk::PlatformIn(plat)))),
             };
             let (k, ask) = match key {
                 Some((l, t, on, a)) => (Some((l, t, on)), Some(a)),
                 None => (None, None),
             };
-            if (AccountRow { tile, title, status, dot, key: k }).show(ui, &mut g, Id::unique(("acc-plat", pname))) {
+            if (AccountRow { tile: Tile::Mark(plat.mark()), title, status, alert, key: k }).show(ui, &mut g, Id::unique(("acc-plat", pname))) {
                 asks.extend(ask);
             }
         }
         g.end(ui);
-        if q.is_empty() && !moomu_on {
-            note(ui, "Sign in to Moomu first, then link Kick and YouTube here. Moomu keeps them signed in for both apps.");
+        if q.is_empty() {
+            note(
+                ui,
+                if moomu_on {
+                    "Moomu keeps Twitch, Kick and YouTube signed in for Moomu Chat and Moomu Control and renews them, so neither app asks again. Signing out here leaves Moomu Control signed in."
+                } else {
+                    "Sign in to Moomu, then link Kick and YouTube here. Moomu keeps them signed in for Moomu Chat and Moomu Control."
+                },
+            );
         }
         self.platforms(ui, s, q, asks);
     }
@@ -848,7 +833,7 @@ impl App {
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
         }
         super::chrome::brand(ui.painter(), bar.left() + 16.0, bar.center().y, "Settings");
-        let xr = Rect::from_min_size(pos2(bar.right() - KEY - 2.0, bar.top() + (bar.height() - KEY) / 2.0), vec2(KEY, KEY));
+        let xr = Rect::from_min_size(pos2(bar.right() - KEY, bar.top() + (bar.height() - KEY) / 2.0), vec2(KEY, KEY));
         if widgets::icon_key(ui, xr, Id::unique("settings-close"), "win-close", 16.0, "Close", Tone::Quiet).clicked() {
             close = true;
         }
@@ -865,21 +850,20 @@ impl App {
             UiBuilder::new().max_rect(if narrow {
                 Rect::from_min_max(body.min + vec2(16.0, 8.0), pos2(body.right() - 16.0, body.bottom()))
             } else {
-                nav_rect.shrink2(vec2(8.0, 8.0))
+                nav_rect.shrink2(vec2(16.0, 8.0))
             }),
             |ui| {
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                 let w = ui.available_width();
-                let (fr, _) = ui.allocate_exact_size(vec2(if narrow { w.min(320.0) } else { w }, KEY), Sense::hover());
-                let field = Rect::from_center_size(fr.center(), vec2(fr.width(), 32.0));
-                widgets::field_at(ui, field, Id::unique("settings-search"), &mut query, "Search settings", theme::text(14.0), true, false);
-                icons::paint(ui.painter(), "search", pos2(field.right() - 16.0, field.center().y), 16.0, c.muted);
+                let (field, _) = ui.allocate_exact_size(vec2(if narrow { w.min(320.0) } else { w }, 32.0), Sense::hover());
+                widgets::search_field_at(ui, field, Id::unique("settings-search"), &mut query, "Search settings");
                 ui.add_space(8.0);
-                let mut pill = |ui: &mut egui::Ui, s: Section, r: Rect| {
+                // A section: 12, its 16 icon, 8, its name, on a 4 rounded fill while open, as
+                // the search field above it and small keys are laid out.
+                let mut item = |ui: &mut egui::Ui, s: Section, r: Rect| {
                     let on = s == section && query.is_empty();
                     let id = Id::unique(("nav", s.title()));
                     let resp = ui.interact(r, id, Sense::click());
-                    let pr = Rect::from_center_size(r.center(), vec2(r.width(), 32.0));
                     let t = hover_t(ui.ctx(), id.with("h"), resp.hovered());
                     let fill = if on {
                         c.barh
@@ -888,12 +872,12 @@ impl App {
                     } else {
                         mix(Color32::TRANSPARENT, c.bar, t)
                     };
-                    ui.painter().rect_filled(pr, R_MD, fill);
+                    ui.painter().rect_filled(r, R_SM, fill);
                     let ink = if on { c.ink } else { c.ink2 };
-                    icons::paint(ui.painter(), s.icon(), pos2(pr.left() + 12.0 + 8.0, pr.center().y), 16.0, ink);
+                    icons::paint(ui.painter(), s.icon(), pos2(r.left() + 12.0 + 8.0, r.center().y), 16.0, ink);
                     let font = if on { theme::text_m(14.0) } else { theme::text(14.0) };
-                    ui.painter().text(pos2(pr.left() + 12.0 + 16.0 + 8.0, pr.center().y), Align2::LEFT_CENTER, s.title(), font, ink);
-                    widgets::focus_ring(ui, pr, &resp, R_MD);
+                    ui.painter().text(pos2(r.left() + 12.0 + 16.0 + 8.0, r.center().y), Align2::LEFT_CENTER, s.title(), font, ink);
+                    widgets::focus_ring(ui, r, &resp, R_SM);
                     if resp.hovered() {
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
@@ -907,31 +891,34 @@ impl App {
                     let left = x;
                     let mut y = ui.cursor().top();
                     for s in SECTIONS {
-                        let tw = ui.painter().layout_no_wrap(s.title().into(), theme::text(14.0), c.ink).size().x + 12.0 + 16.0 + 8.0 + 12.0;
+                        let tw = ui.painter().layout_no_wrap(s.title().into(), theme::text_m(14.0), c.ink).size().x + 12.0 + 16.0 + 8.0 + 12.0;
                         if x > left && x + tw > left + w {
                             x = left;
-                            y += KEY;
+                            y += NAV_ROW + 4.0;
                         }
-                        pill(ui, s, Rect::from_min_size(pos2(x, y), vec2(tw, KEY)));
+                        item(ui, s, Rect::from_min_size(pos2(x, y), vec2(tw, NAV_ROW)));
                         x += tw + 4.0;
                     }
-                    nav_bottom = y + KEY + 8.0;
+                    nav_bottom = y + NAV_ROW + 8.0;
                 } else {
                     for s in SECTIONS {
-                        let (r, _) = ui.allocate_exact_size(vec2(w, KEY), Sense::hover());
-                        pill(ui, s, r);
+                        let (r, _) = ui.allocate_exact_size(vec2(w, NAV_ROW), Sense::hover());
+                        item(ui, s, r);
                     }
                 }
             },
         );
 
-        // The content on pane fill, top-left radius 8.
+        // The content on pane fill.
         let pane = if narrow {
             Rect::from_min_max(pos2(body.left(), nav_bottom), body.max)
         } else {
             Rect::from_min_max(pos2(body.left() + SIDEBAR, body.top()), body.max)
         };
-        ui.painter().rect_filled(pane, CornerRadius { nw: if narrow { 0 } else { 8 }, ne: 0, sw: 0, se: 0 }, c.pane);
+        ui.painter().rect_filled(pane, CornerRadius::ZERO, c.pane);
+        // A hairline between the sections and the pane, or under the sections on top.
+        let edge = if narrow { [pane.left_top(), pane.right_top()] } else { [pane.left_top(), pane.left_bottom()] };
+        ui.painter().line_segment(edge, Stroke::new(1.0, c.line));
         let mut draft = crate::settings::get().as_ref().clone();
         ui.scope_builder(UiBuilder::new().max_rect(pane), |ui| {
             egui::ScrollArea::vertical().id_salt(("settings-scroll", section.title(), query.is_empty())).auto_shrink([false, false]).show(ui, |ui| {

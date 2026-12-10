@@ -170,6 +170,44 @@ pub fn field_at(ui: &mut egui::Ui, rect: Rect, id: Id, text: &mut String, hint: 
     field_inner(ui, rect, id, text, hint, font, enabled, invalid, false)
 }
 
+/// A 32 tall search field with its icon at the left: 12, a 16 icon, 8, then the text, as
+/// small keys are laid out.
+pub fn search_field_at(ui: &mut egui::Ui, rect: Rect, id: Id, text: &mut String, hint: &str) -> Response {
+    let c = p();
+    let focused = ui.ctx().memory(|m| m.has_focus(id));
+    let painter = ui.painter().clone();
+    if focused {
+        painter.rect_filled(rect, R_SM, c.raised);
+        let bar = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 2.0), rect.max);
+        painter.rect_filled(bar, CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, c.focusbar);
+    } else {
+        painter.rect_filled(rect, R_SM, c.paper);
+        painter.rect_stroke(rect, R_SM, Stroke::new(1.0, c.edge), egui::StrokeKind::Inside);
+    }
+    crate::icons::paint(&painter, "search", pos2(rect.left() + 12.0 + 8.0, rect.center().y), 16.0, c.muted);
+    let inner = Rect::from_min_max(pos2(rect.left() + 36.0, rect.top()), pos2(rect.right() - 12.0, rect.bottom()));
+    let font = theme::text(14.0);
+    let resp = ui
+        .scope_builder(UiBuilder::new().max_rect(inner), |ui| {
+            ui.add(
+                egui::TextEdit::singleline(text)
+                    .id(id)
+                    .frame(egui::Frame::NONE)
+                    .hint_text(egui::RichText::new(hint).color(c.muted).font(font.clone()))
+                    .font(font)
+                    .text_color(c.ink)
+                    .desired_width(inner.width())
+                    .min_size(vec2(inner.width(), rect.height()))
+                    .align(egui::Align2::LEFT_CENTER),
+            )
+        })
+        .inner;
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::Text);
+    }
+    resp
+}
+
 #[allow(clippy::too_many_arguments)]
 fn field_inner(
     ui: &mut egui::Ui,
