@@ -35,7 +35,11 @@ fn key_colors(ui: &egui::Ui, id: Id, resp: &Response, tone: Tone, enabled: bool)
         Tone::Plain | Tone::Toggle(false) => (if pressed { c.barp } else { mix(c.bar, c.barh, t) }, c.ink),
         Tone::Quiet => (if pressed { c.barp } else { mix(Color32::TRANSPARENT, c.bar, t) }, c.ink),
         Tone::QuietDanger => (if pressed { c.barp } else { mix(Color32::TRANSPARENT, c.bar, t) }, c.danger),
-        Tone::Primary => (if pressed { mix(c.ink, c.ink2, 0.6) } else { mix(c.ink, c.ink2, t) }, c.surface),
+        // Moomu's royal blue, a step darker in light and lighter in dark on hover, as on moomu.live.
+        Tone::Primary => {
+            let (rest, over) = if theme::is_dark() { (theme::ACCENT_DARK, rgb(0x4a6de3)) } else { (theme::ACCENT_LIGHT, rgb(0x2749bf)) };
+            (if pressed { over } else { mix(rest, over, t) }, theme::ON_ACCENT)
+        }
         Tone::Danger => (if pressed { mix(c.red, Color32::BLACK, 0.2) } else { mix(c.red, mix(c.red, Color32::BLACK, 0.12), t) }, ON_RED),
         Tone::Toggle(true) => (if pressed { c.barp } else { c.barh }, c.ink),
     }
@@ -52,7 +56,7 @@ pub fn focus_ring(ui: &egui::Ui, rect: Rect, resp: &Response, radius: CornerRadi
 
 /// Width of a key with this label and icon, in Headline 16 with 16 padding.
 pub fn key_width(ui: &egui::Ui, label: &str, icon: Option<&str>) -> f32 {
-    let g = ui.painter().layout_no_wrap(label.to_string(), head(16.0), p().ink);
+    let g = ui.painter().layout_no_wrap(label.to_string(), theme::text_m(15.0), p().ink);
     let icon_w = if icon.is_some() { 20.0 + if label.is_empty() { 0.0 } else { 8.0 } } else { 0.0 };
     (g.size().x + icon_w + 32.0).max(KEY)
 }
@@ -65,24 +69,24 @@ pub fn small_key_width(ui: &egui::Ui, label: &str) -> f32 {
 
 /// The width of a small key with an icon: 12, the 16 icon, 8, the label, 12.
 pub fn small_key_width_with(ui: &egui::Ui, label: &str, icon: Option<&str>) -> f32 {
-    let g = ui.painter().layout_no_wrap(label.to_string(), theme::text(14.0), p().ink);
+    let g = ui.painter().layout_no_wrap(label.to_string(), theme::text_m(14.0), p().ink);
     let icon_w = if icon.is_some() { 16.0 + if label.is_empty() { 0.0 } else { 8.0 } } else { 0.0 };
     (g.size().x + icon_w + 24.0).max(32.0)
 }
 
 /// A 32 tall key filling `rect`.
 pub fn small_key_at(ui: &mut egui::Ui, rect: Rect, id: Id, label: &str, tone: Tone, enabled: bool) -> Response {
-    key_font_at(ui, rect, id, label, None, theme::text(14.0), tone, enabled)
+    key_font_at(ui, rect, id, label, None, theme::text_m(14.0), tone, enabled)
 }
 
 /// A 32 tall key with an icon, filling `rect`.
 pub fn small_key_with(ui: &mut egui::Ui, rect: Rect, id: Id, label: &str, icon: Option<&str>, tone: Tone, enabled: bool) -> Response {
-    key_font_at(ui, rect, id, label, icon, theme::text(14.0), tone, enabled)
+    key_font_at(ui, rect, id, label, icon, theme::text_m(14.0), tone, enabled)
 }
 
 /// A key filling `rect`.
 pub fn key_at(ui: &mut egui::Ui, rect: Rect, id: Id, label: &str, icon: Option<&str>, tone: Tone, enabled: bool) -> Response {
-    key_font_at(ui, rect, id, label, icon, head(16.0), tone, enabled)
+    key_font_at(ui, rect, id, label, icon, theme::text_m(15.0), tone, enabled)
 }
 
 /// A key filling `rect` with its label in `font`, such as mono for durations.
@@ -93,7 +97,7 @@ pub fn key_font_at(ui: &mut egui::Ui, rect: Rect, id: Id, label: &str, icon: Opt
     ui.painter().rect_filled(rect, R_SM, fill);
     let g = ui.painter().layout_no_wrap(label.to_string(), font, ink);
     // Small keys carry a 16 icon, full keys a 20 one.
-    let isz = if rect.height() < 40.0 { 16.0 } else { 20.0 };
+    let isz = 16.0;
     let icon_w = if icon.is_some() { isz + if label.is_empty() { 0.0 } else { 8.0 } } else { 0.0 };
     let total = icon_w + g.size().x;
     let x = rect.center().x - total / 2.0;
@@ -507,4 +511,8 @@ fn paint_glyph(painter: &egui::Painter, sq: Rect, glyph: Glyph, ink: Color32) {
     match glyph {
         Glyph::Icon(name) => icons::paint(painter, name, sq.center(), if icons::is_solid(name) { 16.0 } else { 14.0 }, ink),
     }
+}
+
+const fn rgb(hex: u32) -> Color32 {
+    Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
