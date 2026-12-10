@@ -15,7 +15,7 @@ Twitch, Kick and YouTube chat as its own desktop app, in Moomu's look. Fully nat
 - Each tab shows whether that channel is live, offline or still joining.
 - Moderation shows only in chats where Twitch says you are a mod, and in your own. Right-click a message to copy, reply, pin or delete it. Click a name for their card, which opens as its own window beside chat: followers, account age and follow date, mention and Open on Twitch, timeouts from 1s to 1w, ban (it asks once), unban, shoutout, mod and VIP in your own chat, and their messages in that chat. Typed commands: `/ban`, `/unban`, `/timeout name [10m] [reason]`, `/untimeout`, `/clear`.
 - Built for busy chats: lines arrive in batches every 50 ms, each line is laid out once, only rows on screen are drawn, the list keeps 600 rows, and chat holds still while your pointer moves over it.
-- Kick and YouTube chats beside Twitch. Paste a kick.com or youtube.com link into + to open one in its own tab. Once you sign in to Kick or YouTube in Settings > Account, your own chats there also show in your Twitch tab, each line with a small square saying where it came from, and what you send there goes to every platform in it (both can be turned off). Badges, emotes where the platform has them, Super Chats and memberships show as they do on the platform, and delete, timeout, ban and unban work where you moderate. YouTube messages are cut at 200 characters, as YouTube does. TikTok has no official chat API, so it is not supported.
+- Kick and YouTube chats beside Twitch. Paste a kick.com or youtube.com link into + to open one in its own tab. Once you sign in to Kick or YouTube in Settings > Accounts, your own chats there also show in your Twitch tab, each line with a small square saying where it came from, and what you send there goes to every platform in it (both can be turned off). Badges, emotes where the platform has them, Super Chats and memberships show as they do on the platform, and delete, timeout, ban and unban work where you moderate. YouTube messages are cut at 200 characters, as YouTube does. TikTok has no official chat API, so it is not supported.
 - Keep on top, dark, light or system theme, reduced motion, and a Settings window with search. The window remembers its size and place.
 
 ## Sign in
@@ -26,11 +26,11 @@ Moomu is the only sign-in Moomu Chat asks for. Tokens Moomu lends live in the op
 
 ### Kick
 
-Press Link on the Kick row under Settings > Account > Platforms. If Kick isn't linked on Moomu yet, moomu.live's Platforms page opens at the Kick row; link it there and Moomu Chat picks it up by itself. Moomu's Kick app does the signing in, and Moomu lends Moomu Chat the token. Sending and moderation use Kick's public API. Kick only delivers chat messages to webhooks, so lines from your own Kick channel come in through Moomu's live feed at moomu.live, which passes Kick's `chat.message.sent` events on (`src/moomu.rs`, parsed in `src/kick.rs`). Other people's Kick channels can be sent to, but their lines don't show.
+Press Link on the Kick row under Settings > Accounts. If Kick isn't linked on Moomu yet, moomu.live's Platforms page opens at the Kick row; link it there and Moomu Chat picks it up by itself. Moomu's Kick app does the signing in, and Moomu lends Moomu Chat the token. Sending and moderation use Kick's public API. Kick only delivers chat messages to webhooks, so lines from your own Kick channel come in through Moomu's live feed at moomu.live, which passes Kick's `chat.message.sent` events on (`src/moomu.rs`, parsed in `src/kick.rs`). Other people's Kick channels can be sent to, but their lines don't show.
 
 ### YouTube
 
-Press Link on the YouTube row under Settings > Account > Platforms, the same way: link YouTube on moomu.live's Platforms page once and Moomu lends Moomu Chat the token. Scope: `https://www.googleapis.com/auth/youtube.force-ssl`. Every read and send counts against Moomu's Google project's daily quota.
+Press Link on the YouTube row under Settings > Accounts, the same way: link YouTube on moomu.live's Platforms page once and Moomu lends Moomu Chat the token. Scope: `https://www.googleapis.com/auth/youtube.force-ssl`. Every read and send counts against Moomu's Google project's daily quota.
 
 Kick and YouTube tokens and secrets live in the same credential store as Twitch's.
 
