@@ -180,16 +180,21 @@ impl TwitchClient {
         }
     }
 
-    async fn refresh(&self) -> Result<()> {
-        let r = self.refresh_inner().await;
+    /// Renews the token that Twitch refused (`stale`). Calls that were refused together renew it
+    /// once: the first renews it, the rest find a new token already there and use that.
+    async fn refresh_from(&self, stale: &str) -> Result<()> {
+        let r = self.refresh_inner(stale).await;
         if matches!(r, Err(Error::Unauthorized { .. })) {
             self.mark_lost();
         }
         r
     }
 
-    async fn refresh_inner(&self) -> Result<()> {
+    async fn refresh_inner(&self, stale: &str) -> Result<()> {
         let mut t = self.tokens.lock().await;
+        if t.access_token != stale {
+            return Ok(());
+        }
         if let Some(broker) = &self.broker {
             use crate::moomu::LendError;
             return match broker.lend("twitch", true).await {
@@ -245,7 +250,7 @@ impl TwitchClient {
             }
             let resp = req.send().await?;
             if resp.status().as_u16() == 401 && attempt == 0 {
-                self.refresh().await?;
+                self.refresh_from(&t.access_token).await?;
                 continue;
             }
             let text = check(resp).await?.text().await?;

@@ -333,7 +333,7 @@ pub fn badges(tag: &str, info: &str, all: &HashMap<String, Badge>) -> Vec<Badge>
         (set == "subscriber" || set == "founder").then(|| n.parse::<u32>().ok()).flatten()
     });
     tag.split(',')
-        .filter_map(|b| all.get(b).cloned())
+        .filter_map(|b| find_badge(all, b).cloned())
         .map(|mut b| {
             if b.set == "subscriber" || b.set == "founder" {
                 b.months = months;
@@ -341,6 +341,31 @@ pub fn badges(tag: &str, info: &str, all: &HashMap<String, Badge>) -> Vec<Badge>
             b
         })
         .collect()
+}
+
+/// The badge for "set/version". Twitch sends a subscriber or Bits badge version the channel may
+/// have no picture for (a channel that only made some of its sub badges, or Tier 2 and 3 ones
+/// it never made); Twitch's own chat then shows the nearest one below it, and so does this: the
+/// same tier first, then Tier 1.
+pub fn find_badge<'a>(all: &'a HashMap<String, Badge>, key: &str) -> Option<&'a Badge> {
+    if let Some(b) = all.get(key) {
+        return Some(b);
+    }
+    let (set, ver) = key.split_once('/')?;
+    if set != "subscriber" && set != "bits" {
+        return None;
+    }
+    let v: u32 = ver.parse().ok()?;
+    let below = |band: u32, top: u32| {
+        all.values()
+            .filter(|b| b.set == set)
+            .filter_map(|b| b.version.parse::<u32>().ok().map(|n| (n, b)))
+            .filter(|(n, _)| *n <= top && (set == "bits" || n / 1000 == band))
+            .max_by_key(|(n, _)| *n)
+            .map(|(_, b)| b)
+    };
+    let tier = v / 1000;
+    below(tier, v).or_else(|| (set == "subscriber" && tier > 0).then(|| below(0, v % 1000)).flatten())
 }
 
 /// A PRIVMSG as a chat line.
@@ -566,6 +591,26 @@ mod tests {
         assert_eq!(b[1].months, Some(14));
         assert_eq!(b[1].tier(), Some(2));
         assert_eq!(b[0].tier(), None);
+    }
+
+    #[test]
+    fn missing_badge_versions_fall_back() {
+        let mut all = HashMap::new();
+        for (set, version) in
+            [("subscriber", "0"), ("subscriber", "3"), ("subscriber", "12"), ("subscriber", "2006"), ("bits", "1"), ("bits", "1000"), ("vip", "1")]
+        {
+            all.insert(format!("{set}/{version}"), Badge { set: set.into(), version: version.into(), ..Badge::default() });
+        }
+        let v = |k: &str| find_badge(&all, k).map(|b| b.version.clone());
+        assert_eq!(v("subscriber/12").as_deref(), Some("12"));
+        assert_eq!(v("subscriber/9").as_deref(), Some("3"));
+        assert_eq!(v("subscriber/2024").as_deref(), Some("2006"));
+        assert_eq!(v("subscriber/2003").as_deref(), Some("3"));
+        assert_eq!(v("subscriber/3009").as_deref(), Some("3"));
+        assert_eq!(v("bits/5000").as_deref(), Some("1000"));
+        assert_eq!(v("vip/2"), None);
+        assert_eq!(v("moderator/1"), None);
+        assert_eq!(v("subscriber/x"), None);
     }
 
     #[test]
