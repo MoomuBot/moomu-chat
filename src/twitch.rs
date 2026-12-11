@@ -134,17 +134,6 @@ pub struct TwitchClient {
 }
 
 impl TwitchClient {
-    pub fn new(tokens: TwitchTokens, on_refresh: Option<RefreshHook>, on_lost: Option<LostHook>) -> Result<Arc<Self>> {
-        Ok(Arc::new(Self {
-            http: http_client()?,
-            tokens: Mutex::new(tokens),
-            on_refresh,
-            on_lost,
-            lost: std::sync::atomic::AtomicBool::new(false),
-            broker: None,
-        }))
-    }
-
     /// A sign-in Moomu keeps and renews. `on_lost` hears when Moomu signs this computer out.
     pub fn lent(tokens: TwitchTokens, broker: Arc<crate::moomu::Broker>, on_lost: Option<LostHook>) -> Result<Arc<Self>> {
         Ok(Arc::new(Self {

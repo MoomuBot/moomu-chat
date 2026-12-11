@@ -1,8 +1,7 @@
 //! Kick and YouTube sign-ins and their tokens, kept fresh. Moomu keeps these sign-ins and lends
-//! them (see `moomu.rs`); a sign-in saved here before that still renews itself. Twitch keeps its
-//! own device sign-in in `twitch.rs`.
+//! them (see `moomu.rs`). Twitch is in `twitch.rs`.
 
-use reqwest::{Method, StatusCode, Url};
+use reqwest::{Method, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::Duration;
@@ -12,7 +11,6 @@ use tokio::sync::Mutex;
 pub struct Provider {
     pub name: &'static str,
     pub token_url: &'static str,
-    pub revoke_url: Option<&'static str>,
 }
 
 /// A sign-in, with the app it was made with, kept in the credential store.
@@ -114,15 +112,6 @@ pub async fn refresh(http: &reqwest::Client, p: &Provider, t: &Tokens) -> Result
     Ok(Tokens { access: n.access, refresh: if n.refresh.is_empty() { t.refresh.clone() } else { n.refresh }, expires_at: n.expires_at, ..t.clone() })
 }
 
-/// Asks the service to forget a sign-in. Failing to is fine: the tokens are gone from here.
-pub async fn revoke(http: &reqwest::Client, p: &Provider, t: &Tokens) {
-    let Some(url) = p.revoke_url else { return };
-    let token = if t.refresh.is_empty() { &t.access } else { &t.refresh };
-    if let Ok(u) = Url::parse_with_params(url, &[("token", token.as_str())]) {
-        let _ = http.post(u).header("Content-Type", "application/x-www-form-urlencoded").send().await;
-    }
-}
-
 /// A signed-in account on Kick or YouTube: calls its API, refreshing the token as it runs out.
 pub struct Account {
     pub provider: &'static Provider,
@@ -160,21 +149,8 @@ impl Account {
         self.lent.is_some()
     }
 
-    pub fn new(
-        provider: &'static Provider,
-        tokens: Tokens,
-        saved: Box<dyn Fn(&Tokens) + Send + Sync>,
-        rejected: Box<dyn Fn() + Send + Sync>,
-    ) -> Result<Self, String> {
-        Ok(Self { provider, http: http_client()?, stream_http: stream_client()?, tokens: Mutex::new(tokens), saved, rejected, lent: None })
-    }
-
     pub async fn tokens(&self) -> Tokens {
         self.tokens.lock().await.clone()
-    }
-
-    pub fn http(&self) -> &reqwest::Client {
-        &self.http
     }
 
     async fn bearer(&self, force: bool) -> Result<String, ApiError> {

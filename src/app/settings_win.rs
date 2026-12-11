@@ -752,7 +752,7 @@ impl App {
             (None, ..) => ("Not linked", false, None),
             _ if unlinked => ("Not linked", false, moomu_on.then_some(("Link", Tone::Plain, WinAsk::TwitchLink))),
             (_, _, true) => ("Reconnecting", false, None),
-            (_, Some((Problem::Rejected, _)), _) => ("Twitch ended the sign-in", true, Some(("Sign in again", Tone::Primary, WinAsk::Reconnect))),
+            (_, Some((Problem::Rejected, _)), _) => ("Moomu needs you to sign in again", true, Some(("Sign in again", Tone::Primary, WinAsk::Reconnect))),
             (_, Some((Problem::Scopes, _)), _) => ("Needs more permissions", true, Some(("Sign in again", Tone::Plain, WinAsk::Reconnect))),
             (_, Some((Problem::Allow, _)), _) => ("Needs your OK on Twitch", true, Some(("Allow on Twitch", Tone::Primary, WinAsk::Allow))),
             (_, Some((Problem::Offline, _)), _) => ("Can't reach Twitch", true, None),

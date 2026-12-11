@@ -7,8 +7,7 @@ use crate::lines::ChatEvent;
 use crate::oauth::{self, Account, Tokens};
 use crate::platform::{Platform, KICK, YT};
 use crate::moomu::LendError;
-use crate::secrets;
-use crate::ui_events::{AccountState, Problem, Profile, Ui};
+use crate::ui_events::{AccountState, Profile, Ui};
 use crate::{kick, youtube};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -48,51 +47,10 @@ impl Backend {
         (self.notify)(Ui::Account { platform: p, state, client_id: t.client_id.clone(), has_secret: !t.client_secret.is_empty() });
     }
 
-    fn account_for(&self, p: Platform, tokens: Tokens) -> CmdResult<Arc<Account>> {
-        let svc = service(p);
-        let notify = self.notify.clone();
-        let acct = Account::new(
-            provider(p),
-            tokens,
-            Box::new(move |t: &Tokens| {
-                if let Err(e) = secrets::save_platform(svc, t) {
-                    log::warn!("{e}");
-                }
-            }),
-            Box::new(move || {
-                notify(Ui::Problem { kind: Problem::Rejected, text: format!("{} no longer accepts this sign-in. Sign in again in Settings.", p.name()) });
-                notify(Ui::Account {
-                    platform: p,
-                    state: AccountState::Failed("The sign-in ran out. Sign in again.".into()),
-                    client_id: String::new(),
-                    has_secret: false,
-                });
-            }),
-        )?;
-        Ok(Arc::new(acct))
-    }
-
-    /// On launch: picks up saved Kick and YouTube sign-ins and tells the window where each stands.
-    pub(super) async fn restore_platforms(&self) {
+    /// On launch: Kick and YouTube are off until Moomu lends them.
+    pub(super) fn platforms_off(&self) {
         for p in [Platform::Kick, Platform::YouTube] {
-            let saved = match secrets::load_platform(service(p)) {
-                Ok(t) => t.unwrap_or_default(),
-                Err(e) => {
-                    log::warn!("{e}");
-                    Tokens::default()
-                }
-            };
-            if saved.access.is_empty() && saved.refresh.is_empty() {
-                self.tell_account(p, AccountState::Off, &saved);
-                continue;
-            }
-            match self.account_for(p, saved.clone()) {
-                Ok(a) => {
-                    *self.account_slot(p).write().await = Some(a);
-                    self.tell_account(p, AccountState::On { name: saved.name.clone(), avatar: saved.avatar.clone(), moomu: false }, &saved);
-                }
-                Err(e) => self.tell_account(p, AccountState::Failed(e), &saved),
-            }
+            self.tell_account(p, AccountState::Off, &Tokens::default());
         }
     }
 
@@ -246,8 +204,8 @@ impl Backend {
     }
 
     /// Moomu says `key` (kick, youtube, twitch) was linked, unlinked or switched on or off on
-    /// moomu.live: Settings and the chats follow at once. A sign-in made on this computer stays, and a platform signed out
-    /// here stays signed out until the next launch.
+    /// moomu.live: Settings and the chats follow at once. A platform signed out here stays signed
+    /// out until the next launch.
     pub(super) async fn platform_changed(&self, key: &str, linked: bool) {
         if key == "twitch" {
             return self.twitch_changed(linked).await;
@@ -259,10 +217,6 @@ impl Backend {
             return self.drop_lent(p).await;
         }
         if self.unlent(p).load(Ordering::Relaxed) {
-            return;
-        }
-        let own = self.account_slot(p).read().await.as_ref().is_some_and(|a| !a.is_lent());
-        if own {
             return;
         }
         match self.lend_platform(p).await {
@@ -313,22 +267,7 @@ impl Backend {
             self.tell_account(p, AccountState::Off, &Tokens::default());
             return self.note(format!("{} stays linked on Moomu. To unlink it, use the Platforms page on moomu.live.", p.name()), false);
         }
-        match p {
-            Platform::Kick => self.kick_chats.lock().await.clear(),
-            _ => self.yt_chats.lock().await.clear(),
-        }
-        let acct = self.account_slot(p).write().await.take();
-        let t = match &acct {
-            Some(a) => a.tokens().await,
-            None => secrets::load_platform(service(p)).ok().flatten().unwrap_or_default(),
-        };
-        if let Some(a) = acct {
-            oauth::revoke(a.http(), provider(p), &t).await;
-        }
-        if let Err(e) = secrets::clear_platform(service(p), Some(&t)) {
-            self.note(e, true);
-        }
-        self.tell_account(p, AccountState::Off, &t);
+        self.tell_account(p, AccountState::Off, &Tokens::default());
     }
 
     pub(super) async fn clear_platform_chats(&self) {

@@ -20,7 +20,6 @@ use tokio_util::sync::CancellationToken;
 pub static PROVIDER: Provider = Provider {
     name: "YouTube",
     token_url: "https://oauth2.googleapis.com/token",
-    revoke_url: Some("https://oauth2.googleapis.com/revoke"),
 };
 
 const API: &str = "https://www.googleapis.com/youtube/v3";
