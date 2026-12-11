@@ -9,6 +9,9 @@ pub struct User {
     pub user_id: String,
     /// Moomu keeps this sign-in.
     pub moomu: bool,
+    /// Your own tab: your Twitch login, or your Kick or YouTube chat's key when the channel
+    /// has no Twitch. Empty when none of them is linked.
+    pub home: String,
 }
 
 /// What Twitch says about a chatter, for their card.

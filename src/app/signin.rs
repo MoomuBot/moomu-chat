@@ -1,4 +1,4 @@
-//! Sign-in: through Moomu, which keeps Twitch, Kick and YouTube signed in for Moomu Chat and
+//! Sign-in: through Moomu, which keeps Kick, Twitch and YouTube signed in for Moomu Chat and
 //! Moomu Control. Nothing else to set up.
 
 use super::widgets::{self, Tone};
@@ -24,7 +24,7 @@ impl App {
         let para = |text: &str, font: egui::FontId, color: Color32| widgets::wrapped(&painter, text, font, color, w, 8);
         let title = para("Sign in to Moomu Chat", head_m(24.0), c.ink);
         let lede = para(
-            "Your Twitch, Kick and YouTube chats in one window. Sign in once and Moomu keeps every platform signed in for Moomu Chat and Moomu Control.",
+            "Your Kick, Twitch and YouTube chats in one window. Sign in once and Moomu keeps every platform signed in for Moomu Chat and Moomu Control.",
             theme::text(14.0),
             c.muted,
         );
@@ -44,7 +44,7 @@ impl App {
         let line = match &step {
             Step::Allow(_) => Some(para("One step left: allow Moomu on Twitch. Moomu Chat carries on by itself once you do.", theme::text(14.0), c.ink)),
             Step::Code(_) => Some(para("Approve this code on the Moomu page that opened.", theme::text(14.0), c.ink)),
-            Step::Done(name) => Some(para(&format!("Signed in to Moomu as {name}. Getting your Twitch sign-in from Moomu."), theme::text(14.0), c.ink)),
+            Step::Done(name) => Some(para(&format!("Signed in to Moomu as {name}. Getting your platforms from Moomu."), theme::text(14.0), c.ink)),
             Step::Key(Some(why)) => Some(para(why, theme::text(14.0), c.danger)),
             Step::Key(None) => None,
         };

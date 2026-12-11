@@ -1,5 +1,5 @@
 //! The Moomu sign-in and its live feed, which brings your own Kick chat into Moomu Chat: into
-//! your Twitch tab when your chats are joined there, and into your own Kick tab when it's open.
+//! your own tab when your chats are joined there, and into your own Kick tab when it's open.
 
 use super::Backend;
 use crate::moomu::{self, Broker, Feed, LendError, MeError};
@@ -199,6 +199,7 @@ impl Backend {
                     *self.twitch.write().await = Some(c);
                     self.start_chat().await;
                 }
+                Err(LendError::Needs { code, .. }) if code == "not_linked" => return self.start_without_twitch().await,
                 Err(LendError::Needs { .. }) => {
                     let b = Arc::clone(self);
                     tokio::spawn(async move { b.wait_for_allow().await });

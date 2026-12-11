@@ -979,6 +979,10 @@ pub struct App {
     link_hover: Option<(String, f64)>,
     composer: String,
     reply: Option<(String, String)>,
+    /// Where messages from your own tab go, as picked in the chat box: every platform in it
+    /// (`Some(None)`) or one. `None` until picked, which follows "Send to every platform".
+    send_pick: Option<Option<crate::platform::Platform>>,
+    send_menu: bool,
     sent: Vec<String>,
     sent_at: Option<usize>,
     completion: Option<composer::Completion>,
@@ -1127,6 +1131,8 @@ impl App {
             checked_at: None,
             pinned,
             focus_composer: false,
+            send_pick: None,
+            send_menu: false,
             shown_settings: None,
             shown_dark: None,
             avatars: HashMap::new(),
@@ -1229,9 +1235,11 @@ impl App {
         while let Ok(ev) = self.rx.try_recv() {
             match ev {
                 Event::SignedIn(user) => {
-                    let (b, login) = (self.backend.clone(), user.login.clone());
-                    self.spawn(async move { b.load_profile(String::new(), login).await });
-                    let channels = rooms::saved_channels(&user.login);
+                    if !user.login.is_empty() {
+                        let (b, login) = (self.backend.clone(), user.login.clone());
+                        self.spawn(async move { b.load_profile(String::new(), login).await });
+                    }
+                    let channels = rooms::saved_channels(&user.home);
                     self.me = Some(user);
                     self.me_profile = None;
                     self.screen = Screen::Chat;

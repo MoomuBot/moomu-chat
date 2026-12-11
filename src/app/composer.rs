@@ -1,11 +1,12 @@
-//! The chat box: reply bar, the field with its emote key, Tab completion, sent history, the
-//! list of emotes or chat bot commands that opens while one is typed, and the emote picker
-//! that opens over chat.
+//! The chat box: reply bar, the field with its platform and emote keys, Tab completion, sent
+//! history, the list of emotes or chat bot commands that opens while one is typed, and the
+//! emote picker that opens over chat.
 
 use super::widgets::{self, Tone};
 use super::*;
 use crate::backend::PickEmote;
 use crate::commands::{self, Level};
+use crate::platform::Platform;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -274,13 +275,162 @@ fn group_name(g: emojis::Group) -> &'static str {
     }
 }
 
+fn platform_max_len(p: Platform) -> usize {
+    match p {
+        Platform::YouTube => crate::youtube::MAX_LEN,
+        Platform::Kick => crate::kick::MAX_LEN,
+        Platform::Twitch => 500,
+    }
+}
+
 impl App {
-    /// The longest message the open tab's platform takes.
+    /// The longest message every platform it goes to takes.
     fn max_len(&self) -> usize {
-        match crate::platform::Platform::of(&self.room().login) {
-            crate::platform::Platform::YouTube => crate::youtube::MAX_LEN,
-            crate::platform::Platform::Kick => crate::kick::MAX_LEN,
-            crate::platform::Platform::Twitch => 500,
+        let targets = self.send_targets();
+        match self.send_to(&targets) {
+            Some(p) => platform_max_len(p),
+            None => targets.iter().map(|p| platform_max_len(*p)).min().unwrap_or_else(|| platform_max_len(Platform::of(&self.room().login))),
+        }
+    }
+
+    /// The platforms a message from the open tab can go to: your own tab's platform and the
+    /// chats joined into it, in the same order as everywhere else. One or none elsewhere.
+    pub(super) fn send_targets(&self) -> Vec<Platform> {
+        let Some(room) = self.rooms.get(self.active) else { return Vec::new() };
+        let home = self.me.as_ref().map(|m| m.home.as_str()).unwrap_or_default();
+        if home.is_empty() || room.login != home {
+            return vec![Platform::of(&room.login)];
+        }
+        let own = Platform::of(home);
+        let merged = crate::settings::get().merge_own;
+        let linked = |p: &Platform| self.accounts.get(p).is_some_and(|a| matches!(a.state, crate::ui_events::AccountState::On { .. }));
+        [Platform::Kick, Platform::Twitch, Platform::YouTube].into_iter().filter(|p| *p == own || (merged && linked(p))).collect()
+    }
+
+    /// Where the next message goes: every platform in `targets` (None) or just one.
+    pub(super) fn send_to(&self, targets: &[Platform]) -> Option<Platform> {
+        if targets.len() < 2 {
+            return None;
+        }
+        match self.send_pick {
+            Some(pick) if pick.is_none_or(|p| targets.contains(&p)) => pick,
+            _ if crate::settings::get().send_everywhere => None,
+            _ => Some(Platform::of(&self.room().login)),
+        }
+    }
+
+    /// Small platform tiles, overlapping when there are several, centred on `at`.
+    fn paint_targets(painter: &egui::Painter, at: Pos2, list: &[Platform], size: f32, edge: Color32) {
+        let step = size * 0.5;
+        let w = size + step * list.len().saturating_sub(1) as f32;
+        let mut x = at.x - w / 2.0;
+        for p in list {
+            let r = Rect::from_min_size(pos2(x, at.y - size / 2.0), vec2(size, size));
+            let Some((icon, hue)) = crate::platform::parse_mark(&p.mark().src).map(|(i, h)| (i.to_string(), h.to_string())) else { continue };
+            let (fill, ink) = super::mark_colors(&hue);
+            if list.len() > 1 {
+                painter.rect_filled(r.expand(1.5), 5.5, edge);
+            }
+            painter.rect_filled(r, 4.0, fill);
+            icons::paint(painter, &icon, r.center(), size * 0.75, ink);
+            x += step;
+        }
+    }
+
+    /// The key at the start of the chat box in your own tab: where the message goes, and a
+    /// menu to send it everywhere or on one platform. Returns how much of the field it takes.
+    fn send_key(&mut self, ui: &mut egui::Ui, field: Rect, fill_under: Color32, offline: bool) -> f32 {
+        let targets = self.send_targets();
+        if targets.len() < 2 {
+            self.send_menu = false;
+            return 0.0;
+        }
+        let ctx = ui.ctx().clone();
+        let c = p();
+        let to = self.send_to(&targets);
+        let key = Rect::from_min_size(field.min, vec2(KEY, KEY));
+        let fill_rect = key.shrink(4.0);
+        let id = Id::unique("send-to");
+        let resp = ui.interact(key, id, if offline { Sense::hover() } else { Sense::click() });
+        let t = hover_t(&ctx, id.with("h"), resp.hovered());
+        let fill = if self.send_menu {
+            c.barh
+        } else if resp.is_pointer_button_down_on() {
+            c.barp
+        } else {
+            mix(Color32::TRANSPARENT, c.bar, t)
+        };
+        ui.painter().rect_filled(fill_rect, R_SM, fill);
+        // The ring between overlapping tiles takes the colour behind them.
+        let edge = if self.send_menu { c.barh } else { fill_under };
+        match to {
+            Some(p) => Self::paint_targets(ui.painter(), fill_rect.center(), &[p], 20.0, edge),
+            None => Self::paint_targets(ui.painter(), fill_rect.center(), &targets, 16.0, edge),
+        }
+        widgets::focus_ring(ui, fill_rect, &resp, R_SM);
+        let tip = match to {
+            Some(p) => format!("Sending on {} only", p.name()),
+            None => "Sending on every platform here".to_string(),
+        };
+        widgets::tip(&ctx, &resp, &tip);
+        if resp.hovered() && !offline {
+            ctx.set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if resp.clicked() {
+            self.send_menu = !self.send_menu;
+            self.picker.open = false;
+            self.focus_composer = true;
+        }
+        if self.send_menu && !offline {
+            self.send_menu_ui(&ctx, key, &targets, to);
+        } else {
+            self.send_menu = false;
+        }
+        KEY
+    }
+
+    /// The menu over the platform key: every platform, then each one.
+    fn send_menu_ui(&mut self, ctx: &egui::Context, key: Rect, targets: &[Platform], to: Option<Platform>) {
+        let c = p();
+        let w = 224.0;
+        let mut picked: Option<Option<Platform>> = None;
+        let mut choices: Vec<Option<Platform>> = vec![None];
+        choices.extend(targets.iter().copied().map(Some));
+        let area = egui::Area::new(Id::unique("send-menu"))
+            .order(Order::Foreground)
+            .pivot(Align2::LEFT_BOTTOM)
+            .fixed_pos(pos2(key.left(), key.top() - 4.0))
+            .show(ctx, |ui| {
+                widgets::float_frame(4).show(ui, |ui| {
+                    ui.set_width(w - 8.0);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for choice in &choices {
+                        let label = match choice {
+                            None => "Every platform".to_string(),
+                            Some(p) => format!("{} only", p.name()),
+                        };
+                        let r = widgets::menu_row(ui, None, &label, false, true);
+                        let at = pos2(r.rect.left() + 12.0 + 8.0, r.rect.center().y);
+                        match choice {
+                            None => Self::paint_targets(ui.painter(), at, targets, 12.0, c.raised),
+                            Some(p) => Self::paint_targets(ui.painter(), at, &[*p], 16.0, c.raised),
+                        }
+                        if *choice == to {
+                            icons::paint(ui.painter(), "check", pos2(r.rect.right() - 12.0 - 8.0, r.rect.center().y), 16.0, c.ink);
+                        }
+                        if r.clicked() {
+                            picked = Some(*choice);
+                        }
+                    }
+                });
+            });
+        if let Some(pick) = picked {
+            self.send_pick = Some(pick);
+        }
+        let outside = ctx.input(|inp| inp.pointer.any_pressed() && inp.pointer.interact_pos().is_some_and(|pt| !area.response.rect.contains(pt) && !key.contains(pt)));
+        if picked.is_some() || outside || ctx.input_mut(|inp| inp.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.send_menu = false;
+            self.focus_composer = true;
         }
     }
 }
@@ -361,7 +511,8 @@ impl App {
     pub(super) fn composer(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let ctx = ui.ctx().clone();
         let c = p();
-        let offline = matches!(self.problem, Some((Problem::Offline, _)));
+        // Twitch's chat dropping holds up Twitch tabs only; Kick and YouTube carry on.
+        let offline = matches!(self.problem, Some((Problem::Offline, _))) && Platform::of(&self.room().login) == Platform::Twitch;
         let mut inner = Rect::from_min_max(pos2(rect.left() + 16.0, rect.top() + 8.0), pos2(rect.right() - 16.0, rect.bottom() - 16.0));
         if let Some((_, name)) = self.reply.clone() {
             let bar = Rect::from_min_size(inner.min, vec2(inner.width(), KEY));
@@ -454,9 +605,21 @@ impl App {
         let mut submit = false;
         let before = self.composer.clone();
         let before_state = egui::TextEdit::load_state(&ctx, id);
-        let edit_rect = Rect::from_min_max(field_rect.min, pos2(text_right, field_rect.bottom()));
         // Width of each emote in the box, by its placeholder.
         let widths = self.inline_widths();
+        let targets = self.send_targets();
+        let hint = match self.send_to(&targets) {
+            _ if offline => "Sending waits for Twitch".to_string(),
+            Some(p) => format!("Send on {}", p.name()),
+            None => "Send a message".to_string(),
+        };
+        let under = if offline {
+            c.sunk
+        } else if focused {
+            c.raised
+        } else {
+            c.paper
+        };
         {
             let painter = ui.painter().clone();
             if offline {
@@ -472,6 +635,8 @@ impl App {
                 painter.rect_filled(field_rect, R_SM, c.paper);
                 painter.rect_stroke(field_rect, R_SM, Stroke::new(1.0, c.edge), egui::StrokeKind::Inside);
             }
+            let lead = self.send_key(ui, field_rect, under, offline);
+            let edit_rect = Rect::from_min_max(pos2(field_rect.left() + (lead - 8.0).max(0.0), field_rect.top()), pos2(text_right, field_rect.bottom()));
             let te = Rect::from_min_max(pos2(edit_rect.left() + 16.0, edit_rect.top()), pos2(edit_rect.right() - 8.0, edit_rect.bottom()));
             let font = theme::text(14.0);
             let ink = c.ink;
@@ -492,7 +657,7 @@ impl App {
                             .id(id)
                             .event_filter(keys)
                             .frame(egui::Frame::NONE)
-                            .hint_text(egui::RichText::new(if offline { "Sending waits for Twitch" } else { "Send a message" }).color(c.muted))
+                            .hint_text(egui::RichText::new(hint.as_str()).color(c.muted))
                             .font(theme::text(14.0))
                             .text_color(c.ink)
                             .desired_width(te.width())
@@ -998,8 +1163,14 @@ impl App {
             self.suggest.close();
             self.suggest.closed_at = None;
             let reply = self.reply.take();
+            let targets = self.send_targets();
+            // Elsewhere than your own tab there is one platform, and the setting decides.
+            let to = match targets.len() {
+                0 | 1 => targets.first().copied().filter(|_| !crate::settings::get().send_everywhere),
+                _ => self.send_to(&targets),
+            };
             let (b, ch) = (self.backend.clone(), self.room().login.clone());
-            self.act(async move { b.send_chat(ch, text, reply).await });
+            self.act(async move { b.send_chat(ch, text, reply, to).await });
         }
     }
 
