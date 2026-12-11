@@ -27,6 +27,9 @@ const BATCH_EVERY: Duration = Duration::from_millis(50);
 /// More than this in one batch and only the newest are kept: the window shows 600 at most.
 const BATCH_MAX: usize = 600;
 
+/// A Shared Chat channel's badges with the global ones, by "set/version".
+pub type RoomBadges = Arc<HashMap<String, Badge>>;
+
 /// What the rest of the app needs from a running chat.
 pub struct Shared {
     pub channel_login: String,
@@ -41,7 +44,7 @@ pub struct Shared {
     pub global_badges: RwLock<HashMap<String, Badge>>,
     /// Shared Chat: each other channel's badges (with the global ones), by channel id. `None`
     /// while they could not be fetched, with when that was last tried.
-    pub room_badges: Mutex<HashMap<String, (Option<Arc<HashMap<String, Badge>>>, Instant)>>,
+    pub room_badges: Mutex<HashMap<String, (Option<RoomBadges>, Instant)>>,
     /// Shared Chat channels by id, to say where a message came from.
     pub rooms: RwLock<HashMap<String, String>>,
     /// EventSub delivers channel point redemptions, so chat leaves their messages to it.
