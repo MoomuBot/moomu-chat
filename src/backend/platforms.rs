@@ -580,6 +580,16 @@ impl Backend {
             let v = serde_json::json!({"message_id": "k1", "content": "hey from Kick [emote:37226:KEKW]", "created_at": chrono::Utc::now().to_rfc3339(),
                 "sender": {"user_id": 9, "username": "KickViewer", "identity": {"username_color": "#53FC18", "badges": [{"type": "subscriber", "text": "Subscriber", "count": 3}]}}});
             batch.extend(kick::webhook("chat.message.sent", &v, "haruxee"));
+            // A few of Kick's other badges, as kick.com draws them.
+            let more = [
+                ("k2", 10, "KickMod", "#4FC3F7", "chat rules are in the about panel", serde_json::json!([{"type": "moderator", "text": "Moderator"}, {"type": "og", "text": "OG"}, {"type": "sub_gifter", "text": "Sub Gifter", "count": 120}])),
+                ("k3", 11, "KickVip", "#FFC900", "gg that round was clean", serde_json::json!([{"type": "vip", "text": "VIP"}, {"type": "founder", "text": "Founder", "count": 14}, {"type": "verified", "text": "Verified"}])),
+            ];
+            for (id, uid, name, color, text, badges) in more {
+                let v = serde_json::json!({"message_id": id, "content": text, "created_at": chrono::Utc::now().to_rfc3339(),
+                    "sender": {"user_id": uid, "username": name, "identity": {"username_color": color, "badges": badges}}});
+                batch.extend(kick::webhook("chat.message.sent", &v, "haruxee"));
+            }
         }
         say(batch);
     }

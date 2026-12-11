@@ -6,7 +6,7 @@ Twitch, Kick and YouTube chat as its own desktop app, in Moomu's look. Fully nat
 
 - Any number of Twitch chats in tabs: your own and any other channel, whether or not you moderate there. Join with + or Ctrl+T, switch with Ctrl+Tab or Ctrl+1 to 9, reorder or leave from a tab's right-click menu. The tabs come back on the next launch, and a dot marks unread lines (red when someone mentions you).
 - Reads each chat over Twitch IRC (`wss://irc-ws.chat.twitch.tv`), with the last 150 messages from [recent-messages.robotty.de](https://recent-messages.robotty.de) so it is never empty on open.
-- Emotes from Twitch, 7TV, BTTV and FFZ, including animated and zero width ones. Twitch badges come from Helix.
+- Emotes from Twitch, 7TV, BTTV and FFZ, including animated and zero width ones. Twitch badges come from Helix; Kick lines carry Kick's own badges (moderator, VIP, OG, founder, sub gifter and the rest), built into the app since Kick has no badge API.
 - Highlights drawn as Twitch does: the row tinted, a colored edge, and a label in the same color (Mentions you, Replying to you, First message, First this stream, Hype Chat, Suspicious, Restricted).
 - Live channel events above your own channel's chat, from Twitch EventSub: hype trains (regular, Golden Kappa, Treasure, Mythic and shared trains, with level, progress, time left and top contributors), polls, predictions (with lock, winner and refunds), and Shared Chat (which channels are in it, and a tag on messages from the other channels). Whatever is running when the app opens shows straight away.
 - Announcements in their color, raids, subs and gifts as cards in chat, and Hype Chat amounts on paid messages.

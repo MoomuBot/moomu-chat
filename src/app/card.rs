@@ -353,7 +353,10 @@ impl App {
         let room = &self.rooms[ri];
         let login = card.login.clone();
         let latest = room.rows.iter().chain(room.held.iter()).chain(card.rows.iter()).rev().find_map(|r| match &r.ev {
-            ChatEvent::Msg { login: l, name, color, badges, .. } if *l == login => Some((name.clone(), color.clone(), badges.clone())),
+            // The card already says which platform they're on, so the platform mark stays off it.
+            ChatEvent::Msg { login: l, name, color, badges, .. } if *l == login => {
+                Some((name.clone(), color.clone(), badges.iter().filter(|b| b.set != "platform").cloned().collect::<Vec<_>>()))
+            }
             _ => None,
         });
         let seen = latest.is_some();

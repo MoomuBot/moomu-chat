@@ -11,6 +11,7 @@ mod icons;
 mod images;
 mod irc;
 mod kick;
+mod kick_badges;
 mod legacy;
 mod lines;
 mod links;
