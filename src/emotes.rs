@@ -175,46 +175,106 @@ pub async fn load_emotes(http: &reqwest::Client, channel_id: &str) -> HashMap<St
     map
 }
 
-/// Global and channel badges by "set/version". Channel badges replace global ones.
-pub async fn load_badges(client: &TwitchClient, channel_id: &str) -> HashMap<String, Badge> {
-    let q = [("broadcaster_id", channel_id.to_string())];
-    let (global, channel) = tokio::join!(client.helix(Method::GET, "/chat/badges/global", &[], None), client.helix(Method::GET, "/chat/badges", &q, None),);
+/// One badge list from Helix (`/chat/badges/global`, or `/chat/badges` for a channel) by
+/// "set/version".
+pub async fn fetch_badges(client: &TwitchClient, channel_id: Option<&str>) -> crate::twitch::Result<HashMap<String, Badge>> {
+    let v = match channel_id {
+        Some(id) => client.helix(Method::GET, "/chat/badges", &[("broadcaster_id", id.to_string())], None).await?,
+        None => client.helix(Method::GET, "/chat/badges/global", &[], None).await?,
+    };
+    Ok(read_badges(&v))
+}
+
+fn read_badges(v: &Value) -> HashMap<String, Badge> {
     let mut map = HashMap::new();
-    for r in [global, channel] {
-        let v = match r {
-            Ok(v) => v,
-            Err(e) => {
-                log::warn!("badges: {e}");
+    for set in v["data"].as_array().into_iter().flatten() {
+        let set_id = set["set_id"].as_str().unwrap_or_default();
+        for ver in set["versions"].as_array().into_iter().flatten() {
+            let (Some(id), Some(one)) = (ver["id"].as_str(), ver["image_url_1x"].as_str()) else {
                 continue;
-            }
-        };
-        for set in v["data"].as_array().into_iter().flatten() {
-            let set_id = set["set_id"].as_str().unwrap_or_default();
-            for ver in set["versions"].as_array().into_iter().flatten() {
-                let (Some(id), Some(one)) = (ver["id"].as_str(), ver["image_url_1x"].as_str()) else {
-                    continue;
-                };
-                map.insert(
-                    format!("{set_id}/{id}"),
-                    Badge {
-                        set: set_id.to_string(),
-                        src: one.to_string(),
-                        srcset: ver["image_url_2x"].as_str().map(|u| format!("{u} 2x")).unwrap_or_default(),
-                        title: ver["title"].as_str().unwrap_or(set_id).to_string(),
-                        version: id.to_string(),
-                        months: None,
-                    },
-                );
-            }
+            };
+            map.insert(
+                format!("{set_id}/{id}"),
+                Badge {
+                    set: set_id.to_string(),
+                    src: one.to_string(),
+                    srcset: ver["image_url_2x"].as_str().map(|u| format!("{u} 2x")).unwrap_or_default(),
+                    title: ver["title"].as_str().unwrap_or(set_id).to_string(),
+                    version: id.to_string(),
+                    months: None,
+                },
+            );
         }
     }
     map
+}
+
+/// Twitch's badges, global and one channel's, kept apart so a list that failed to load can be
+/// fetched again on its own.
+#[derive(Default)]
+pub struct BadgeSets {
+    pub global: Option<HashMap<String, Badge>>,
+    pub channel: Option<HashMap<String, Badge>>,
+}
+
+impl BadgeSets {
+    pub fn complete(&self) -> bool {
+        self.global.is_some() && self.channel.is_some()
+    }
+
+    /// Fetches whichever list is still missing. Says whether both are in.
+    pub async fn fill(&mut self, client: &TwitchClient, channel_id: &str) -> bool {
+        let (global, channel) = tokio::join!(
+            async {
+                match self.global {
+                    Some(_) => None,
+                    None => Some(fetch_badges(client, None).await),
+                }
+            },
+            async {
+                match self.channel {
+                    Some(_) => None,
+                    None => Some(fetch_badges(client, Some(channel_id)).await),
+                }
+            },
+        );
+        for (r, slot, what) in [(global, &mut self.global, "global"), (channel, &mut self.channel, "channel")] {
+            match r {
+                Some(Ok(m)) => *slot = Some(m),
+                Some(Err(e)) => log::warn!("{what} badges: {e}"),
+                None => {}
+            }
+        }
+        self.complete()
+    }
+
+    /// Everything loaded so far by "set/version". Channel badges replace global ones.
+    pub fn merged(&self) -> HashMap<String, Badge> {
+        let mut map = self.global.clone().unwrap_or_default();
+        map.extend(self.channel.clone().unwrap_or_default());
+        map
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn channel_badges_replace_global_ones() {
+        let list = |title: &str| {
+            json!({"data": [{"set_id": "subscriber", "versions": [{"id": "0", "title": title, "image_url_1x": format!("https://b/{title}/1"), "image_url_2x": "https://b/2"}]}]})
+        };
+        let mut sets = BadgeSets { global: Some(read_badges(&list("Global"))), channel: None };
+        assert!(!sets.complete());
+        assert_eq!(sets.merged()["subscriber/0"].title, "Global");
+        sets.channel = Some(read_badges(&list("Channel")));
+        assert!(sets.complete());
+        let all = sets.merged();
+        assert_eq!(all["subscriber/0"].title, "Channel");
+        assert_eq!(all["subscriber/0"].srcset, "https://b/2 2x");
+    }
 
     #[test]
     fn reads_each_service() {

@@ -15,7 +15,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_util::sync::CancellationToken;
@@ -37,6 +37,11 @@ pub struct Shared {
     pub users: Mutex<HashMap<String, (String, String)>>,
     pub emotes: RwLock<HashMap<String, Emote>>,
     pub badges: RwLock<HashMap<String, Badge>>,
+    /// Twitch's global badges alone, for Shared Chat channels whose own badges aren't in.
+    pub global_badges: RwLock<HashMap<String, Badge>>,
+    /// Shared Chat: each other channel's badges (with the global ones), by channel id. `None`
+    /// while they could not be fetched, with when that was last tried.
+    pub room_badges: Mutex<HashMap<String, (Option<Arc<HashMap<String, Badge>>>, Instant)>>,
     /// Shared Chat channels by id, to say where a message came from.
     pub rooms: RwLock<HashMap<String, String>>,
     /// EventSub delivers channel point redemptions, so chat leaves their messages to it.
@@ -87,6 +92,8 @@ pub fn start(notify: Notify, client: Arc<TwitchClient>, t: Target) -> Session {
         users: Mutex::new(HashMap::new()),
         emotes: RwLock::new(HashMap::new()),
         badges: RwLock::new(HashMap::new()),
+        global_badges: RwLock::new(HashMap::new()),
+        room_badges: Mutex::new(HashMap::new()),
         rooms: RwLock::new(HashMap::new()),
         redemptions: AtomicBool::new(false),
         moderator: AtomicBool::new(false),
@@ -134,12 +141,25 @@ async fn run(notify: Notify, client: Arc<TwitchClient>, shared: Arc<Shared>, tx:
         Ok(h) => h,
         Err(e) => return sys(&tx, format!("Could not start chat: {e}")),
     };
-    let (emotes, badges) = tokio::join!(emotes::load_emotes(&http, &shared.channel_id), emotes::load_badges(&client, &shared.channel_id),);
+    let mut sets = emotes::BadgeSets::default();
+    let (emotes, _) = tokio::join!(emotes::load_emotes(&http, &shared.channel_id), async {
+        // A badge list that fails to load (a token being renewed, a moment offline) is tried
+        // again before chat starts, so lines don't come in without their badges.
+        for wait in BADGE_RETRIES {
+            tokio::time::sleep(wait).await;
+            if sets.fill(&client, &shared.channel_id).await {
+                break;
+            }
+        }
+    });
     *shared.emotes.write().unwrap_or_else(|e| e.into_inner()) = emotes;
-    *shared.badges.write().unwrap_or_else(|e| e.into_inner()) = badges;
+    store_badges(&shared, &sets);
+    if !sets.complete() {
+        tokio::spawn(keep_loading_badges(client.clone(), shared.clone(), sets, cancel.clone()));
+    }
     notify(Ui::ChatReady { channel: shared.channel_login.clone() });
 
-    load_history(&http, &shared, &tx).await;
+    load_history(&http, &client, &shared, &tx).await;
 
     let mut backoff = Duration::from_secs(1);
     let mut auth_fails = 0u32;
@@ -189,6 +209,62 @@ async fn run(notify: Notify, client: Arc<TwitchClient>, shared: Arc<Shared>, tx:
         }
         backoff = (backoff * 2).min(Duration::from_secs(30));
     }
+}
+
+/// Waits before each try at loading the badges as chat starts.
+const BADGE_RETRIES: [Duration; 3] = [Duration::ZERO, Duration::from_secs(1), Duration::from_secs(3)];
+/// A Shared Chat channel's badges that could not be fetched are tried again after this.
+const ROOM_BADGES_AGAIN: Duration = Duration::from_secs(60);
+
+fn store_badges(shared: &Shared, sets: &emotes::BadgeSets) {
+    *shared.badges.write().unwrap_or_else(|e| e.into_inner()) = sets.merged();
+    *shared.global_badges.write().unwrap_or_else(|e| e.into_inner()) = sets.global.clone().unwrap_or_default();
+}
+
+/// Keeps fetching the badge lists that still failed when chat started, less often each time,
+/// until they're in. Lines from then on carry them.
+async fn keep_loading_badges(client: Arc<TwitchClient>, shared: Arc<Shared>, mut sets: emotes::BadgeSets, cancel: CancellationToken) {
+    let mut wait = Duration::from_secs(10);
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => return,
+            _ = tokio::time::sleep(wait) => {}
+        }
+        let done = sets.fill(&client, &shared.channel_id).await;
+        store_badges(&shared, &sets);
+        if done {
+            log::info!("badges for {} loaded on a later try", shared.channel_login);
+            return;
+        }
+        wait = (wait * 2).min(Duration::from_secs(5 * 60));
+    }
+}
+
+/// Shared Chat: makes sure the badges of the channel a message was sent in are at hand, so the
+/// line shows the badges the chatter has there, as Twitch's own chat does.
+async fn room_badges(client: &TwitchClient, shared: &Shared, m: &Message) {
+    let room = m.tag("source-room-id");
+    if room.is_empty() || room == m.tag("room-id") || room == shared.channel_id || m.tag("source-badges").is_empty() {
+        return;
+    }
+    if let Some((got, at)) = shared.room_badges.lock().unwrap_or_else(|e| e.into_inner()).get(room) {
+        if got.is_some() || at.elapsed() < ROOM_BADGES_AGAIN {
+            return;
+        }
+    }
+    let got = match tokio::time::timeout(Duration::from_secs(5), emotes::fetch_badges(client, Some(room))).await {
+        Ok(Ok(own)) => {
+            let mut map = shared.global_badges.read().unwrap_or_else(|e| e.into_inner()).clone();
+            map.extend(own);
+            Some(Arc::new(map))
+        }
+        Ok(Err(e)) => {
+            log::warn!("Shared Chat badges for {room}: {e}");
+            None
+        }
+        Err(_) => None,
+    };
+    shared.room_badges.lock().unwrap_or_else(|e| e.into_inner()).insert(room.to_string(), (got, Instant::now()));
 }
 
 enum Outcome {
@@ -254,7 +330,10 @@ async fn connect_once(notify: &Notify, client: &TwitchClient, shared: &Shared, t
                     }
                     *was_joined = true;
                 }
-                _ => handle(&m, false, shared, tx),
+                _ => {
+                    room_badges(client, shared, &m).await;
+                    handle(&m, false, shared, tx)
+                }
             }
         }
     }
@@ -271,7 +350,7 @@ fn is_auth_failure(text: &str) -> bool {
     t.contains("authentication failed") || t.contains("improperly formatted auth")
 }
 
-async fn load_history(http: &reqwest::Client, shared: &Shared, tx: &Tx) {
+async fn load_history(http: &reqwest::Client, client: &TwitchClient, shared: &Shared, tx: &Tx) {
     let prefs = crate::settings::get();
     if !prefs.load_history {
         return;
@@ -285,6 +364,7 @@ async fn load_history(http: &reqwest::Client, shared: &Shared, tx: &Tx) {
     for line in &lines {
         if let Some(m) = irc::parse(line) {
             if matches!(m.command.as_str(), "PRIVMSG" | "USERNOTICE" | "CLEARCHAT" | "CLEARMSG") {
+                room_badges(client, shared, &m).await;
                 handle(&m, true, shared, tx);
             }
         }
@@ -323,8 +403,14 @@ fn handle(m: &Message, old: bool, shared: &Shared, tx: &Tx) {
                 &shared.emotes.read().unwrap_or_else(|e| e.into_inner()),
                 &shared.badges.read().unwrap_or_else(|e| e.into_inner()),
             );
-            // Shared Chat: name the channel a message came from instead of its id.
-            if let ChatEvent::Msg { source: Some(src), .. } = &mut ev {
+            // Shared Chat: name the channel a message came from instead of its id, and show the
+            // badges the chatter has in that channel.
+            if let ChatEvent::Msg { source: Some(src), badges, .. } = &mut ev {
+                if !m.tag("source-badges").is_empty() {
+                    let room = shared.room_badges.lock().unwrap_or_else(|e| e.into_inner()).get(src.as_str()).and_then(|r| r.0.clone());
+                    let all = room.unwrap_or_else(|| Arc::new(shared.global_badges.read().unwrap_or_else(|e| e.into_inner()).clone()));
+                    *badges = lines::badges(m.tag("source-badges"), m.tag("source-badge-info"), &all);
+                }
                 *src = shared.rooms.read().unwrap_or_else(|e| e.into_inner()).get(src.as_str()).cloned().unwrap_or_else(|| "Shared Chat".into());
             }
             ev

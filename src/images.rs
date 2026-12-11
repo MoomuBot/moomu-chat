@@ -55,7 +55,26 @@ impl Anim {
 enum Slot {
     Loading,
     Failed,
+    /// A download that failed `tries` times, last at `at`: asked for again after a wait, so a
+    /// moment offline or a slow server doesn't leave a badge or emote blank for good.
+    Retry {
+        at: std::time::Instant,
+        tries: u8,
+    },
     Ready(Arc<Anim>),
+}
+
+/// How long to wait before fetching an image again after each failed try. After the last, it
+/// stays blank.
+const RETRY_AFTER: [std::time::Duration; 3] = [std::time::Duration::from_secs(3), std::time::Duration::from_secs(20), std::time::Duration::from_secs(120)];
+
+/// What an image download came to.
+enum Got {
+    Bytes(Vec<u8>),
+    /// Worth asking again: a network error, a timeout, a busy or failing server.
+    Again,
+    /// The server says it isn't there; asking again won't change that.
+    Gone,
 }
 
 #[derive(Clone)]
@@ -153,14 +172,16 @@ impl Images {
         }
     }
 
-    /// The image if it is ready; starts fetching it the first time it is asked for.
+    /// The image if it is ready; starts fetching it the first time it is asked for, and again a
+    /// while after a download failed.
     pub fn get(&self, url: &str) -> Option<Arc<Anim>> {
         let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
-        match map.get(url) {
+        let tries = match map.get(url) {
             Some(Slot::Ready(a)) => return Some(a.clone()),
+            Some(Slot::Retry { at, tries }) if at.elapsed() >= RETRY_AFTER[(*tries as usize - 1).min(RETRY_AFTER.len() - 1)] => *tries,
             Some(_) => return None,
-            None => {}
-        }
+            None => 0,
+        };
         map.insert(url.to_string(), Slot::Loading);
         drop(map);
         let this = self.clone();
@@ -178,19 +199,29 @@ impl Images {
             return None;
         }
         self.rt.spawn(async move {
-            let bytes = match this.http.get(&url).send().await {
-                Ok(r) if r.status().is_success() => r.bytes().await.ok(),
-                _ => None,
+            let got = match this.http.get(&url).send().await {
+                Ok(r) if r.status().is_success() => r.bytes().await.map_or(Got::Again, |b| Got::Bytes(b.to_vec())),
+                Ok(r) if r.status().is_client_error() && r.status().as_u16() != 429 && r.status().as_u16() != 408 => Got::Gone,
+                _ => Got::Again,
             };
-            let ctx = this.ctx.clone();
-            let name = url.clone();
-            let anim = match bytes {
-                Some(b) => tokio::task::spawn_blocking(move || decode(&ctx, &name, &b)).await.ok().flatten(),
-                None => None,
-            };
-            let slot = match anim {
-                Some(a) => Slot::Ready(Arc::new(a)),
-                None => Slot::Failed,
+            let slot = match got {
+                Got::Bytes(b) => {
+                    let ctx = this.ctx.clone();
+                    let name = url.clone();
+                    match tokio::task::spawn_blocking(move || decode(&ctx, &name, &b)).await.ok().flatten() {
+                        Some(a) => Slot::Ready(Arc::new(a)),
+                        None => Slot::Failed,
+                    }
+                }
+                Got::Gone => Slot::Failed,
+                Got::Again if (tries as usize) < RETRY_AFTER.len() => {
+                    let wait = RETRY_AFTER[tries as usize];
+                    log::debug!("image {url}: trying again in {wait:?}");
+                    // Drawn again then, which asks for it again.
+                    this.ctx.request_repaint_after(wait);
+                    Slot::Retry { at: std::time::Instant::now(), tries: tries + 1 }
+                }
+                Got::Again => Slot::Failed,
             };
             this.map.lock().unwrap_or_else(|e| e.into_inner()).insert(url, slot);
             this.ctx.request_repaint();
