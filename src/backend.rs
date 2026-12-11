@@ -231,6 +231,8 @@ impl Backend {
                     self.lend_platforms().await;
                     return;
                 }
+                // Twitch switched off on Moomu: chat goes on without it.
+                Err(crate::moomu::LendError::Needs { code, .. }) if code == "platform_off" => return self.start_without_twitch().await,
                 Err(crate::moomu::LendError::Needs { code, .. }) if code == "not_linked" => {
                     // A channel made with Kick or YouTube: Twitch is one choice among them.
                     if !matches!(secrets::load_twitch(), Ok(Some(_))) {

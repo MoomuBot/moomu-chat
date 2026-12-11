@@ -245,10 +245,13 @@ impl Backend {
         self.sync_merged().await;
     }
 
-    /// Moomu says `key` (kick, youtube) was linked or unlinked on moomu.live: Settings and the
-    /// chats follow at once. A sign-in made on this computer stays, and a platform signed out
+    /// Moomu says `key` (kick, youtube, twitch) was linked, unlinked or switched on or off on
+    /// moomu.live: Settings and the chats follow at once. A sign-in made on this computer stays, and a platform signed out
     /// here stays signed out until the next launch.
     pub(super) async fn platform_changed(&self, key: &str, linked: bool) {
+        if key == "twitch" {
+            return self.twitch_changed(linked).await;
+        }
         let Some(p) = [Platform::Kick, Platform::YouTube].into_iter().find(|p| service(*p) == key) else {
             return;
         };
@@ -277,6 +280,16 @@ impl Backend {
     /// that was unlinked.
     pub(super) async fn recheck_lent(&self) {
         let Some(broker) = self.broker.read().await.clone() else { return };
+        // Twitch switched off or on meanwhile.
+        let twitch = self.twitch.read().await.as_ref().map(|c| c.is_lent());
+        let without = twitch.is_none() && !self.home.read().await.is_empty();
+        if twitch == Some(true) || without {
+            match broker.lend("twitch", false).await {
+                Ok(_) if without => self.twitch_changed(true).await,
+                Err(LendError::Needs { code, .. }) if code == "platform_off" && !without => self.twitch_changed(false).await,
+                _ => {}
+            }
+        }
         for p in [Platform::Kick, Platform::YouTube] {
             let lent = self.account_slot(p).read().await.as_ref().is_some_and(|a| a.is_lent());
             match broker.lend(service(p), false).await {

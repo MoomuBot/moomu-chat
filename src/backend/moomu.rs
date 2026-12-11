@@ -199,7 +199,9 @@ impl Backend {
                     *self.twitch.write().await = Some(c);
                     self.start_chat().await;
                 }
-                Err(LendError::Needs { code, .. }) if code == "not_linked" => return self.start_without_twitch().await,
+                Err(LendError::Needs { code, .. }) if code == "not_linked" || code == "platform_off" => {
+                    return self.start_without_twitch().await
+                }
                 Err(LendError::Needs { .. }) => {
                     let b = Arc::clone(self);
                     tokio::spawn(async move { b.wait_for_allow().await });
@@ -209,6 +211,30 @@ impl Backend {
             }
         }
         self.lend_platforms().await;
+    }
+
+    /// Twitch switched off or on on Moomu's Platforms page: a Twitch kept by Moomu goes with it
+    /// and comes back with it. A Twitch signed in on this computer stays as it is.
+    pub(super) async fn twitch_changed(&self, on: bool) {
+        let lent = self.twitch.read().await.as_ref().map(|c| c.is_lent());
+        if !on {
+            if lent == Some(true) {
+                self.start_without_twitch().await;
+            }
+            return;
+        }
+        if lent.is_some() {
+            return;
+        }
+        let Some(broker) = self.broker.read().await.clone() else { return };
+        match self.lend_twitch(&broker).await {
+            Ok(c) => {
+                *self.twitch.write().await = Some(c);
+                self.start_chat().await;
+                self.lend_platforms().await;
+            }
+            Err(e) => log::info!("twitch through moomu after switching on: {e}"),
+        }
     }
 
     /// Stops the feed and forgets Moomu Chat's sign-in. Moomu Control stays signed in. Twitch
