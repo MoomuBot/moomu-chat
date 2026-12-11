@@ -30,7 +30,7 @@ pub struct Backend {
     youtube: RwLock<Option<Arc<Account>>>,
     /// A Kick or YouTube sign-in waiting on the browser.
     platform_login: Mutex<HashMap<Platform, CancellationToken>>,
-    /// YouTube chats by tab, and your own one joined into your Twitch tab by "+" and that tab.
+    /// YouTube chats by tab, and your own one joined into your own tab by "+" and that tab.
     yt_chats: Mutex<HashMap<String, crate::youtube::Session>>,
     /// Kick chats, keyed the same way.
     kick_chats: Mutex<HashMap<String, crate::kick::Session>>,
@@ -44,6 +44,8 @@ pub struct Backend {
     /// Kick through Moomu was signed out here; leave it until the next launch.
     kick_unlent: AtomicBool,
     yt_unlent: AtomicBool,
+    /// Your own tab when the Moomu channel has no Twitch: your Kick or YouTube chat's key.
+    home: RwLock<String>,
 }
 
 /// One row of Twitch's subscriber list, or nothing when they don't subscribe.
@@ -106,6 +108,7 @@ impl Backend {
             allowing: Mutex::new(None),
             kick_unlent: AtomicBool::new(false),
             yt_unlent: AtomicBool::new(false),
+            home: RwLock::new(String::new()),
         })
     }
 
@@ -228,20 +231,30 @@ impl Backend {
                     self.lend_platforms().await;
                     return;
                 }
+                Err(crate::moomu::LendError::Needs { code, .. }) if code == "not_linked" => {
+                    // A channel made with Kick or YouTube: Twitch is one choice among them.
+                    if !matches!(secrets::load_twitch(), Ok(Some(_))) {
+                        return self.start_without_twitch().await;
+                    }
+                }
                 Err(crate::moomu::LendError::Needs { url, .. }) => allow = Some(url),
                 Err(e) => log::warn!("twitch through moomu: {e}"),
             }
         }
         let signed_in_to_moomu = matches!(secrets::load_moomu(), Ok(Some(_)));
+        let broker_on = self.broker.read().await.is_some();
         match secrets::load_twitch() {
             Ok(Some(tokens)) => match client_for(tokens, self.notify.clone()) {
                 Ok(c) => {
                     *self.twitch.write().await = Some(c);
                     self.start_chat().await;
+                    if broker_on {
+                        self.lend_platforms().await;
+                    }
                     if let Some(url) = allow {
                         self.ask_allow(url);
                     } else if !signed_in_to_moomu {
-                        self.note("Sign in with Moomu in Settings, and Twitch, Kick and YouTube stay signed in here for good.", true);
+                        self.note("Sign in with Moomu in Settings, and Kick, Twitch and YouTube stay signed in here for good.", true);
                     }
                     return;
                 }
@@ -294,6 +307,19 @@ impl Backend {
         self.wait_for_allow().await;
     }
 
+    /// Settings' Link key for Twitch on a channel made with Kick or YouTube: opens Moomu's page
+    /// for linking Twitch, then waits for it as for allowing Moomu on Twitch.
+    pub async fn link_twitch(self: Arc<Self>) {
+        let Some(broker) = self.broker.read().await.clone() else {
+            return self.note("Sign in to Moomu first, under Moomu above.", true);
+        };
+        match broker.lend("twitch", false).await {
+            Ok(_) => self.wait_for_allow().await,
+            Err(crate::moomu::LendError::Needs { url, .. }) => self.allow_on_twitch(url).await,
+            Err(e) => self.note(e.to_string(), true),
+        }
+    }
+
     /// Asks Moomu every few seconds, for ten minutes, until Twitch allowed it.
     async fn wait_for_allow(self: &Arc<Self>) {
         let cancel = CancellationToken::new();
@@ -336,7 +362,11 @@ impl Backend {
     /// Sample chat for checking the look without signing in (MOOMU_CHAT_DEMO=1).
     fn demo(&self) {
         self.demo.store(true, Ordering::Relaxed);
-        (self.notify)(Ui::SignedIn(User { login: "haruxee".into(), user_id: "1".into(), moomu: false }));
+        for platform in [Platform::Kick, Platform::YouTube] {
+            let state = crate::ui_events::AccountState::On { name: "haruxee".into(), avatar: String::new(), moomu: true };
+            (self.notify)(Ui::Account { platform, state, client_id: String::new(), has_secret: false });
+        }
+        (self.notify)(Ui::SignedIn(User { login: "haruxee".into(), user_id: "1".into(), moomu: false, home: "haruxee".into() }));
     }
 
     /// Sample chat for a demo channel: the full set in the person's own, a few lines elsewhere.
@@ -523,9 +553,38 @@ impl Backend {
     async fn start_chat(&self) {
         let Ok(c) = self.client().await else { return };
         let t = c.tokens().await;
+        self.home.write().await.clear();
         self.chats.lock().await.clear();
         self.clear_platform_chats().await;
-        (self.notify)(Ui::SignedIn(User { login: t.login, user_id: t.user_id, moomu: c.is_lent() }));
+        (self.notify)(Ui::SignedIn(User { home: t.login.clone(), login: t.login, user_id: t.user_id, moomu: c.is_lent() }));
+        self.sync_merged().await;
+    }
+
+    /// Signed in to Moomu with a channel that has no Twitch: chat on Kick and YouTube, with your
+    /// own Kick chat as your own tab, or your YouTube chat when there is no Kick.
+    async fn start_without_twitch(&self) {
+        self.twitch.write().await.take();
+        self.lend_platforms().await;
+        let mut home = String::new();
+        if let Ok(acct) = self.account(Platform::Kick).await {
+            match crate::kick::channel(&acct, None).await {
+                Ok(Some(ch)) if !ch.slug.is_empty() => home = format!("{}{}", crate::platform::KICK, ch.slug.to_lowercase()),
+                Ok(_) => {}
+                Err(e) => log::warn!("own kick channel: {e}"),
+            }
+        }
+        if home.is_empty() {
+            if let Ok(acct) = self.account(Platform::YouTube).await {
+                let id = acct.tokens().await.user_id;
+                if !id.is_empty() {
+                    home = format!("{}{id}", crate::platform::YT);
+                }
+            }
+        }
+        *self.home.write().await = home.clone();
+        self.chats.lock().await.clear();
+        self.clear_platform_chats().await;
+        (self.notify)(Ui::SignedIn(User { login: String::new(), user_id: String::new(), moomu: true, home }));
         self.sync_merged().await;
     }
 
@@ -548,7 +607,8 @@ impl Backend {
         // Kept by Moomu: signing out here signs this computer out of Moomu too, or the next
         // launch would sign straight back in.
         let lent = self.twitch.write().await.take().is_some_and(|c| c.is_lent());
-        if lent {
+        let homed = !std::mem::take(&mut *self.home.write().await).is_empty();
+        if lent || homed {
             self.moomu_sign_out().await;
         }
         if let Err(e) = secrets::clear_twitch() {
@@ -813,22 +873,27 @@ fn parse_duration(s: &str) -> Option<u64> {
 /// Sends a message as the streamer, or runs a /command. Returns text to show, if any.
 impl Backend {
     /// Sends what was typed in a tab. `reply` is the line answered: its id and who wrote it.
-    /// In your own Twitch tab, a plain message also goes to your Kick and YouTube chats joined
-    /// into it, and a reply goes only where the line it answers came from.
-    pub async fn send_chat(&self, channel: String, text: String, reply: Option<(String, String)>) -> CmdResult<Option<String>> {
+    /// In your own tab, a plain message also goes to the Kick and YouTube chats joined into it,
+    /// unless `to` names the one platform the chat box picked. A reply goes only where the line
+    /// it answers came from.
+    pub async fn send_chat(&self, channel: String, text: String, reply: Option<(String, String)>, to: Option<Platform>) -> CmdResult<Option<String>> {
         if self.demo.load(Ordering::Relaxed) {
             return Ok(None);
         }
-        if Platform::of(&channel) != Platform::Twitch {
-            return self.platform_send(&channel, &channel, text.trim(), reply).await;
+        let own = Platform::of(&channel);
+        let joined = format!("+{channel}");
+        if let Some(p) = reply.as_ref().map(|(id, _)| Platform::of(id)) {
+            let key = if p == own { channel.as_str() } else { joined.as_str() };
+            return self.platform_send(p, key, &channel, &text, reply).await;
         }
-        if reply.as_ref().is_some_and(|(id, _)| Platform::of(id) != Platform::Twitch) {
-            let key = format!("+{channel}");
-            return self.platform_send(&key, &channel, text.trim(), reply).await;
+        match to {
+            Some(p) if p != own => return self.platform_send(p, &joined, &channel, &text, None).await,
+            Some(_) => return self.platform_send(own, &channel, &channel, &text, None).await,
+            None => {}
         }
         let command = text.trim().starts_with('/') && !text.trim().starts_with("//");
-        let sent = self.send_twitch(&channel, &text, reply.map(|r| r.0)).await;
-        if command || sent.is_err() || !crate::settings::get().send_everywhere {
+        let sent = self.platform_send(own, &channel, &channel, &text, None).await;
+        if command || sent.is_err() {
             return sent;
         }
         let body = text.trim();
@@ -837,7 +902,7 @@ impl Backend {
         if missed.is_empty() {
             sent
         } else {
-            Err(format!("Sent on Twitch, but not {}", missed.join(" ")))
+            Err(format!("Sent on {}, but not {}", own.name(), missed.join(" ")))
         }
     }
 

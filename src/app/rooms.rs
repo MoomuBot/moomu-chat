@@ -85,7 +85,7 @@ impl Room {
     }
 }
 
-/// The chats to be in when signed in as `me`: the saved list, or their own channel the first time.
+/// The chats to be in when your own tab is `me`: the saved list, or your own chat the first time.
 pub fn saved_channels(me: &str) -> Vec<String> {
     match &crate::settings::get().channels {
         Some(list) => {
@@ -557,8 +557,8 @@ impl App {
         job.wrap.max_width = w;
         job.halign = egui::Align::Center;
         let body = painter.layout_job(job);
-        let mine = self.me.as_ref().map(|m| m.login.clone()).unwrap_or_default();
-        let label = if mine.is_empty() { "Join a chat".to_string() } else { format!("Join {mine}") };
+        let mine = self.me.as_ref().map(|m| m.home.clone()).unwrap_or_default();
+        let label = if mine.is_empty() { "Join a chat".to_string() } else { format!("Join {}", crate::platform::bare(&mine).trim_start_matches('@')) };
         let kw = widgets::key_width(ui, &label, None);
         let h = 40.0 + 8.0 + 20.0 + body.size().y + 16.0 + KEY;
         let top = rect.center().y - h / 2.0;

@@ -152,8 +152,9 @@ pub struct Lent {
 
 #[derive(Debug, Clone)]
 pub enum LendError {
-    /// Something to do once in the browser: allow Moomu on Twitch, or link Kick.
-    Needs { url: String, message: String },
+    /// Something to do once in the browser: allow Moomu on Twitch, or link a platform.
+    /// `code` is Moomu's reason: `not_linked` when the channel has no such platform at all.
+    Needs { url: String, message: String, code: String },
     /// Moomu no longer takes this computer's sign-in.
     SignedOut,
     /// Moomu, Twitch or Kick couldn't be reached. Keep what you have and try later.
@@ -214,9 +215,12 @@ impl Broker {
             }
             401 | 403 => Err(LendError::SignedOut),
             409 => {
-                let (url, message) = (text("url"), text("message"));
-                (self.needs)(platform, &url, &message);
-                Err(LendError::Needs { url, message })
+                let (url, message, code) = (text("url"), text("message"), text("error"));
+                // A platform the channel never linked is a choice, not a step left to do.
+                if code != "not_linked" {
+                    (self.needs)(platform, &url, &message);
+                }
+                Err(LendError::Needs { url, message, code })
             }
             _ => Err(LendError::Other(match v["message"].as_str().or(v.as_str()) {
                 Some(m) if !m.is_empty() => format!("Moomu said: {m}"),

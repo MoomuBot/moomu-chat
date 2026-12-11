@@ -119,7 +119,7 @@ pub struct Settings {
     /// A dot on tabs with messages you haven't seen.
     pub unread_dots: bool,
     // Platforms
-    /// Your own Kick and YouTube chats show in your Twitch tab.
+    /// Your own chats on every platform show in your own tab.
     pub merge_own: bool,
     /// What you send in your own tab goes to every platform joined into it, not Twitch alone.
     pub send_everywhere: bool,

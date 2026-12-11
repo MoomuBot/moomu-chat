@@ -45,7 +45,7 @@ impl Section {
             Section::Links => "Previews of the pages people link in chat.",
             Section::Ignores => "People and words you don't want to see.",
             Section::Highlights => "Messages that stand out, each with its own tag.",
-            Section::Account => "The Moomu, Twitch, Kick and YouTube sign-ins this app uses.",
+            Section::Account => "The Moomu, Kick, Twitch and YouTube sign-ins this app uses.",
             Section::About => "Your version of Moomu Chat and its updates.",
         }
     }
@@ -577,6 +577,8 @@ enum WinAsk {
     Reconnect,
     /// Twitch: open the page where Twitch allows Moomu.
     Allow,
+    /// Twitch, on a channel made with Kick or YouTube: link it on Moomu.
+    TwitchLink,
     SignOut,
     Restart,
     Check,
@@ -653,19 +655,19 @@ impl AccountRow<'_> {
 }
 
 impl App {
-    /// How Kick and YouTube sit beside Twitch.
+    /// How your platforms share your own tab.
     fn platforms(&self, ui: &mut egui::Ui, s: &mut Settings, q: &str, asks: &mut Vec<WinAsk>) {
-        let mut g = Group::new("Kick and YouTube", q);
+        let mut g = Group::new("Platforms", q);
         let merge = s.merge_own;
-        g.switch(ui, "Show my Kick and YouTube chats in my tab", Some("Your own chats on every platform you signed in to, in one list."), &mut s.merge_own);
+        g.switch(ui, "Show all my chats in my own tab", Some("Your own chats on every platform you linked, in one list."), &mut s.merge_own);
         if merge != s.merge_own {
             asks.push(WinAsk::SyncMerged);
         }
-        g.switch(ui, "Send to every platform", Some("Messages from your own tab go out on every platform in it."), &mut s.send_everywhere);
+        g.switch(ui, "Send to every platform", Some("Messages from your own tab go out on every platform in it. The chat box can pick one instead."), &mut s.send_everywhere);
         g.switch(ui, "Platform marks", Some("A small square on each line saying where it came from."), &mut s.platform_marks);
         g.end(ui);
         if q.is_empty() {
-            note(ui, "Kick and YouTube tabs open from the + key: paste a kick.com or youtube.com link. YouTube counts every read and send against a daily limit for your Google project.");
+            note(ui, "Open any chat from the + key: type a Twitch name, or paste a kick.com, twitch.tv or youtube.com link. YouTube counts every read and send against a daily limit.");
         }
     }
 
@@ -698,29 +700,12 @@ impl App {
         if (AccountRow { tile: Tile::Snout, title, status, alert, key: Some((kl, kt, true)) }).show(ui, &mut g, Id::unique("acc-moomu")) {
             asks.push(ka);
         }
-        // Twitch is the account Moomu Chat runs on, so it comes from Moomu with the rest.
-        let name = self.me_profile.as_ref().map(|p| p.name.clone()).or_else(|| self.me.as_ref().map(|m| m.login.clone()));
-        let lent = self.me.as_ref().is_some_and(|m| m.moomu);
-        let (status, alert, key): (&str, bool, Option<(&str, Tone, WinAsk)>) = match (&self.me, &self.problem, self.retrying) {
-            (None, ..) if moomu_on => ("Waiting for Moomu", false, None),
-            (None, ..) => ("Not linked", false, None),
-            (_, _, true) => ("Reconnecting", false, None),
-            (_, Some((Problem::Rejected, _)), _) => ("Twitch ended the sign-in", true, Some(("Sign in again", Tone::Primary, WinAsk::Reconnect))),
-            (_, Some((Problem::Scopes, _)), _) => ("Needs more permissions", true, Some(("Sign in again", Tone::Plain, WinAsk::Reconnect))),
-            (_, Some((Problem::Allow, _)), _) => ("Needs your OK on Twitch", true, Some(("Allow on Twitch", Tone::Primary, WinAsk::Allow))),
-            (_, Some((Problem::Offline, _)), _) => ("Can't reach Twitch", true, None),
-            _ if lent => ("Kept signed in by Moomu", false, None),
-            _ => ("Signed in on this computer", false, Some(("Sign out", Tone::Quiet, WinAsk::SignOut))),
-        };
-        let (k, ask) = match key {
-            Some((l, t, a)) => (Some((l, t, true)), Some(a)),
-            None => (None, None),
-        };
-        let row = AccountRow { tile: Tile::Mark(Platform::Twitch.mark()), title: name.unwrap_or_else(|| "Twitch".into()), status: status.into(), alert, key: k };
-        if row.show(ui, &mut g, Id::unique("acc-twitch")) {
-            asks.extend(ask);
-        }
-        for plat in [Platform::Kick, Platform::YouTube] {
+        // Kick, Twitch and YouTube in the same order as everywhere else; none of them comes first.
+        for plat in [Platform::Kick, Platform::Twitch, Platform::YouTube] {
+            if plat == Platform::Twitch {
+                self.twitch_row(ui, &mut g, moomu_on, asks);
+                continue;
+            }
             let acc = self.accounts.get(&plat).cloned().unwrap_or_default();
             let pname = plat.name();
             let (title, status, alert, key): (String, String, bool, Option<RowKey>) = match &acc.state {
@@ -747,13 +732,41 @@ impl App {
             note(
                 ui,
                 if moomu_on {
-                    "Moomu keeps Twitch, Kick and YouTube signed in for Moomu Chat and Moomu Control and renews them, so neither app asks again. Signing out here leaves Moomu Control signed in."
+                    "Moomu keeps Kick, Twitch and YouTube signed in for Moomu Chat and Moomu Control and renews them, so neither app asks again. Signing out here leaves Moomu Control signed in."
                 } else {
                     "Sign in to Moomu, then link Kick and YouTube here. Moomu keeps them signed in for Moomu Chat and Moomu Control."
                 },
             );
         }
         self.platforms(ui, s, q, asks);
+    }
+
+    /// Twitch's row: kept by Moomu, signed in here, or linked on Moomu like the others.
+    fn twitch_row(&self, ui: &mut egui::Ui, g: &mut Group, moomu_on: bool, asks: &mut Vec<WinAsk>) {
+        let name = self.me_profile.as_ref().map(|p| p.name.clone()).or_else(|| self.me.as_ref().map(|m| m.login.clone())).filter(|n| !n.is_empty());
+        // Signed in with a channel that has no Twitch: Twitch is linked like Kick and YouTube.
+        let unlinked = self.me.as_ref().is_some_and(|m| m.login.is_empty());
+        let lent = self.me.as_ref().is_some_and(|m| m.moomu);
+        let (status, alert, key): (&str, bool, Option<(&str, Tone, WinAsk)>) = match (&self.me, &self.problem, self.retrying) {
+            (None, ..) if moomu_on => ("Waiting for Moomu", false, None),
+            (None, ..) => ("Not linked", false, None),
+            _ if unlinked => ("Not linked", false, moomu_on.then_some(("Link", Tone::Plain, WinAsk::TwitchLink))),
+            (_, _, true) => ("Reconnecting", false, None),
+            (_, Some((Problem::Rejected, _)), _) => ("Twitch ended the sign-in", true, Some(("Sign in again", Tone::Primary, WinAsk::Reconnect))),
+            (_, Some((Problem::Scopes, _)), _) => ("Needs more permissions", true, Some(("Sign in again", Tone::Plain, WinAsk::Reconnect))),
+            (_, Some((Problem::Allow, _)), _) => ("Needs your OK on Twitch", true, Some(("Allow on Twitch", Tone::Primary, WinAsk::Allow))),
+            (_, Some((Problem::Offline, _)), _) => ("Can't reach Twitch", true, None),
+            _ if lent => ("Kept signed in by Moomu", false, None),
+            _ => ("Signed in on this computer", false, Some(("Sign out", Tone::Quiet, WinAsk::SignOut))),
+        };
+        let (k, ask) = match key {
+            Some((l, t, a)) => (Some((l, t, true)), Some(a)),
+            None => (None, None),
+        };
+        let row = AccountRow { tile: Tile::Mark(Platform::Twitch.mark()), title: name.unwrap_or_else(|| "Twitch".into()), status: status.into(), alert, key: k };
+        if row.show(ui, g, Id::unique("acc-twitch")) {
+            asks.extend(ask);
+        }
     }
 
     fn about(&self, ui: &mut egui::Ui, s: &mut Settings, q: &str, now: f64, asks: &mut Vec<WinAsk>) {
@@ -985,6 +998,10 @@ impl App {
                         let b = self.backend.clone();
                         self.spawn(async move { b.allow_on_twitch(url).await });
                     }
+                }
+                WinAsk::TwitchLink => {
+                    let b = self.backend.clone();
+                    self.spawn(async move { b.link_twitch().await });
                 }
                 WinAsk::SignOut => self.sign_out(),
                 WinAsk::Restart => self.restart_to_update(),

@@ -1,5 +1,6 @@
 //! Kick and YouTube: their sign-ins, their chats in tabs of their own, your own ones joined into
-//! your Twitch tab, and sending and moderating there.
+//! your own tab (your Twitch chat, or your Kick chat when the channel has no Twitch), and
+//! sending and moderating there.
 
 use super::{Backend, CmdResult};
 use crate::lines::ChatEvent;
@@ -39,7 +40,7 @@ impl Backend {
         }
     }
 
-    async fn account(&self, p: Platform) -> CmdResult<Arc<Account>> {
+    pub(super) async fn account(&self, p: Platform) -> CmdResult<Arc<Account>> {
         self.account_slot(p).read().await.clone().ok_or_else(|| format!("Sign in to {} in Settings first.", p.name()))
     }
 
@@ -322,16 +323,20 @@ impl Backend {
         self.kick_chats.lock().await.clear();
     }
 
-    /// Your own Twitch login, when signed in.
+    /// Your own tab: your Twitch login when Twitch is signed in, or else your Kick or YouTube
+    /// chat's key.
     pub(super) async fn own_login(&self) -> Option<String> {
         if self.demo.load(Ordering::Relaxed) {
             return Some("haruxee".into());
         }
-        Some(self.twitch.read().await.clone()?.tokens().await.login)
+        if let Some(c) = self.twitch.read().await.clone() {
+            return Some(c.tokens().await.login);
+        }
+        Some(self.home.read().await.clone()).filter(|h| !h.is_empty())
     }
 
-    /// Joins your own YouTube and Kick chats into your Twitch tab, or takes them out, as the
-    /// setting and your sign-ins say.
+    /// Joins your own YouTube and Kick chats into your own tab, or takes them out, as the
+    /// setting and your sign-ins say. The tab's own platform isn't joined into it twice.
     pub async fn sync_merged(&self) {
         if self.demo.load(Ordering::Relaxed) {
             return;
@@ -339,6 +344,7 @@ impl Backend {
         let Some(own) = self.own_login().await.filter(|l| !l.is_empty()) else {
             return;
         };
+        let home = Platform::of(&own);
         let key = format!("+{own}");
         let on = crate::settings::get().merge_own;
         // Leftovers from another Twitch sign-in go first.
@@ -347,7 +353,7 @@ impl Backend {
         if !on {
             return;
         }
-        if let Ok(acct) = self.account(Platform::YouTube).await {
+        if let Some(acct) = self.account(Platform::YouTube).await.ok().filter(|_| home != Platform::YouTube) {
             let mut chats = self.yt_chats.lock().await;
             if !chats.contains_key(&key) {
                 let me = yt_me(&acct.tokens().await);
@@ -355,7 +361,7 @@ impl Backend {
                 chats.insert(key.clone(), youtube::start(self.notify.clone(), acct, me, start));
             }
         }
-        if let Ok(acct) = self.account(Platform::Kick).await {
+        if let Some(acct) = self.account(Platform::Kick).await.ok().filter(|_| home != Platform::Kick) {
             if !self.kick_chats.lock().await.contains_key(&key) {
                 let me = acct.tokens().await.user_id;
                 match kick::open(&self.notify, &acct, KICK, &own, true, &me).await {
@@ -404,20 +410,17 @@ impl Backend {
         }
     }
 
-    /// Sends to a Kick or YouTube chat, found by `key`: the tab's own key, or "+" and your Twitch
-    /// login for one joined into your Twitch tab. A reply goes to the line's platform.
-    pub(super) async fn platform_send(&self, key: &str, tab: &str, text: &str, reply: Option<(String, String)>) -> CmdResult<Option<String>> {
+    /// Sends to `p`'s chat in a tab, found by `key`: the tab's own key, or "+" and your own tab's
+    /// key for one joined into your own tab.
+    pub(super) async fn platform_send(&self, p: Platform, key: &str, tab: &str, text: &str, reply: Option<(String, String)>) -> CmdResult<Option<String>> {
+        let text = if p == Platform::Twitch { text } else { text.trim() };
         if text.is_empty() {
             return Ok(None);
         }
-        if text.starts_with('/') && !text.starts_with("//") {
+        if p != Platform::Twitch && text.starts_with('/') && !text.starts_with("//") {
             return Err("Commands work in Twitch chat. Use the menu on a line or a name here.".into());
         }
-        let text = text.strip_prefix('/').unwrap_or(text);
-        let p = match &reply {
-            Some((id, _)) if key.starts_with('+') => Platform::of(id),
-            _ => Platform::of(key),
-        };
+        let text = if p == Platform::Twitch { text } else { text.strip_prefix('/').unwrap_or(text) };
         match p {
             Platform::YouTube => {
                 let acct = self.account(p).await?;
@@ -441,7 +444,7 @@ impl Backend {
         Ok(None)
     }
 
-    /// Sends what you wrote in your own Twitch tab to the Kick and YouTube chats joined into it.
+    /// Sends what you wrote in your own tab to the Kick and YouTube chats joined into it.
     /// Returns where it didn't go, with why.
     pub(super) async fn send_merged(&self, tab: &str, text: &str) -> Vec<String> {
         let key = format!("+{tab}");
