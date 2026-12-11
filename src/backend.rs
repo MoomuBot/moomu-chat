@@ -72,24 +72,6 @@ fn twitch_err(e: Error) -> String {
     }
 }
 
-fn client_for(tokens: TwitchTokens, notify: Notify) -> CmdResult<Arc<TwitchClient>> {
-    TwitchClient::new(
-        tokens,
-        Some(Box::new(|t: &TwitchTokens| {
-            if let Err(e) = secrets::save_twitch(t) {
-                log::warn!("{e}");
-            }
-        })),
-        Some(Box::new(move || {
-            notify(Ui::Problem {
-                kind: Problem::Rejected,
-                text: "Twitch no longer accepts this sign-in. A permission may have been removed or the sign-in expired.".into(),
-            });
-        })),
-    )
-    .map_err(|e| e.to_string())
-}
-
 impl Backend {
     pub fn new(notify: Notify) -> Arc<Self> {
         Arc::new(Self {
@@ -210,62 +192,79 @@ impl Backend {
         self.kick_chats.lock().await.remove(channel);
     }
 
-    /// On launch: Moomu keeps Twitch signed in when this computer is signed in to Moomu (here
-    /// or in Moomu Control). Otherwise the sign-in saved here, or the sign-in screen.
+    /// On launch: Kick, Twitch and YouTube come only through Moomu, when this computer is
+    /// signed in to it (here or in Moomu Control). Otherwise the sign-in screen.
     pub async fn restore(self: &Arc<Self>) {
-        self.restore_platforms().await;
+        // Sign-ins older versions made on this computer are dropped unread: Moomu keeps them now,
+        // and when a platform ended one it only ever brought a "signed out" warning.
+        secrets::forget_old_sign_ins();
+        self.platforms_off();
         if std::env::var_os("MOOMU_CHAT_DEMO").is_some() {
             self.tell_moomu(crate::ui_events::MoomuState::On { name: "haruxee".into(), control: false, live: true });
             return self.demo();
         }
-        // Moomu can be slow to answer, or down; Twitch waits for it only so long.
+        // Moomu can be slow to answer, or down; the window waits for it only so long.
         let b = Arc::clone(self);
         let moomu = tokio::spawn(async move { b.restore_moomu().await });
         let broker = tokio::time::timeout(std::time::Duration::from_secs(12), moomu).await.ok().and_then(Result::ok).flatten();
-        let mut allow = None;
-        if let Some(broker) = broker {
-            match self.lend_twitch(&broker).await {
-                Ok(c) => {
-                    *self.twitch.write().await = Some(c);
-                    self.start_chat().await;
-                    self.lend_platforms().await;
-                    return;
-                }
-                // Twitch switched off on Moomu: chat goes on without it.
-                Err(crate::moomu::LendError::Needs { code, .. }) if code == "platform_off" => return self.start_without_twitch().await,
-                Err(crate::moomu::LendError::Needs { code, .. }) if code == "not_linked" => {
-                    // A channel made with Kick or YouTube: Twitch is one choice among them.
-                    if !matches!(secrets::load_twitch(), Ok(Some(_))) {
-                        return self.start_without_twitch().await;
-                    }
-                }
-                Err(crate::moomu::LendError::Needs { url, .. }) => allow = Some(url),
-                Err(e) => log::warn!("twitch through moomu: {e}"),
+        let Err(allow) = self.start_through(broker).await else { return };
+        let unreachable = allow.is_none() && matches!(secrets::load_moomu(), Ok(Some(_)));
+        (self.notify)(Ui::SignedOut { allow });
+        if unreachable {
+            let b = Arc::clone(self);
+            tokio::spawn(async move { b.reach_moomu_later().await });
+        }
+    }
+
+    /// Starts chat with what Moomu lends: Twitch, or Kick and YouTube when the channel has no
+    /// Twitch or it is switched off. Otherwise the page where Twitch needs its OK, if that is
+    /// what stands in the way.
+    async fn start_through(&self, broker: Option<Arc<crate::moomu::Broker>>) -> Result<(), Option<String>> {
+        use crate::moomu::LendError;
+        let Some(broker) = broker else { return Err(None) };
+        match self.lend_twitch(&broker).await {
+            Ok(c) => {
+                *self.twitch.write().await = Some(c);
+                self.start_chat().await;
+                self.lend_platforms().await;
+                Ok(())
+            }
+            // Twitch switched off on Moomu, or a channel made with Kick or YouTube: chat goes on
+            // without it.
+            Err(LendError::Needs { code, .. }) if code == "platform_off" || code == "not_linked" => {
+                self.start_without_twitch().await;
+                Ok(())
+            }
+            Err(LendError::Needs { url, .. }) => Err(Some(url)),
+            Err(e) => {
+                log::warn!("twitch through moomu: {e}");
+                Err(None)
             }
         }
-        let signed_in_to_moomu = matches!(secrets::load_moomu(), Ok(Some(_)));
-        let broker_on = self.broker.read().await.is_some();
-        match secrets::load_twitch() {
-            Ok(Some(tokens)) => match client_for(tokens, self.notify.clone()) {
-                Ok(c) => {
-                    *self.twitch.write().await = Some(c);
-                    self.start_chat().await;
-                    if broker_on {
-                        self.lend_platforms().await;
-                    }
-                    if let Some(url) = allow {
-                        self.ask_allow(url);
-                    } else if !signed_in_to_moomu {
-                        self.note("Sign in with Moomu in Settings, and Kick, Twitch and YouTube stay signed in here for good.", true);
-                    }
-                    return;
-                }
-                Err(e) => self.note(e, true),
-            },
-            Ok(None) => {}
-            Err(e) => self.note(e, true),
+    }
+
+    /// Signed in to Moomu, but Moomu couldn't be reached at launch: try again every little
+    /// while, for half an hour, and start chat once it answers. Signing in or out meanwhile
+    /// stops it.
+    async fn reach_moomu_later(self: Arc<Self>) {
+        const EVERY: std::time::Duration = std::time::Duration::from_secs(20);
+        let until = tokio::time::Instant::now() + std::time::Duration::from_secs(30 * 60);
+        while tokio::time::Instant::now() < until {
+            tokio::time::sleep(EVERY).await;
+            let started = self.twitch.read().await.is_some() || !self.home.read().await.is_empty();
+            if started || !matches!(secrets::load_moomu(), Ok(Some(_))) {
+                return;
+            }
+            let broker = match self.broker.read().await.clone() {
+                Some(b) => Some(b),
+                None => self.restore_moomu().await,
+            };
+            match self.start_through(broker).await {
+                Ok(()) => return,
+                Err(Some(url)) => return self.ask_allow(url),
+                Err(None) => {}
+            }
         }
-        (self.notify)(Ui::SignedOut { allow });
     }
 
     /// Twitch through Moomu: a token Moomu keeps renewed, and who it belongs to.
@@ -612,9 +611,6 @@ impl Backend {
         let homed = !std::mem::take(&mut *self.home.write().await).is_empty();
         if lent || homed {
             self.moomu_sign_out().await;
-        }
-        if let Err(e) = secrets::clear_twitch() {
-            self.note(e, true);
         }
         (self.notify)(Ui::SignedOut { allow: None });
     }

@@ -1,15 +1,14 @@
-//! Moomu Chat keeps its Twitch sign-in in the operating system's credential store, apart from
-//! Moomu Control's, because it asks Twitch for chat and moderation permissions.
+//! Moomu Chat keeps its Moomu sign-in in the operating system's credential store. Moomu keeps
+//! the Kick, Twitch and YouTube sign-ins and lends them; none is kept here.
 //!
 //! The app was called Sylva Chat and kept its sign-ins under `app.sylva.chat`. The first time
 //! an entry is read and only the old name has it, it moves over: written under the new name,
 //! then removed from the old, so signing out later can't bring an old sign-in back.
 
-use crate::twitch::TwitchTokens;
-
 const SERVICE: &str = "app.moomu.chat";
 /// Where Sylva Chat kept the same entries.
 const LEGACY_SERVICE: &str = "app.sylva.chat";
+/// Where older versions kept their own Twitch sign-in.
 const TWITCH: &str = "twitch-tokens";
 /// Moomu Control's stores, newest first, read only to share its Moomu sign-in.
 const DESKTOP_SERVICES: [&str; 2] = ["app.moomu.control", "app.pine.desktop"];
@@ -64,37 +63,18 @@ fn remove(name: &str) -> Result<(), String> {
     delete(SERVICE, name).and(legacy)
 }
 
-pub fn load_twitch() -> Result<Option<TwitchTokens>, String> {
-    Ok(read(TWITCH)?.and_then(|s| serde_json::from_str(&s).ok()))
-}
+/// Sign-ins that versions before Moomu kept the platforms made on this computer. Moomu Chat
+/// now uses only the sign-ins Moomu lends.
+const OLD_SIGN_INS: [&str; 3] = [TWITCH, "kick-tokens", "youtube-tokens"];
 
-pub fn save_twitch(t: &TwitchTokens) -> Result<(), String> {
-    let s = serde_json::to_string(t).map_err(|e| e.to_string())?;
-    write(TWITCH, &s)
-}
-
-pub fn clear_twitch() -> Result<(), String> {
-    remove(TWITCH)
-}
-
-/// A Kick or YouTube sign-in, with the app it was made with, by service: "kick" or "youtube".
-pub fn load_platform(service: &str) -> Result<Option<crate::oauth::Tokens>, String> {
-    Ok(read(&format!("{service}-tokens"))?.and_then(|s| serde_json::from_str(&s).ok()))
-}
-
-pub fn save_platform(service: &str, t: &crate::oauth::Tokens) -> Result<(), String> {
-    let s = serde_json::to_string(t).map_err(|e| e.to_string())?;
-    write(&format!("{service}-tokens"), &s)
-}
-
-/// Forgets the sign-in but keeps the app's Client ID and secret, so signing in again needs
-/// nothing typed.
-pub fn clear_platform(service: &str, keep_app: Option<&crate::oauth::Tokens>) -> Result<(), String> {
-    match keep_app {
-        Some(t) => {
-            save_platform(service, &crate::oauth::Tokens { client_id: t.client_id.clone(), client_secret: t.client_secret.clone(), ..Default::default() })
+/// Removes the sign-ins older versions made on this computer, under both names, so a platform
+/// that ended one can't warn about it again. The Moomu sign-in stays. Quiet: an entry that can't
+/// be removed is only logged, and is never read again.
+pub fn forget_old_sign_ins() {
+    for name in OLD_SIGN_INS {
+        if let Err(e) = remove(name) {
+            log::warn!("{name}: {e}");
         }
-        None => remove(&format!("{service}-tokens")),
     }
 }
 

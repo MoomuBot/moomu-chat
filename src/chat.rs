@@ -186,10 +186,10 @@ async fn run(notify: Notify, client: Arc<TwitchClient>, shared: Arc<Shared>, tx:
             Outcome::AuthFailed => {
                 auth_fails += 1;
                 if auth_fails > 2 {
-                    sys(&tx, "Twitch did not accept the sign-in for chat. Sign out and sign in again.");
+                    sys(&tx, "Twitch did not accept Moomu's sign-in for chat. Sign in to Moomu again to fix it.");
                     notify(Ui::Problem {
                         kind: crate::ui_events::Problem::Rejected,
-                        text: "Twitch did not accept the sign-in for chat. Reconnect your account to fix it.".into(),
+                        text: "Twitch did not accept Moomu's sign-in for chat. Sign in to Moomu again to fix it.".into(),
                     });
                     return;
                 }

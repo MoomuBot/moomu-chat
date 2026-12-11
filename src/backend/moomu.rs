@@ -213,8 +213,8 @@ impl Backend {
         self.lend_platforms().await;
     }
 
-    /// Twitch switched off or on on Moomu's Platforms page: a Twitch kept by Moomu goes with it
-    /// and comes back with it. A Twitch signed in on this computer stays as it is.
+    /// Twitch switched off or on on Moomu's Platforms page: Twitch goes with it and comes back
+    /// with it.
     pub(super) async fn twitch_changed(&self, on: bool) {
         let lent = self.twitch.read().await.as_ref().map(|c| c.is_lent());
         if !on {
@@ -256,7 +256,6 @@ impl Backend {
             self.chats.lock().await.clear();
             self.clear_platform_chats().await;
             *self.twitch.write().await = None;
-            let _ = secrets::clear_twitch();
             (self.notify)(Ui::SignedOut { allow: None });
         }
         self.tell_moomu(MoomuState::Off);

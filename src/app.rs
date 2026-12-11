@@ -1637,7 +1637,7 @@ impl App {
         let (icon, ink, title, body, keys): (&str, Color32, &str, String, &[(&str, u8)]) = match (&self.problem, self.retrying) {
             (_, true) => ("refresh", Hue::Grey.text(), "Reconnecting to Twitch", "Chat comes back by itself once Twitch answers.".into(), &[]),
             (Some((Problem::Offline, t)), _) => ("warn", p().danger, "Can't reach Twitch", t.clone(), &[("Reconnect chat", 0), ("Sign out", 1)]),
-            (Some((Problem::Rejected, t)), _) => ("alert", c.danger, "Twitch signed you out", t.clone(), &[("Sign in again", 2), ("Sign out", 1)]),
+            (Some((Problem::Rejected, t)), _) => ("alert", c.danger, "Sign in to Moomu again", t.clone(), &[("Sign in again", 2), ("Sign out", 1)]),
             (Some((Problem::Allow, t)), _) => ("info", theme::accent_text(), "Stay signed in for good", t.clone(), &[("Allow on Twitch", 4), ("Dismiss", 3)]),
             (Some((Problem::Scopes, t)), _) => {
                 ("info", theme::accent_text(), "Moomu Chat needs more permissions", t.clone(), &[("Sign in again", 2), ("Sign out", 1), ("Dismiss", 3)])

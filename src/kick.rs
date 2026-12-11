@@ -19,7 +19,6 @@ use std::sync::{Arc, Mutex};
 pub static PROVIDER: Provider = Provider {
     name: "Kick",
     token_url: "https://id.kick.com/oauth/token",
-    revoke_url: Some("https://id.kick.com/oauth/revoke"),
 };
 
 const API: &str = "https://api.kick.com/public/v1";
