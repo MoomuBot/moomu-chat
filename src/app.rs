@@ -799,7 +799,7 @@ fn layout_row(row: &Row, width: f32, painter: &egui::Painter, images: &Images, c
             }
             let mut job = LayoutJob::single_section(title.clone(), fmt(text_sb(TEXT_SIZE), c.ink));
             job.wrap.max_width = (r - x).max(1.0);
-            job.wrap.break_anywhere = true;
+            job.wrap.break_anywhere = false;
             let g = painter.layout_job(job);
             let th = (g.size().y).max(20.0);
             // The title names the person; a click on it opens their card.
@@ -813,7 +813,8 @@ fn layout_row(row: &Row, width: f32, painter: &egui::Painter, images: &Images, c
             let mut text_h = th;
             let mut provisional = Vec::new();
             if !parts.is_empty() {
-                let mut flow = Flow::new(painter, images, x, r, 8.0 + th);
+                // The amount only occupies the first line. Give the message the full column.
+                let mut flow = Flow::new(painter, images, x, right, 8.0 + th);
                 if !name.is_empty() && !title.contains(name.as_str()) {
                     let g = painter.layout_no_wrap(name.clone(), text_sb(TEXT_SIZE), name_color(color));
                     flow.place(g.size(), ItemKind::Galley(g), Some(Hit::Name(login.clone())), 0.0);

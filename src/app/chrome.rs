@@ -50,7 +50,9 @@ impl App {
         // name, so it has room in a narrow window.
         let speaking = self.speaking(&ctx);
         if !speaking {
-            brand(&painter, rect.left() + 16.0, rect.center().y, "Chat");
+            // The full lockup takes 140 pt plus breathing room before the bell.
+            let label = if rect.width() - 4.0 * KEY - 8.0 >= 152.0 { "Chat" } else { "" };
+            brand(&painter, rect.left() + 16.0, rect.center().y, label);
         }
 
         let key = |i: f32| Rect::from_min_size(pos2(rect.right() - KEY * (i + 1.0), rect.top() + (rect.height() - KEY) / 2.0), vec2(KEY, KEY));
