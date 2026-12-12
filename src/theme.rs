@@ -44,7 +44,7 @@ const fn rgba(r: u8, g: u8, b: u8, a: f32) -> Color32 {
 }
 
 // The dashboard's neutral greys (the website's web/src/app.css, Dec 4): white paper in light, the same
-// greys turned down in dark. Colour is kept for what means something: the royal blue accent,
+// greys turned down in dark. Colour is kept for what means something: the forest green accent,
 // the platforms' own colours and danger.
 pub const LIGHT: Palette = Palette {
     dark: false,
@@ -60,40 +60,40 @@ pub const LIGHT: Palette = Palette {
     ink: rgb(0x191a1c),
     ink2: rgb(0x3c3f44),
     muted: rgb(0x5f646a),
-    steel: rgb(0xe7ebf1),
+    steel: rgb(0xdcefe4),
     red: rgb(0x6b1424),
     danger: rgb(0x6b1424),
-    focusbar: rgb(0x2f56d6),
+    focusbar: rgb(0x216c49),
     side: rgb(0xffffff),
     pane: rgb(0xffffff),
     panel: rgb(0xf6f7f8),
     shade: rgba(25, 26, 28, 0.12),
-    selection: rgba(47, 86, 214, 0.18),
+    selection: rgba(33, 108, 73, 0.18),
 };
 
 pub const DARK: Palette = Palette {
     dark: true,
-    paper: rgb(0x141516),
-    surface: rgb(0x141516),
-    sunk: rgb(0x0f1011),
-    raised: rgb(0x1c1d1f),
-    bar: rgb(0x222427),
-    barh: rgb(0x2c2f32),
-    barp: rgb(0x373a3e),
-    line: rgb(0x2a2d30),
+    paper: rgb(0x0e0f11),
+    surface: rgb(0x0e0f11),
+    sunk: rgb(0x111214),
+    raised: rgb(0x191a1d),
+    bar: rgb(0x242529),
+    barh: rgb(0x303137),
+    barp: rgb(0x383a40),
+    line: rgb(0x25262a),
     edge: rgb(0x7d838a),
-    ink: rgb(0xececed),
-    ink2: rgb(0xc7cacd),
-    muted: rgb(0x9b9fa5),
-    steel: rgb(0x232a34),
+    ink: rgb(0xf4f4f6),
+    ink2: rgb(0xc7c9d1),
+    muted: rgb(0xa8aab4),
+    steel: rgb(0x192f25),
     red: rgb(0x8f1f33),
     danger: rgb(0xff8577),
-    focusbar: rgb(0x7d9bff),
-    side: rgb(0x141516),
-    pane: rgb(0x141516),
-    panel: rgb(0x1c1d1f),
+    focusbar: rgb(0x86d4a7),
+    side: rgb(0x141517),
+    pane: rgb(0x0e0f11),
+    panel: rgb(0x191a1d),
     shade: rgba(0, 0, 0, 0.48),
-    selection: rgba(125, 155, 255, 0.28),
+    selection: rgba(134, 212, 167, 0.28),
 };
 
 static IS_DARK: AtomicBool = AtomicBool::new(true);
@@ -122,10 +122,10 @@ pub enum Hue {
     YouTube,
 }
 
-/// Royal blue, the one accent: the fill in light and dark, and its text on paper.
-pub const ACCENT_LIGHT: Color32 = rgb(0x2f56d6);
-pub const ACCENT_DARK: Color32 = rgb(0x3a5fd9);
-pub const ACCENT_TEXT_DARK: Color32 = rgb(0x7d9bff);
+/// Forest green, the one accent: the fill in light and dark, and its text on paper.
+pub const ACCENT_LIGHT: Color32 = rgb(0x216c49);
+pub const ACCENT_DARK: Color32 = rgb(0x267752);
+pub const ACCENT_TEXT_DARK: Color32 = rgb(0x86d4a7);
 /// Text on an accent fill.
 pub const ON_ACCENT: Color32 = rgb(0xffffff);
 
@@ -190,8 +190,8 @@ impl Hue {
 pub const ON_RED: Color32 = rgb(0xfaf8f3);
 
 // Radius scale: 0 for anything on the window edge, 4 for keys and tags, 8 for floating boxes.
-pub const R_SM: CornerRadius = CornerRadius::same(4);
-pub const R_MD: CornerRadius = CornerRadius::same(8);
+pub const R_SM: CornerRadius = CornerRadius::same(7);
+pub const R_MD: CornerRadius = CornerRadius::same(10);
 
 pub const TITLEBAR: f32 = 48.0;
 pub const CHANNEL_ROW: f32 = 44.0;

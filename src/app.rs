@@ -278,9 +278,7 @@ fn row_flags(row: &Row, prefs: &crate::settings::Settings) -> Vec<Flag> {
 
 /// A highlight label: Headline 500 12/16, capitals, a little letter spacing, in the tint's ink.
 fn flag_label(painter: &egui::Painter, text: &str, color: Color32) -> Arc<Galley> {
-    let mut f = fmt(head_m(12.0), color);
-    f.extra_letter_spacing = 0.6;
-    painter.layout_job(LayoutJob::single_section(text.to_uppercase(), f))
+    painter.layout_job(LayoutJob::single_section(text.to_owned(), fmt(theme::text_m(13.0), color)))
 }
 
 struct Row {
@@ -784,7 +782,7 @@ fn layout_row(row: &Row, width: f32, painter: &egui::Painter, images: &Images, c
         }
         ChatEvent::Event { head: title, login, name, color, parts, kind, amount, .. } => {
             let (hue, icon) = activity_look(kind, login);
-            let (fill, ink) = hue.map_or((c.bar, c.ink2), |h| (h.bright(), h.deep()));
+            let (fill, ink) = hue.map_or((c.bar, c.ink2), |h| (theme::mix(c.panel, h.text(), 0.12), h.text()));
             let mut items =
                 vec![Item { rect: Rect::from_min_size(pos2(PAD_X, 8.0), vec2(40.0, 40.0)), kind: ItemKind::Square { fill, ink, icon }, hit: None, dim: false }];
             let x = PAD_X + 40.0 + 16.0;

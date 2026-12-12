@@ -1,5 +1,5 @@
 //! The live band above chat: hype train, prediction, poll, the pinned message and Shared Chat,
-//! on one steel band that takes at most 48% of the window and scrolls inside.
+//! in one panel that takes at most 48% of the window and scrolls inside.
 
 use super::widgets::{self, Tone};
 use super::*;
@@ -210,7 +210,7 @@ impl App {
                     check: false,
                     value: format!("{p100}%"),
                     frac,
-                    fill: Hue::Accent.bright(),
+                    fill: Hue::Accent.text(),
                 });
                 body.push(Block::Columns(vec![("Top bits".into(), top_value(&t.top, "bits")), ("Top gifts".into(), top_value(&t.top, "subscription"))]));
                 if t.record.is_some_and(|r| t.level > r) {
@@ -326,7 +326,7 @@ impl App {
                     check: won,
                     value: format!("{}% ({})", pct(ch.votes, total), n(ch.votes)),
                     frac: if total > 0 { ch.votes as f32 / total as f32 } else { 0.0 },
-                    fill: if grey { c.barh } else { Hue::Accent.bright() },
+                    fill: if grey { c.edge } else { Hue::Accent.text() },
                 });
             }
             let lead = po.choices.iter().max_by_key(|x| x.votes);
@@ -399,7 +399,7 @@ impl App {
     fn build_item(&self, painter: &egui::Painter, it: &Item, width: f32, folded: bool) -> Built {
         let c = p();
         let mut shapes = Vec::new();
-        let (l, r) = (16.0, width - 8.0);
+        let (l, r) = (24.0, width - 24.0);
         let x_key = Rect::from_min_size(pos2(r - KEY, 0.0), vec2(KEY, KEY));
         let mut text_r = x_key.left() - 8.0;
         // Time left: clock and mono, right of the title.
@@ -414,7 +414,7 @@ impl App {
         let foldable = !it.body.is_empty() || it.message.is_some();
         let hue_c = it.hue.map_or(c.ink2, |h| h.text());
         shapes.push(icon_shape(painter, it.icon, pos2(l + 8.0, 8.0), 16.0, hue_c));
-        let kind = widgets::one_line(painter, it.kind.clone(), text_m(12.0), c.ink2, text_r - l - 24.0 - 24.0);
+        let kind = widgets::one_line(painter, it.kind.clone(), text_m(13.0), hue_c, text_r - l - 24.0 - 24.0);
         shapes.push(egui::Shape::galley(pos2(l + 24.0, 8.0 - kind.size().y / 2.0), kind.clone(), c.ink2));
         if foldable && it.message.is_none() {
             let cx = l + 24.0 + kind.size().x + 4.0 + 8.0;
@@ -562,7 +562,7 @@ impl App {
         let content_h = total(&built);
         let h = content_h.min(budget);
         let band = Rect::from_min_size(rect.min, vec2(width, h));
-        painter.rect_filled(band, 0.0, c.steel);
+        painter.rect_filled(band.shrink2(vec2(8.0, 2.0)), theme::R_MD, c.panel);
         let mut toggle: Option<String> = None;
         let mut dismiss: Option<String> = None;
         ui.scope_builder(UiBuilder::new().max_rect(band), |ui| {
@@ -621,13 +621,15 @@ impl App {
     }
 }
 
-/// An 8 tall bar on a paper track.
+/// Square cells stay square at every width. Only their spacing changes.
 fn bar(shapes: &mut Vec<egui::Shape>, track: Rect, frac: f32, fill: Color32) {
-    shapes.push(egui::Shape::rect_filled(track, CornerRadius::same(4), p().paper));
-    let f = frac.clamp(0.0, 1.0);
-    if f > 0.0 {
-        let w = (track.width() * f).max(8.0);
-        shapes.push(egui::Shape::rect_filled(Rect::from_min_size(track.min, vec2(w, 8.0)), CornerRadius::same(4), fill));
+    let count = (track.width() / 8.0).floor().max(1.0) as usize;
+    let step = (track.width() - 5.0) / count.saturating_sub(1).max(1) as f32;
+    let active = (frac.clamp(0.0, 1.0) * count as f32).round() as usize;
+    for i in 0..count {
+        let center = pos2(track.left() + 2.5 + i as f32 * step, track.center().y);
+        let cell = Rect::from_center_size(center, vec2(5.0, 5.0));
+        shapes.push(egui::Shape::rect_filled(cell, 1.0, if i < active { fill } else { p().barp }));
     }
 }
 

@@ -313,7 +313,7 @@ impl App {
             let fill = if resp.is_pointer_button_down_on() {
                 c.barp
             } else if on {
-                c.barh
+                mix(c.steel, theme::accent_text(), t * 0.08)
             } else {
                 mix(Color32::TRANSPARENT, c.bar, t)
             };

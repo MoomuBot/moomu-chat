@@ -427,7 +427,8 @@ impl App {
         if let Some(pick) = picked {
             self.send_pick = Some(pick);
         }
-        let outside = ctx.input(|inp| inp.pointer.any_pressed() && inp.pointer.interact_pos().is_some_and(|pt| !area.response.rect.contains(pt) && !key.contains(pt)));
+        let outside =
+            ctx.input(|inp| inp.pointer.any_pressed() && inp.pointer.interact_pos().is_some_and(|pt| !area.response.rect.contains(pt) && !key.contains(pt)));
         if picked.is_some() || outside || ctx.input_mut(|inp| inp.consume_key(Modifiers::NONE, Key::Escape)) {
             self.send_menu = false;
             self.focus_composer = true;
@@ -531,9 +532,10 @@ impl App {
             }
             inner.min.y += KEY + 4.0;
         }
-        let field_rect = Rect::from_min_size(inner.min, vec2(inner.width(), KEY));
-        // The emote key takes the field's last 44 for its hit area, but its fill sits 4 in from
-        // the field's edges, so it never covers the focus bar along the bottom.
+        // Fixed targets keep the message, emotes and send actions in the same
+        // places while typing. Preserve room for the draft in narrow windows.
+        let send_rect = Rect::from_min_size(pos2(inner.right() - KEY, inner.top()), vec2(KEY, KEY));
+        let field_rect = Rect::from_min_size(inner.min, vec2(inner.width() - KEY - 8.0, KEY));
         let key_rect = Rect::from_min_size(pos2(field_rect.right() - KEY, field_rect.top()), vec2(KEY, KEY));
         let key_fill = key_rect.shrink(4.0);
         let id = Id::unique("composer");
@@ -597,7 +599,7 @@ impl App {
         }
 
         // The field, then the counter and the emote key inside it.
-        let show_len = crate::settings::get().show_length && !self.composer.is_empty() && !offline;
+        let show_len = field_rect.width() >= 264.0 && crate::settings::get().show_length && !self.composer.is_empty() && !offline;
         let count = self.inline.sent_len(&self.composer);
         let max = self.max_len();
         let counter = show_len.then(|| ui.painter().layout_no_wrap(format!("{count}/{max}"), mono(13.0), if count > max { c.danger } else { c.muted }));
@@ -616,24 +618,16 @@ impl App {
         let under = if offline {
             c.sunk
         } else if focused {
-            c.raised
+            c.bar
         } else {
-            c.paper
+            c.panel
         };
         {
             let painter = ui.painter().clone();
-            if offline {
-                painter.rect_filled(field_rect, R_SM, c.sunk);
-            } else if focused {
-                painter.rect_filled(field_rect, R_SM, c.raised);
-                painter.rect_filled(
-                    Rect::from_min_max(pos2(field_rect.left(), field_rect.bottom() - 2.0), field_rect.max),
-                    CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 },
-                    c.focusbar,
-                );
-            } else {
-                painter.rect_filled(field_rect, R_SM, c.paper);
-                painter.rect_stroke(field_rect, R_SM, Stroke::new(1.0, c.edge), egui::StrokeKind::Inside);
+            painter.rect_filled(field_rect, R_SM, under);
+            if focused && !offline {
+                let line = Rect::from_min_max(pos2(field_rect.left() + 7.0, field_rect.bottom() - 2.0), pos2(field_rect.right() - 7.0, field_rect.bottom()));
+                painter.rect_filled(line, 1.0, c.focusbar);
             }
             let lead = self.send_key(ui, field_rect, under, offline);
             let edit_rect = Rect::from_min_max(pos2(field_rect.left() + (lead - 8.0).max(0.0), field_rect.top()), pos2(text_right, field_rect.bottom()));
@@ -739,6 +733,10 @@ impl App {
             ctx.memory_mut(|m| m.request_focus(id));
             set_cursor_end(&ctx, id, &self.composer);
         }
+        let ready = !offline && !self.composer.trim().is_empty();
+        let send = widgets::key_at(ui, send_rect, Id::unique("send-draft"), "", Some("send"), if ready { Tone::Primary } else { Tone::Plain }, ready);
+        widgets::tip(&ctx, &send, "Send message (Enter)");
+        submit |= ready && send.clicked();
         if submit && !offline {
             self.submit(&ctx);
             ctx.memory_mut(|m| m.request_focus(id));

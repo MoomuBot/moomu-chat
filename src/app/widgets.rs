@@ -35,13 +35,12 @@ fn key_colors(ui: &egui::Ui, id: Id, resp: &Response, tone: Tone, enabled: bool)
         Tone::Plain | Tone::Toggle(false) => (if pressed { c.barp } else { mix(c.bar, c.barh, t) }, c.ink),
         Tone::Quiet => (if pressed { c.barp } else { mix(Color32::TRANSPARENT, c.bar, t) }, c.ink),
         Tone::QuietDanger => (if pressed { c.barp } else { mix(Color32::TRANSPARENT, c.bar, t) }, c.danger),
-        // Moomu's royal blue, a step darker in light and lighter in dark on hover, as on moomu.live.
         Tone::Primary => {
-            let (rest, over) = if theme::is_dark() { (theme::ACCENT_DARK, rgb(0x4a6de3)) } else { (theme::ACCENT_LIGHT, rgb(0x2749bf)) };
-            (if pressed { over } else { mix(rest, over, t) }, theme::ON_ACCENT)
+            let fill = theme::accent();
+            (if pressed { mix(fill, Color32::BLACK, 0.16) } else { mix(fill, Color32::WHITE, t * 0.05) }, theme::ON_ACCENT)
         }
         Tone::Danger => (if pressed { mix(c.red, Color32::BLACK, 0.2) } else { mix(c.red, mix(c.red, Color32::BLACK, 0.12), t) }, ON_RED),
-        Tone::Toggle(true) => (if pressed { c.barp } else { c.barh }, c.ink),
+        Tone::Toggle(true) => (if pressed { c.barp } else { mix(c.steel, theme::accent_text(), t * 0.08) }, theme::accent_text()),
     }
 }
 
@@ -164,15 +163,9 @@ pub fn switch(ui: &mut egui::Ui, rect: Rect, id: Id, on: bool) -> Response {
     let resp = ui.interact(rect, id, Sense::click());
     let track = Rect::from_center_size(rect.center(), vec2(48.0, 24.0));
     let t = ui.ctx().animate_bool_with_time(id.with("knob"), on, if reduce_motion() { 0.0 } else { COLOR_TIME });
-    // Ink when on, with a paper knob, as on the dashboard.
-    let off_fill = c.barh;
-    let on_fill = c.ink;
-    ui.painter().rect_filled(track, CornerRadius::same(12), mix(off_fill, on_fill, t));
-    if t < 1.0 {
-        ui.painter().rect_stroke(track, CornerRadius::same(12), Stroke::new(1.0, c.edge.gamma_multiply(1.0 - t)), egui::StrokeKind::Inside);
-    }
+    ui.painter().rect_filled(track, CornerRadius::same(12), mix(c.barp, theme::accent(), t));
     let knob = pos2(track.left() + 12.0 + 24.0 * t, track.center().y);
-    ui.painter().circle_filled(knob, 8.0, mix(c.ink2, c.paper, t));
+    ui.painter().circle_filled(knob, 8.0, mix(c.ink2, theme::ON_ACCENT, t));
     focus_ring(ui, track, &resp, CornerRadius::same(12));
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -180,8 +173,7 @@ pub fn switch(ui: &mut egui::Ui, rect: Rect, id: Id, on: bool) -> Response {
     resp
 }
 
-/// A text field filling `rect`: 1px edge on paper at rest; raised with a 2px bottom bar while
-/// focused, never a ring. `invalid` draws the danger edge.
+/// Inset field with a focus bar and an optional error outline.
 #[allow(clippy::too_many_arguments)]
 pub fn field_at(ui: &mut egui::Ui, rect: Rect, id: Id, text: &mut String, hint: &str, font: egui::FontId, enabled: bool, invalid: bool) -> Response {
     field_inner(ui, rect, id, text, hint, font, enabled, invalid, false)
@@ -194,12 +186,11 @@ pub fn search_field_at(ui: &mut egui::Ui, rect: Rect, id: Id, text: &mut String,
     let focused = ui.ctx().memory(|m| m.has_focus(id));
     let painter = ui.painter().clone();
     if focused {
-        painter.rect_filled(rect, R_SM, c.raised);
+        painter.rect_filled(rect, R_SM, c.barh);
         let bar = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 2.0), rect.max);
         painter.rect_filled(bar, CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, c.focusbar);
     } else {
-        painter.rect_filled(rect, R_SM, c.paper);
-        painter.rect_stroke(rect, R_SM, Stroke::new(1.0, c.edge), egui::StrokeKind::Inside);
+        painter.rect_filled(rect, R_SM, c.bar);
     }
     crate::icons::paint(&painter, "search", pos2(rect.left() + 12.0 + 8.0, rect.center().y), 16.0, c.muted);
     let inner = Rect::from_min_max(pos2(rect.left() + 36.0, rect.top()), pos2(rect.right() - 12.0, rect.bottom()));
@@ -243,14 +234,13 @@ fn field_inner(
     if !enabled {
         painter.rect_filled(rect, R_SM, c.sunk);
     } else if focused {
-        painter.rect_filled(rect, R_SM, c.raised);
+        painter.rect_filled(rect, R_SM, c.barh);
         let bar = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 2.0), rect.max);
         painter.rect_filled(bar, CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, c.focusbar);
     } else {
-        painter.rect_filled(rect, R_SM, c.paper);
-        painter.rect_stroke(rect, R_SM, Stroke::new(1.0, if invalid { c.danger } else { c.edge }), egui::StrokeKind::Inside);
+        painter.rect_filled(rect, R_SM, c.bar);
     }
-    if invalid && focused {
+    if invalid && enabled {
         painter.rect_stroke(rect, R_SM, Stroke::new(1.0, c.danger), egui::StrokeKind::Inside);
     }
     let inner = rect.shrink2(vec2(16.0, 0.0));
@@ -294,9 +284,8 @@ pub fn segmented(ui: &mut egui::Ui, id: Id, choices: &[&str], value: &mut u8) ->
         let resp = ui.interact(hit, rid, Sense::click());
         let chosen = *value as usize == i;
         let t = hover_t(ui.ctx(), rid.with("h"), resp.hovered());
-        // The chosen one is filled with ink, as on moomu.live, so it reads at a glance.
         let fill = if chosen {
-            mix(c.ink, c.ink2, t)
+            mix(c.steel, theme::accent_text(), t * 0.08)
         } else if resp.is_pointer_button_down_on() {
             c.barp
         } else {
@@ -304,7 +293,7 @@ pub fn segmented(ui: &mut egui::Ui, id: Id, choices: &[&str], value: &mut u8) ->
         };
         ui.painter().rect_filled(r, R_SM, fill);
         let font = if chosen { theme::text_m(14.0) } else { theme::text(14.0) };
-        ui.painter().text(r.center(), Align2::CENTER_CENTER, *label, font, if chosen { c.paper } else { c.ink2 });
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, *label, font, if chosen { theme::accent_text() } else { c.ink2 });
         focus_ring(ui, r, &resp, R_SM);
         if resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -508,8 +497,4 @@ fn paint_glyph(painter: &egui::Painter, sq: Rect, glyph: Glyph, ink: Color32) {
     match glyph {
         Glyph::Icon(name) => icons::paint(painter, name, sq.center(), if icons::is_solid(name) { 16.0 } else { 14.0 }, ink),
     }
-}
-
-const fn rgb(hex: u32) -> Color32 {
-    Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
