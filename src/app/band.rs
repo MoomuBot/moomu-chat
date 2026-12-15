@@ -404,7 +404,7 @@ impl App {
                 key: format!("twitch-pin:{}", pin.id),
                 icon: "p-twitch",
                 hue: Some(Hue::Twitch),
-                kind: if pin.by.is_empty() { "Pinned on Twitch".into() } else { format!("Pinned on Twitch by {}", pin.by) },
+                kind: if pin.by.is_empty() { "Pinned on Twitch".into() } else { format!("Pinned by {}", pin.by) },
                 title: None,
                 message: Some(message),
                 time_left: pin.until.map(|u| left(u, now)),

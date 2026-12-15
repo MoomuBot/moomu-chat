@@ -935,9 +935,17 @@ impl Backend {
         let mut delivered = Vec::new();
         let own = Platform::of(&room);
         let joined = format!("+{room}");
-        for platform in recipients {
-            let key = if platform == own { &room } else { &joined };
-            let result = if self.demo.load(Ordering::Relaxed) { Ok(None) } else { self.platform_send(platform, key, &room, &text, reply.clone()).await };
+        // An unresponsive destination must not hold up delivery to other chats.
+        // Keep these futures in the same cancellable account session and report
+        // results in the order the sender selected, even if replies arrive out of order.
+        let sends = recipients.into_iter().map(|platform| {
+            let (key, room, text, reply) = (if platform == own { &room } else { &joined }, &room, &text, reply.clone());
+            async move {
+                let result = if self.demo.load(Ordering::Relaxed) { Ok(None) } else { self.platform_send(platform, key, room, text, reply).await };
+                (platform, result)
+            }
+        });
+        for (platform, result) in futures_util::future::join_all(sends).await {
             match result {
                 Ok(note) => {
                     if let Some(note) = note {
