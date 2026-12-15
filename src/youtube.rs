@@ -5,7 +5,11 @@
 //! Every call counts against the Google project's daily quota (10,000 units unless Google
 //! raised it): reading costs 5 a call, sending 20, a ban 200.
 
-use crate::lines::{self, ChatEvent, Part};
+mod emotes;
+pub use emotes::{global_emotes, picker_emotes};
+
+use crate::lines::{self, ChatEvent};
+use crate::live::{Choice, Live, Poll};
 use crate::oauth::{Account, ApiError, ObjectScanner, Provider};
 use crate::platform::{mark, Platform, YT};
 use crate::ui_events::{Notify, Ui};
@@ -17,12 +21,9 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
-pub static PROVIDER: Provider = Provider {
-    name: "YouTube",
-    token_url: "https://oauth2.googleapis.com/token",
-};
+pub static PROVIDER: Provider = Provider { name: "YouTube", token_url: "https://oauth2.googleapis.com/token" };
 
-const API: &str = "https://www.googleapis.com/youtube/v3";
+const API: &str = "https://youtube.googleapis.com/youtube/v3";
 const PARTS: &str = "id,snippet,authorDetails";
 /// The least time between two reads of the chat, whatever YouTube suggests, to spare quota.
 const POLL_FLOOR: Duration = Duration::from_secs(6);
@@ -38,9 +39,17 @@ pub struct Found {
 }
 
 async fn own_live(acct: &Account) -> Result<Option<String>, ApiError> {
+    let mut cache = acct.readers.own.lock().await;
+    if let Some((last, result)) = &*cache {
+        if last.elapsed() < Duration::from_secs(30) {
+            return Ok(result.clone());
+        }
+    }
     let q = [("part", "snippet".to_string()), ("broadcastStatus", "active".into()), ("broadcastType", "all".into()), ("maxResults", "5".into())];
     let v = acct.call(Method::GET, &format!("{API}/liveBroadcasts"), &q, None).await?;
-    Ok(v["items"].as_array().into_iter().flatten().find_map(|b| b["snippet"]["liveChatId"].as_str().filter(|c| !c.is_empty())).map(str::to_string))
+    let id = v["items"].as_array().into_iter().flatten().find_map(|b| b["snippet"]["liveChatId"].as_str().filter(|c| !c.is_empty())).map(str::to_string);
+    *cache = Some((std::time::Instant::now(), id.clone()));
+    Ok(id)
 }
 
 async fn video_chat(acct: &Account, video: &str) -> Result<Option<(Found, Option<String>)>, ApiError> {
@@ -123,12 +132,12 @@ fn roles(a: &Value) -> Vec<crate::emotes::Badge> {
     out
 }
 
-fn text_parts(text: &str) -> Vec<Part> {
-    lines::parts(text, "", &HashMap::new(), 0)
-}
-
 /// One item from YouTube's live chat as the lines it shows as. Unknown kinds show nothing.
 pub fn item(v: &Value, me: &Me, old: bool) -> Vec<ChatEvent> {
+    item_with_emotes(v, me, old, &emotes::GLOBALS)
+}
+
+fn item_with_emotes(v: &Value, me: &Me, old: bool, map: &emotes::Map) -> Vec<ChatEvent> {
     let s = &v["snippet"];
     let a = &v["authorDetails"];
     let id = format!("{YT}{}", v["id"].as_str().unwrap_or_default());
@@ -144,7 +153,7 @@ pub fn item(v: &Value, me: &Me, old: bool) -> Vec<ChatEvent> {
         name: name.clone(),
         color: color.clone(),
         badges: Vec::new(),
-        parts: text_parts(text),
+        parts: emotes::parts(text, map),
         old,
         accent: None,
         kind: kind.into(),
@@ -165,7 +174,7 @@ pub fn item(v: &Value, me: &Me, old: bool) -> Vec<ChatEvent> {
                 name,
                 color,
                 badges: roles(a),
-                parts: text_parts(text),
+                parts: emotes::parts(text, map),
                 action: false,
                 hl,
                 reply_me: false,
@@ -234,6 +243,7 @@ pub fn item(v: &Value, me: &Me, old: bool) -> Vec<ChatEvent> {
 
 /// A running YouTube chat.
 pub struct Shared {
+    emotes: RwLock<Arc<emotes::Map>>,
     pub channel_id: RwLock<String>,
     pub chat_id: RwLock<String>,
     /// The signed-in channel's own chat.
@@ -278,6 +288,7 @@ pub struct Start {
 
 pub fn start(notify: Notify, acct: Arc<Account>, me: Me, s: Start) -> Session {
     let shared = Arc::new(Shared {
+        emotes: RwLock::new(emotes::GLOBALS.clone()),
         channel_id: RwLock::new(String::new()),
         chat_id: RwLock::new(String::new()),
         own: s.merged,
@@ -300,6 +311,7 @@ pub fn start(notify: Notify, acct: Arc<Account>, me: Me, s: Start) -> Session {
 /// Lines read so far, so a reconnect shows none twice.
 #[derive(Default)]
 struct Seen {
+    poll: Option<(Poll, bool)>,
     order: VecDeque<String>,
     set: HashSet<String>,
 }
@@ -319,6 +331,20 @@ impl Seen {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct Readers {
+    feeds: Mutex<HashMap<String, std::sync::Weak<Publisher>>>,
+    own: tokio::sync::Mutex<Option<(std::time::Instant, Option<String>)>>,
+}
+
+#[derive(Clone)]
+enum Update {
+    Page(Arc<Value>, bool, bool),
+    Delayed,
+    Stop(Stop),
+}
+
+#[derive(Clone, Copy)]
 enum Stop {
     /// The stream ended: look for the next one.
     Ended,
@@ -330,8 +356,10 @@ enum Stop {
 
 async fn run(notify: Notify, acct: Arc<Account>, me: Me, s: Start, shared: Arc<Shared>) {
     let say = |text: &str| notify(Ui::Chat { channel: s.route.clone(), batch: vec![ChatEvent::Sys { text: text.into() }] });
+    let mut emote_lookup = tokio::task::JoinSet::new();
     let mut announced = false;
     let mut said_offline = false;
+    let mut delayed = false;
     let mut backoff = Duration::from_secs(5);
     loop {
         // Your own broadcasts cost 1 unit to check; another channel's search costs more, so
@@ -353,9 +381,14 @@ async fn run(notify: Notify, acct: Arc<Account>, me: Me, s: Start, shared: Arc<S
                 return;
             }
             Err(e) if e.unauthorized() => return,
-            Err(e) if e.reason == "quotaExceeded" => {
-                say("YouTube's daily limit for this Google project is used up, so YouTube chat pauses until it resets at midnight Pacific.");
-                tokio::time::sleep(Duration::from_secs(1800)).await;
+            Err(e) if quota(&e) || throttled(&e) => {
+                if !delayed {
+                    say(if quota(&e) { DAILY_NOTICE } else { "YouTube asked Chat to slow down. Checking again automatically." });
+                }
+                delayed = true;
+                let rest = if quota(&e) { Duration::from_secs(3600) } else { retry_wait(&e, backoff) };
+                backoff = (rest * 2).min(Duration::from_secs(300));
+                tokio::time::sleep(rest).await;
                 continue;
             }
             Err(e) => {
@@ -369,8 +402,9 @@ async fn run(notify: Notify, acct: Arc<Account>, me: Me, s: Start, shared: Arc<S
                 continue;
             }
         };
+        delayed = false;
         backoff = Duration::from_secs(5);
-        *shared.channel_id.write().unwrap_or_else(|e| e.into_inner()) = found.channel_id.clone();
+        emotes::set_channel(&mut emote_lookup, &shared, &notify, &s.route, &found.channel_id);
         let own = !me.channel_id.is_empty() && found.channel_id == me.channel_id;
         if !announced && !s.merged {
             announced = true;
@@ -395,10 +429,12 @@ async fn run(notify: Notify, acct: Arc<Account>, me: Me, s: Start, shared: Arc<S
         };
         said_offline = false;
         *shared.chat_id.write().unwrap_or_else(|e| e.into_inner()) = chat_id.clone();
-        if s.merged {
-            say("Your YouTube live chat shows here too.");
-        }
         let stop = read(&notify, &acct, &me, &s.route, &chat_id, &shared).await;
+        notify(Ui::Live { channel: s.route.clone(), live: Live::YoutubePoll(None, false) });
+        shared.moderator.store(own, Ordering::Relaxed);
+        if !s.merged && !own {
+            notify(Ui::Role { channel: s.route.clone(), moderator: false, broadcaster: false });
+        }
         shared.chat_id.write().unwrap_or_else(|e| e.into_inner()).clear();
         match stop {
             Stop::Ended => {
@@ -409,8 +445,9 @@ async fn run(notify: Notify, acct: Arc<Account>, me: Me, s: Start, shared: Arc<S
                 tokio::time::sleep(wait).await;
             }
             Stop::Quota => {
-                say("YouTube's daily limit for this Google project is used up, so YouTube chat pauses until it resets at midnight Pacific.");
-                tokio::time::sleep(Duration::from_secs(1800)).await;
+                say(DAILY_NOTICE);
+                delayed = true;
+                tokio::time::sleep(Duration::from_secs(3600)).await;
             }
             Stop::SignedOut => return,
         }
@@ -425,93 +462,270 @@ impl Shared {
 }
 
 /// What one answer from the chat holds.
-struct Page {
-    items: Vec<Value>,
-    next: Option<String>,
-    wait: Option<Duration>,
-    ended: bool,
+// The same message id is reused as results change. Track polls outside message deduplication.
+// https://developers.google.com/youtube/v3/live/docs/liveChatMessages
+fn active_poll(item: &Value) -> Option<(Poll, bool)> {
+    let details = &item["snippet"]["pollDetails"];
+    if details["status"] != "active" {
+        return None;
+    }
+    let meta = &details["metadata"];
+    let id = item["id"].as_str()?.trim();
+    let title = meta["questionText"].as_str()?.trim();
+    let options = meta["options"].as_array()?;
+    if id.is_empty() || title.is_empty() || !(2..=4).contains(&options.len()) {
+        return None;
+    }
+    let mut hidden = false;
+    let mut choices = Vec::with_capacity(options.len());
+    for option in options {
+        let label = option["optionText"].as_str()?.trim();
+        if label.is_empty() {
+            return None;
+        }
+        let tally = &option["tally"];
+        let votes = tally.as_u64().or_else(|| tally.as_str()?.parse().ok());
+        hidden |= votes.is_none();
+        choices.push(Choice { title: label.into(), votes: votes.unwrap_or_default() });
+    }
+    let poll = Poll { id: format!("{YT}{id}"), title: title.into(), choices, ends_ms: 0, ended: false, terminated: false };
+    Some((poll, hidden))
 }
 
-fn page(v: &Value) -> Page {
-    Page {
-        items: v["items"].as_array().cloned().unwrap_or_default(),
-        next: v["nextPageToken"].as_str().map(str::to_string),
-        wait: v["pollingIntervalMillis"].as_u64().map(Duration::from_millis),
-        ended: v["offlineAt"].as_str().is_some(),
+impl Seen {
+    fn poll_update(&mut self, response: &Value, snapshot: bool) -> Option<Live> {
+        let poll = if let Some(active) = response.get("activePollItem") {
+            active_poll(active)
+        } else if snapshot || response.get("offlineAt").is_some() {
+            None
+        } else {
+            // A stream chunk may contain only new messages. A historical close must
+            // never dismiss a newer poll or resurrect results in a different chat.
+            let item = response["items"].as_array()?.iter().rev().find(|v| v["snippet"]["type"] == "pollEvent")?;
+            if item["snippet"]["pollDetails"]["status"] == "closed" {
+                if self.poll.as_ref()?.0.id != format!("{YT}{}", item["id"].as_str()?) {
+                    return None;
+                }
+                None
+            } else {
+                Some(active_poll(item)?)
+            }
+        };
+        if poll == self.poll {
+            return None;
+        }
+        self.poll.clone_from(&poll);
+        Some(match poll {
+            Some((poll, hidden)) => Live::YoutubePoll(Some(poll), hidden),
+            None => Live::YoutubePoll(None, false),
+        })
     }
 }
+
+const DAILY_NOTICE: &str = "YouTube’s daily project quota is exhausted. Chat will retry automatically after the quota resets.";
 
 fn stop_for(e: &ApiError) -> Option<Stop> {
     match e.reason.as_str() {
         "liveChatEnded" | "liveChatNotFound" | "liveChatDisabled" => Some(Stop::Ended),
-        "quotaExceeded" => Some(Stop::Quota),
+        _ if quota(e) => Some(Stop::Quota),
         _ if e.unauthorized() => Some(Stop::SignedOut),
         _ if e.status == 404 => Some(Stop::Ended),
         _ => None,
     }
 }
 
-/// Reads one live chat until it ends. Tries YouTube's chat stream first, and asks again at
-/// YouTube's pace when the stream isn't offered.
-async fn read(notify: &Notify, acct: &Account, me: &Me, route: &str, chat_id: &str, shared: &Shared) -> Stop {
+fn quota(e: &ApiError) -> bool {
+    matches!(e.reason.as_str(), "quotaExceeded" | "dailyLimitExceeded" | "DAILY_LIMIT_EXCEEDED" | "QUOTA_EXCEEDED")
+}
+
+fn throttled(e: &ApiError) -> bool {
+    e.status == 429 || matches!(e.reason.as_str(), "rateLimitExceeded" | "userRateLimitExceeded" | "RATE_LIMIT_EXCEEDED" | "RESOURCE_EXHAUSTED")
+}
+
+// Measure from the response, not the request. Never shorten a server delay,
+// including on a long-running stream that just returned a final page.
+fn retry_wait(e: &ApiError, backoff: Duration) -> Duration {
+    let floor = if throttled(e) { Duration::from_secs(30) } else { POLL_FLOOR };
+    backoff.max(floor).max(e.retry_after.unwrap_or_default())
+}
+
+fn supports_fallback(e: &ApiError) -> bool {
+    !throttled(e) && !quota(e) && e.retry_after.is_none() && (matches!(e.status, 405 | 501) || matches!(e.reason.as_str(), "notImplemented" | "UNIMPLEMENTED"))
+}
+
+struct Publisher {
+    updates: tokio::sync::broadcast::Sender<Update>,
+    history: Mutex<History>,
+}
+
+#[derive(Default)]
+struct History {
+    started: bool,
+    items: VecDeque<Value>,
+    poll: Option<Value>,
+}
+
+impl History {
+    fn remember(&mut self, v: &Value, snapshot: bool) {
+        self.started = true;
+        for it in v["items"].as_array().into_iter().flatten() {
+            if it["snippet"]["type"] == "pollEvent" {
+                if it["snippet"]["pollDetails"]["status"] == "active" {
+                    self.poll = Some(it.clone());
+                } else if self.poll.as_ref().is_some_and(|p| p["id"] == it["id"]) {
+                    self.poll = None;
+                }
+            } else {
+                if self.items.len() >= 100 {
+                    self.items.pop_front();
+                }
+                self.items.push_back(it.clone());
+            }
+        }
+        if snapshot || v.get("activePollItem").is_some() {
+            self.poll = v.get("activePollItem").filter(|it| !it.is_null()).cloned();
+        }
+    }
+}
+type Subscription = tokio::sync::broadcast::Receiver<Update>;
+
+impl Readers {
+    /// A video URL, a channel tab and the merged inbox can all resolve to the
+    /// same liveChatId. They share one network task for this signed-in account.
+    fn subscribe(&self, id: &str) -> (Subscription, Option<Arc<Publisher>>, Option<Value>) {
+        let mut feeds = self.feeds.lock().unwrap_or_else(|e| e.into_inner());
+        feeds.retain(|_, weak| weak.strong_count() > 0);
+        if let Some(tx) = feeds.get(id).and_then(|weak| weak.upgrade()) {
+            // Subscribe under the same lock as publish, so no page can be
+            // lost or delivered twice between the snapshot and subscription.
+            let history = tx.history.lock().unwrap_or_else(|e| e.into_inner());
+            let rx = tx.updates.subscribe();
+            if tx.updates.receiver_count() > 1 {
+                let snapshot = history.started.then(|| json!({"items": history.items, "activePollItem": history.poll}));
+                return (rx, None, snapshot);
+            }
+        }
+        let (updates, rx) = tokio::sync::broadcast::channel(8);
+        let tx = Arc::new(Publisher { updates, history: Mutex::default() });
+        feeds.insert(id.to_owned(), Arc::downgrade(&tx));
+        (rx, Some(tx), None)
+    }
+}
+
+async fn read(notify: &Notify, acct: &Arc<Account>, me: &Me, route: &str, chat_id: &str, shared: &Shared) -> Stop {
+    use tokio::sync::broadcast::error::RecvError;
+    let (mut rx, publisher, replay) = acct.readers.subscribe(chat_id);
+    if let Some(tx) = publisher {
+        let acct = acct.clone();
+        let id = chat_id.to_owned();
+        tokio::spawn(async move {
+            tokio::select! {
+                biased;
+                _ = tx.updates.closed() => {},
+                stop = pump(&acct, &id, &tx) => { let _ = tx.updates.send(Update::Stop(stop)); }
+            }
+        });
+    }
     let mut seen = Seen::default();
+    if let Some(v) = replay {
+        if let Some(live) = seen.poll_update(&v, true) {
+            notify(Ui::Live { channel: route.into(), live });
+        }
+        deliver(notify, me, route, &v, &mut seen, true, shared);
+    }
+    let say = |text: &str| notify(Ui::Chat { channel: route.into(), batch: vec![ChatEvent::Sys { text: text.into() }] });
+    loop {
+        match rx.recv().await {
+            Ok(Update::Page(v, snapshot, old)) => {
+                if let Some(live) = seen.poll_update(&v, snapshot) {
+                    notify(Ui::Live { channel: route.into(), live });
+                }
+                deliver(notify, me, route, &v, &mut seen, old, shared);
+            }
+            Ok(Update::Delayed) => say("YouTube asked Chat to slow down. Reading will resume automatically."),
+            Ok(Update::Stop(stop)) => return stop,
+            Err(RecvError::Closed) => return Stop::Ended,
+            Err(RecvError::Lagged(_)) => say("Some YouTube messages were missed while Chat was catching up."),
+        }
+    }
+}
+
+async fn pump(acct: &Account, chat_id: &str, tx: &Publisher) -> Stop {
     let mut token: Option<String> = None;
-    let mut first = true;
     let mut streaming = true;
-    let mut backoff = Duration::from_secs(2);
+    let mut backoff = POLL_FLOOR;
+    let mut delayed = false;
     loop {
         let mut q: Vec<(&str, String)> = vec![("liveChatId", chat_id.to_string()), ("part", PARTS.into()), ("maxResults", "500".into())];
         if let Some(t) = &token {
             q.push(("pageToken", t.clone()));
         }
-        let started = tokio::time::Instant::now();
         let result = if streaming {
-            stream_once(notify, acct, me, route, &q, &mut seen, &mut token, &mut first, shared).await
+            stream_once(acct, &q, tx, &mut token).await
         } else {
-            poll_once(notify, acct, me, route, &q, &mut seen, &mut token, &mut first, shared).await
+            acct.call(Method::GET, &format!("{API}/liveChat/messages"), &q, None).await.map(|v| publish(tx, v, true, &mut token))
         };
-        match result {
+        let rest = match result {
             Ok(Read::Ended) => return Stop::Ended,
             Ok(Read::NoStream) => {
-                log::info!("youtube: chat stream not offered, asking at YouTube's pace");
                 streaming = false;
-                continue;
+                POLL_FLOOR
             }
             Ok(Read::Again(wait)) => {
-                backoff = Duration::from_secs(2);
-                // A stream that stayed open goes straight back; one that closed at once waits
-                // like a poll would, so quota isn't spent faster than asking would spend it.
-                let rest = wait.unwrap_or(POLL_FLOOR).clamp(POLL_FLOOR, Duration::from_secs(30)).saturating_sub(started.elapsed());
-                tokio::time::sleep(rest).await;
+                backoff = POLL_FLOOR;
+                delayed = false;
+                wait.max(POLL_FLOOR)
             }
             Err(e) => {
                 if let Some(stop) = stop_for(&e) {
                     return stop;
                 }
-                log::warn!("youtube chat: {e}");
-                tokio::time::sleep(backoff).await;
-                backoff = (backoff * 2).min(Duration::from_secs(60));
+                let rest = retry_wait(&e, backoff);
+                if throttled(&e) && !delayed {
+                    let _ = tx.updates.send(Update::Delayed);
+                    delayed = true;
+                }
+                backoff = (rest * 2).min(Duration::from_secs(300));
+                rest
             }
-        }
+        };
+        tokio::time::sleep(rest).await;
     }
 }
 
 enum Read {
     Ended,
     NoStream,
-    Again(Option<Duration>),
+    Again(Duration),
 }
 
-#[allow(clippy::too_many_arguments)]
-fn deliver(notify: &Notify, me: &Me, route: &str, p: Page, seen: &mut Seen, token: &mut Option<String>, first: &mut bool, shared: &Shared) -> bool {
-    let old = std::mem::replace(first, false);
+fn publish(tx: &Publisher, v: Value, snapshot: bool, token: &mut Option<String>) -> Read {
+    if let Some(next) = v["nextPageToken"].as_str().filter(|t| !t.is_empty()) {
+        *token = Some(next.into());
+    }
+    let wait = v["pollingIntervalMillis"].as_u64().map(Duration::from_millis).unwrap_or(POLL_FLOOR);
+    let ended = v["offlineAt"].as_str().is_some_and(|s| !s.is_empty())
+        || v["items"].as_array().into_iter().flatten().any(|it| it["snippet"]["type"] == "chatEndedEvent");
+    let mut history = tx.history.lock().unwrap_or_else(|e| e.into_inner());
+    let old = !history.started;
+    history.remember(&v, snapshot);
+    let _ = tx.updates.send(Update::Page(Arc::new(v), snapshot, old));
+    if ended {
+        Read::Ended
+    } else {
+        Read::Again(wait)
+    }
+}
+
+fn deliver(notify: &Notify, me: &Me, route: &str, page: &Value, seen: &mut Seen, old: bool, shared: &Shared) {
+    let map = shared.emotes.read().unwrap_or_else(|e| e.into_inner()).clone();
     let mut batch = Vec::new();
-    for it in &p.items {
-        if !seen.first_time(it["id"].as_str().unwrap_or_default()) {
+    for it in page["items"].as_array().into_iter().flatten() {
+        if it["snippet"]["type"] == "pollEvent" || !seen.first_time(it["id"].as_str().unwrap_or_default()) {
             continue;
         }
         if it["snippet"]["type"] == "chatEndedEvent" {
-            return true;
+            break;
         }
         let a = &it["authorDetails"];
         if let Some(ch) = a["channelId"].as_str() {
@@ -522,62 +736,22 @@ fn deliver(notify: &Notify, me: &Me, route: &str, p: Page, seen: &mut Seen, toke
                 notify(Ui::Role { channel: route.to_string(), moderator: true, broadcaster: false });
             }
         }
-        batch.extend(item(it, me, old));
-    }
-    if let Some(n) = p.next {
-        *token = Some(n);
+        batch.extend(item_with_emotes(it, me, old, &map));
     }
     if !batch.is_empty() {
         notify(Ui::Chat { channel: route.to_string(), batch });
     }
-    p.ended
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn poll_once(
-    notify: &Notify,
-    acct: &Account,
-    me: &Me,
-    route: &str,
-    q: &[(&str, String)],
-    seen: &mut Seen,
-    token: &mut Option<String>,
-    first: &mut bool,
-    shared: &Shared,
-) -> Result<Read, ApiError> {
-    let v = acct.call(Method::GET, &format!("{API}/liveChat/messages"), q, None).await?;
-    let p = page(&v);
-    let wait = p.wait;
-    if deliver(notify, me, route, p, seen, token, first, shared) {
-        return Ok(Read::Ended);
-    }
-    Ok(Read::Again(wait))
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn stream_once(
-    notify: &Notify,
-    acct: &Account,
-    me: &Me,
-    route: &str,
-    q: &[(&str, String)],
-    seen: &mut Seen,
-    token: &mut Option<String>,
-    first: &mut bool,
-    shared: &Shared,
-) -> Result<Read, ApiError> {
+async fn stream_once(acct: &Account, q: &[(&str, String)], tx: &Publisher, token: &mut Option<String>) -> Result<Read, ApiError> {
     let mut r = match acct.stream(&format!("{API}/liveChat/messages/stream"), q).await {
         Ok(r) => r,
-        Err(e) if stop_for(&e).is_some() => return Err(e),
-        Err(e) if e.status == 0 => return Err(e),
-        Err(e) => {
-            log::info!("youtube stream: {e}");
-            return Ok(Read::NoStream);
-        }
+        Err(e) if supports_fallback(&e) => return Ok(Read::NoStream),
+        Err(e) => return Err(e),
     };
     let mut scan = ObjectScanner::default();
     let mut got = false;
-    let mut wait = None;
+    let mut wait = POLL_FLOOR;
     loop {
         let chunk = match r.chunk().await {
             Ok(Some(c)) => c,
@@ -586,23 +760,22 @@ async fn stream_once(
                 if got {
                     break;
                 }
-                return Err(ApiError { status: 0, message: e.to_string(), reason: String::new() });
+                return Err(ApiError { retry_after: None, status: 0, message: e.to_string(), reason: String::new() });
             }
         };
         for v in scan.push(&chunk) {
             if v.get("error").is_some() {
-                let e = ApiError {
-                    status: v["error"]["code"].as_u64().unwrap_or(0) as u16,
-                    message: v["error"]["message"].as_str().unwrap_or("YouTube stopped the chat.").into(),
-                    reason: v["error"]["errors"][0]["reason"].as_str().or_else(|| v["error"]["status"].as_str()).unwrap_or_default().into(),
-                };
-                return Err(e);
+                let code = v["error"]["code"]
+                    .as_u64()
+                    .and_then(|n| u16::try_from(n).ok())
+                    .and_then(|n| reqwest::StatusCode::from_u16(n).ok())
+                    .unwrap_or(reqwest::StatusCode::BAD_GATEWAY);
+                return Err(ApiError::from_body(code, &v, "YouTube"));
             }
             got = true;
-            let p = page(&v);
-            wait = p.wait.or(wait);
-            if deliver(notify, me, route, p, seen, token, first, shared) {
-                return Ok(Read::Ended);
+            match publish(tx, v, false, token) {
+                Read::Again(duration) => wait = duration,
+                end => return Ok(end),
             }
         }
     }
@@ -661,10 +834,10 @@ pub async fn unban(acct: &Account, shared: &Shared, login: &str) -> Result<(), S
 
 fn said(e: &ApiError) -> String {
     match e.reason.as_str() {
-        "quotaExceeded" => "YouTube's daily limit for this Google project is used up. It resets at midnight Pacific.".into(),
+        _ if quota(e) => "YouTube’s daily project quota is exhausted. Try again after midnight Pacific.".into(),
+        _ if throttled(e) => format!("YouTube asked Chat to slow down. Try again in {} seconds.", retry_wait(e, POLL_FLOOR).as_secs()),
         "forbidden" | "insufficientPermissions" => "YouTube says this account may not do that here.".into(),
         "liveChatEnded" => "That YouTube stream has ended.".into(),
-        "rateLimitExceeded" => "YouTube says that's too fast. Wait a moment and try again.".into(),
         _ => format!("YouTube said: {e}"),
     }
 }
@@ -672,6 +845,54 @@ fn said(e: &ApiError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lines::Part;
+
+    #[test]
+    fn limits_never_trigger_an_immediate_fallback() {
+        let mut error = ApiError::from_body(reqwest::StatusCode::FORBIDDEN, &json!({"error":{"details":[{"reason":"RATE_LIMIT_EXCEEDED"}]}}), "YouTube");
+        assert!(throttled(&error));
+        assert!(!supports_fallback(&error));
+        assert!(!quota(&error));
+        assert!(retry_wait(&error, POLL_FLOOR).as_secs() >= 30);
+        error.retry_after = Some(Duration::from_secs(135));
+        assert_eq!(retry_wait(&error, POLL_FLOOR).as_secs(), 135);
+        error.reason = "dailyLimitExceeded".into();
+        assert!(matches!(stop_for(&error), Some(Stop::Quota)));
+        error.reason.clear();
+        error.status = 429;
+        assert!(throttled(&error));
+        assert!(!supports_fallback(&error));
+        error.retry_after = None;
+        error.status = 501;
+        assert!(supports_fallback(&error));
+    }
+
+    #[test]
+    fn tabs_share_one_reader_and_keep_the_full_server_delay() {
+        let readers = Readers::default();
+        let (mut merged, publisher, _) = readers.subscribe("one");
+        let (mut tab, duplicate, _) = readers.subscribe("one");
+        assert!(duplicate.is_none());
+        assert!(readers.subscribe("two").1.is_some());
+        let tx = publisher.unwrap();
+        let mut token = None;
+        let result = publish(&tx, json!({"pollingIntervalMillis": 95000, "nextPageToken": "next"}), true, &mut token);
+        assert!(matches!(result, Read::Again(d) if d.as_secs() == 95));
+        assert_eq!(token.as_deref(), Some("next"));
+        assert!(matches!(merged.try_recv(), Ok(Update::Page(_, true, true))));
+        assert!(matches!(tab.try_recv(), Ok(Update::Page(_, true, true))));
+        publish(&tx, json!({"activePollItem":{"id":"p"}, "items":[{"id":"line"}]}), false, &mut token);
+        let (mut late, _, replay) = readers.subscribe("one");
+        let replay = replay.unwrap();
+        assert_eq!(replay["activePollItem"]["id"], "p");
+        assert_eq!(replay["items"][0]["id"], "line");
+        publish(&tx, json!({"items":[{"id":"new"}]}), false, &mut token);
+        assert!(matches!(late.try_recv(), Ok(Update::Page(_, false, false))));
+        drop(late);
+        drop(merged);
+        drop(tab);
+        assert!(readers.subscribe("one").1.is_some());
+    }
 
     fn me() -> Me {
         Me { channel_id: "UCme".into(), handle: "haruxee".into(), name: "Haruxee".into() }
@@ -718,6 +939,26 @@ mod tests {
         assert!(matches!(&out[1], ChatEvent::Sys { text } if text == "Troll was timed out for 5 minutes."));
         let odd = json!({ "id": "5", "snippet": { "type": "pollEvent" } });
         assert!(item(&odd, &me(), false).is_empty());
+    }
+
+    #[test]
+    fn live_poll_changes_without_new_message_ids() {
+        let mut seen = Seen::default();
+        let mut active = json!({"activePollItem":{"id":"p","snippet":{"type":"pollEvent","pollDetails":{
+            "status":"active","metadata":{"questionText":"Next game?", "options":[
+                {"optionText":"Celeste","tally":"21"},{"optionText":"Gris","tally":0}]}}}}});
+        let Some(Live::YoutubePoll(Some(poll), false)) = seen.poll_update(&active, true) else { panic!() };
+        assert_eq!(poll.choices[0].votes, 21);
+        assert!(seen.poll_update(&active, false).is_none());
+        active["activePollItem"]["snippet"]["pollDetails"]["metadata"]["options"][1]["tally"] = Value::Null;
+        assert!(matches!(seen.poll_update(&active, false), Some(Live::YoutubePoll(Some(_), true))));
+        assert!(seen.poll_update(&json!({"items":[]}), false).is_none());
+        let end = |id| json!({"items":[{"id":id,"snippet":{"type":"pollEvent","pollDetails":{"status":"closed"}}}]});
+        assert!(seen.poll_update(&end("other"), false).is_none());
+        assert!(matches!(seen.poll_update(&end("p"), false), Some(Live::YoutubePoll(None, false))));
+        assert!(seen.poll_update(&end("p"), false).is_none());
+        assert!(seen.poll_update(&active, true).is_some());
+        assert!(matches!(seen.poll_update(&json!({}), true), Some(Live::YoutubePoll(None, false))));
     }
 
     #[test]

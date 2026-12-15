@@ -37,6 +37,7 @@ pub struct ApiError {
     pub message: String,
     /// Google's reason, like "liveChatEnded" or "quotaExceeded".
     pub reason: String,
+    pub retry_after: Option<Duration>,
 }
 
 impl std::fmt::Display for ApiError {
@@ -47,14 +48,14 @@ impl std::fmt::Display for ApiError {
 
 impl ApiError {
     fn new(status: u16, message: impl Into<String>) -> Self {
-        Self { status, message: message.into(), reason: String::new() }
+        Self { status, message: message.into(), reason: String::new(), retry_after: None }
     }
 
     pub fn unauthorized(&self) -> bool {
         self.status == 401
     }
 
-    fn from_body(status: StatusCode, v: &Value, service: &str) -> Self {
+    pub(crate) fn from_body(status: StatusCode, v: &Value, service: &str) -> Self {
         let message = v["error"]["message"]
             .as_str()
             .or_else(|| v["message"].as_str())
@@ -63,9 +64,33 @@ impl ApiError {
             .filter(|m| !m.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| format!("{service} answered {}", status.as_u16()));
-        let reason = v["error"]["errors"][0]["reason"].as_str().unwrap_or_default().to_string();
-        Self { status: status.as_u16(), message, reason }
+        let error = &v["error"];
+        let reason = [&error["errors"], &error["details"]]
+            .into_iter()
+            .flat_map(|list| list.as_array().into_iter().flatten())
+            .filter_map(|detail| detail["reason"].as_str())
+            .find(|reason| !reason.is_empty())
+            .or_else(|| error["status"].as_str())
+            .unwrap_or_default()
+            .to_string();
+        let retry_after = error["details"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|detail| detail["retryDelay"].as_str()?.strip_suffix('s')?.parse::<f64>().ok())
+            .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
+            .map(|seconds| Duration::from_secs_f64(seconds.min(86_400.0)))
+            .max();
+        Self { status: status.as_u16(), message, reason, retry_after }
     }
+}
+
+fn retry_after(header: &str) -> Option<Duration> {
+    if let Ok(seconds) = header.trim().parse::<u64>() {
+        return Some(Duration::from_secs(seconds.min(86_400)));
+    }
+    let deadline = chrono::DateTime::parse_from_rfc2822(header).ok()?;
+    (deadline.to_utc() - chrono::Utc::now()).to_std().ok()
 }
 
 fn now() -> i64 {
@@ -117,6 +142,7 @@ pub struct Account {
     pub provider: &'static Provider,
     http: reqwest::Client,
     stream_http: reqwest::Client,
+    pub(crate) readers: crate::youtube::Readers,
     tokens: Mutex<Tokens>,
     saved: Box<dyn Fn(&Tokens) + Send + Sync>,
     rejected: Box<dyn Fn() + Send + Sync>,
@@ -137,6 +163,7 @@ impl Account {
             provider,
             http: http_client()?,
             stream_http: stream_client()?,
+            readers: Default::default(),
             tokens: Mutex::new(tokens),
             saved: Box::new(|_| {}),
             rejected,
@@ -153,12 +180,25 @@ impl Account {
         self.tokens.lock().await.clone()
     }
 
+    /// Keep this account's open readers when credentials are renewed in place.
+    pub async fn take_lent(&self, next: &Tokens) -> bool {
+        let mut current = self.tokens.lock().await;
+        if next.user_id.is_empty() || current.user_id != next.user_id {
+            return false;
+        }
+        current.clone_from(next);
+        true
+    }
+
     async fn bearer(&self, force: bool) -> Result<String, ApiError> {
         let mut t = self.tokens.lock().await;
         if let Some((broker, platform)) = &self.lent {
             if force || (t.expires_at > 0 && t.expires_at - 60 < now()) {
                 use crate::moomu::LendError;
                 match broker.lend(platform, force).await {
+                    Ok(lent) if lent.user_id.is_empty() || lent.user_id != t.user_id => {
+                        return Err(ApiError::new(401, format!("The linked {} account changed. Reconnect before trying again.", self.provider.name)));
+                    }
                     Ok(lent) => {
                         t.access = lent.access;
                         t.expires_at = lent.expires_at;
@@ -229,8 +269,11 @@ impl Account {
             return Ok(r);
         }
         let status = r.status();
+        let wait = r.headers().get(reqwest::header::RETRY_AFTER).and_then(|h| h.to_str().ok()).and_then(retry_after);
         let v: Value = r.json().await.unwrap_or(Value::Null);
-        Err(ApiError::from_body(status, &v, self.provider.name))
+        let mut error = ApiError::from_body(status, &v, self.provider.name);
+        error.retry_after = error.retry_after.max(wait);
+        Err(error)
     }
 
     /// One call to the service's API, answered as JSON (null when the answer is empty).
@@ -312,6 +355,30 @@ impl ObjectScanner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn refresh_and_relink_cannot_switch_a_readers_identity() {
+        let (base, _) = crate::moomu::tests::canned(vec![(200, r#"{"accessToken":"new","userId":"other"}"#)]).await;
+        let broker = std::sync::Arc::new(crate::moomu::Broker::new(&base, "test".into(), "channel".into(), Box::new(|_, _, _| {})).unwrap());
+        let initial = Tokens { user_id: "first".into(), access: "old".into(), ..Default::default() };
+        let account = Account::lent(&crate::youtube::PROVIDER, initial.clone(), broker, "youtube", Box::new(|| {})).unwrap();
+        assert!(account.bearer(true).await.unwrap_err().unauthorized());
+        assert!(!account.take_lent(&Tokens { user_id: "other".into(), access: "new".into(), ..initial.clone() }).await);
+        assert_eq!(account.tokens().await.access, "old");
+        assert!(account.take_lent(&Tokens { access: "renewed".into(), ..initial }).await);
+        assert_eq!(account.tokens().await.access, "renewed");
+    }
+
+    #[test]
+    fn accepts_both_retry_after_formats() {
+        let body = serde_json::json!({"error":{"status":"RESOURCE_EXHAUSTED", "details":[{"retryDelay":"75.5s"}]}});
+        let e = ApiError::from_body(StatusCode::TOO_MANY_REQUESTS, &body, "YouTube");
+        assert_eq!(e.retry_after, Some(Duration::from_millis(75500)));
+        assert_eq!(retry_after("120"), Some(Duration::from_secs(120)));
+        let future = (chrono::Utc::now() + chrono::Duration::minutes(2)).to_rfc2822();
+        assert!(retry_after(&future).is_some_and(|d| d.as_secs() > 115));
+        assert_eq!(retry_after("not a date"), None);
+    }
 
     #[test]
     fn objects_from_pieces() {

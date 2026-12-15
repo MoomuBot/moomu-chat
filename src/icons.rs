@@ -74,14 +74,23 @@ const ICONS: &[(&str, &str)] = &[
         r#"<path fill="currentColor" stroke="none" d="M5 4.5h14V7H5ZM5 4.5h2.5v8.75H5ZM5 10.75h14v2.5H5ZM16.5 10.75H19v8.75h-2.5ZM5 17h14v2.5H5ZM10.75 2h2.5v20h-2.5Z"/>"#,
     ),
     // Platform marks: where a line, tab or chatter comes from.
-    ("p-twitch", r#"<path d="M5 4h14v10l-4 4h-4l-3 3v-3H5z"/><path d="M11 8v4M15 8v4"/>"#),
-    ("p-kick", r#"<path fill="currentColor" stroke="none" d="M4 3h5v5h2V6h2V3h5v6h-2v2h-2v2h2v2h2v6h-5v-3h-2v-2H9v5H4Z"/>"#),
-    ("p-yt", r#"<path fill="currentColor" stroke="none" d="M8.5 6.5l9 5.5-9 5.5z"/>"#),
+    (
+        "p-twitch",
+        r#"<path fill="currentColor" stroke="none" fill-rule="evenodd" d="M11.571 4.714h1.715v5.143H11.57zm4.715 0H18v5.143h-1.714zM6 0L1.714 4.286v15.428h5.143V24l4.286-4.286h3.428L22.286 12V0zm14.571 11.143l-3.428 3.428h-3.429l-3 3v-3H6.857V1.714h13.714Z"/>"#,
+    ),
+    (
+        "p-kick",
+        r#"<path fill="currentColor" stroke="none" fill-rule="evenodd" d="M1.333 0h8v5.333H12V2.667h2.667V0h8v8H20v2.667h-2.667v2.666H20V16h2.667v8h-8v-2.667H12v-2.666H9.333V24h-8Z"/>"#,
+    ),
+    (
+        "p-yt",
+        r#"<path fill="currentColor" stroke="none" fill-rule="evenodd" d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z"/>"#,
+    ),
 ];
 
 /// Solid glyphs: filled, drawn larger in event squares.
 pub fn is_solid(name: &str) -> bool {
-    matches!(name, "sstar" | "crown" | "gem" | "dollar" | "p-kick" | "p-yt")
+    matches!(name, "sstar" | "crown" | "gem" | "dollar" | "p-kick" | "p-twitch" | "p-yt")
 }
 
 /// The window keys' own 16px glyphs, with square caps.
@@ -92,25 +101,8 @@ const WINDOW: &[(&str, &str)] = &[
     ("win-close", r#"<path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/>"#),
 ];
 
-/// The Snout mark: a muzzle with two horns and the eyes cut out, so it takes any single colour.
-/// It sits on the baseline and its horns rise to about 797 units.
-const MARK_PATH: &str = "M308.9 -511.02H625.27C660.8 -642.88 741.71 -756.05 882.72 -790C903.2 -796.83 925.33 -785.77 932.15 -765.29C938.98 -744.82 927.92 -722.69 907.44 -715.86C814.11 -670.78 778.12 -580.45 768.63 -484.1C854.59 -441.54 913.69 -352.92 913.69 -250.5C913.69 -106.62 797.05 10.02 653.17 10.02H281C137.12 10.02 20.48 -106.62 20.48 -250.5C20.48 -352.92 79.58 -441.54 165.54 -484.1C156.05 -580.45 120.06 -670.78 26.73 -715.86C6.25 -722.69 -4.81 -744.82 2.02 -765.29C8.84 -785.77 30.97 -796.83 51.45 -790C192.46 -756.05 273.37 -642.88 308.9 -511.02ZM597.45 -274.65C578.39 -216.01 596.23 -157.65 637.28 -144.31C678.33 -130.97 727.06 -167.7 746.11 -226.35C765.17 -284.99 747.33 -343.35 706.28 -356.69C665.23 -370.03 616.5 -333.3 597.45 -274.65ZM188.06 -226.35C207.12 -167.7 255.84 -130.97 296.89 -144.31C337.95 -157.65 355.78 -216.01 336.72 -274.65C317.67 -333.3 268.94 -370.03 227.89 -356.69C186.84 -343.35 169.01 -284.99 188.06 -226.35Z";
-/// The moomu wordmark in its small spacing (for 24px type and under), lower case, set as outlines.
-const WORD_PATH: &str = "M3137.65 0V-489H3245.65L3262.92 -433.16Q3272.43 -441.33 3282.65 -449Q3314.65 -473 3352.65 -487Q3390.65 -501 3431.65 -501Q3480.65 -501 3510.15 -484.5Q3539.65 -468 3555.15 -439Q3557.27 -435.03 3559.21 -430.92Q3570.04 -440.29 3581.65 -449Q3613.65 -473 3651.15 -487Q3688.65 -501 3729.65 -501Q3778.65 -501 3808.65 -484.5Q3838.65 -468 3853.65 -439Q3868.65 -410 3874.65 -373.5Q3880.65 -337 3880.65 -298V0H3733.65V-290Q3733.65 -332 3719.15 -345.5Q3704.65 -359 3682.65 -359Q3650.65 -359 3620.65 -340.5Q3599.62 -327.53 3581.53 -309.4Q3581.65 -303.73 3581.65 -298V0H3435.65V-290Q3435.65 -332 3420.65 -345.5Q3405.65 -359 3383.65 -359Q3352.65 -359 3322.65 -340.5Q3301.69 -327.57 3283.65 -309.52V0ZM1174.65 0V-489H1282.65L1299.92 -433.16Q1309.43 -441.33 1319.65 -449Q1351.65 -473 1389.65 -487Q1427.65 -501 1468.65 -501Q1517.65 -501 1547.15 -484.5Q1576.65 -468 1592.15 -439Q1594.27 -435.03 1596.21 -430.92Q1607.04 -440.29 1618.65 -449Q1650.65 -473 1688.15 -487Q1725.65 -501 1766.65 -501Q1815.65 -501 1845.65 -484.5Q1875.65 -468 1890.65 -439Q1905.65 -410 1911.65 -373.5Q1917.65 -337 1917.65 -298V0H1770.65V-290Q1770.65 -332 1756.15 -345.5Q1741.65 -359 1719.65 -359Q1687.65 -359 1657.65 -340.5Q1636.62 -327.53 1618.53 -309.4Q1618.65 -303.72 1618.65 -298V0H1472.65V-290Q1472.65 -332 1457.65 -345.5Q1442.65 -359 1420.65 -359Q1389.65 -359 1359.65 -340.5Q1338.69 -327.57 1320.65 -309.52V0ZM2243.65 12Q2167.65 12 2109.65 -20.5Q2051.65 -53 2019.65 -111Q1987.65 -169 1987.65 -244Q1987.65 -320 2019.65 -378Q2051.65 -436 2109.65 -468.5Q2167.65 -501 2243.65 -501Q2320.65 -501 2378.65 -468.5Q2436.65 -436 2469.15 -378Q2501.65 -320 2501.65 -244Q2501.65 -169 2469.15 -111Q2436.65 -53 2378.65 -20.5Q2320.65 12 2243.65 12ZM2802.65 12Q2726.65 12 2668.65 -20.5Q2610.65 -53 2578.65 -111Q2546.65 -169 2546.65 -244Q2546.65 -320 2578.65 -378Q2610.65 -436 2668.65 -468.5Q2726.65 -501 2802.65 -501Q2879.65 -501 2937.65 -468.5Q2995.65 -436 3028.15 -378Q3060.65 -320 3060.65 -244Q3060.65 -169 3028.15 -111Q2995.65 -53 2937.65 -20.5Q2879.65 12 2802.65 12ZM4148.65 12Q4094.65 12 4061.15 -4Q4027.65 -20 4009.15 -48.5Q3990.65 -77 3984.15 -113.5Q3977.65 -150 3977.65 -191V-489H4123.65V-199Q4123.65 -158 4140.65 -144.5Q4157.65 -131 4182.65 -131Q4204.65 -131 4225.65 -138.5Q4246.65 -146 4266.65 -160.5Q4277.21 -168.15 4286.65 -177.62V-489H4433.65V0H4324.65L4307.46 -55.59Q4298.65 -47.89 4289.15 -40.5Q4257.65 -16 4222.65 -2Q4187.65 12 4148.65 12ZM2243.65 -130Q2292.65 -130 2323.15 -161.5Q2353.65 -193 2353.65 -244Q2353.65 -296 2323.15 -328Q2292.65 -360 2243.65 -360Q2196.65 -360 2166.15 -328.5Q2135.65 -297 2135.65 -245Q2135.65 -193 2166.15 -161.5Q2196.65 -130 2243.65 -130ZM2802.65 -130Q2851.65 -130 2882.15 -161.5Q2912.65 -193 2912.65 -244Q2912.65 -296 2882.15 -328Q2851.65 -360 2802.65 -360Q2755.65 -360 2725.15 -328.5Q2694.65 -297 2694.65 -245Q2694.65 -193 2725.15 -161.5Q2755.65 -130 2802.65 -130Z";
-
-/// The mark and the wordmark in their small spacing, as one lockup: units of 1000 per em, the
-/// baseline at 0, the horn tips at about -797 and the round letters' overshoot at 12. A little
-/// room on every side keeps the curves from being clipped.
-const LOGO_LEFT: f32 = -8.0;
-pub const LOGO_W: f32 = 4448.0;
-pub const LOGO_TOP: f32 = 800.0;
-pub const LOGO_H: f32 = 814.0;
-
-fn logo_svg() -> String {
-    format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{LOGO_LEFT} -{LOGO_TOP} {LOGO_W} {LOGO_H}"><g fill="#fff"><path d="{MARK_PATH}"/><path d="{WORD_PATH}"/></g></svg>"##
-    )
-}
+const LOCKUP: &str = include_str!("../assets/logo/lockup.svg");
+const MARK: &str = include_str!("../assets/logo/mark.svg");
 
 type Cache = Mutex<HashMap<(String, u32, u32), Option<TextureHandle>>>;
 
@@ -129,14 +121,14 @@ fn stroke_for(size: f32) -> f32 {
 
 fn source(name: &str, size: f32) -> Option<String> {
     if name == "logo" {
-        return Some(logo_svg());
+        return Some(LOCKUP.into());
     }
     if name == "snout" {
-        return Some(format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-8 -867 948 948"><path fill="#fff" d="{MARK_PATH}"/></svg>"##));
+        return Some(MARK.into());
     }
     if let Some((_, inner)) = WINDOW.iter().find(|(n, _)| *n == name) {
         return Some(format!(
-            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#fff" stroke-width="1.75" stroke-linecap="square">{inner}</svg>"##
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#fff" stroke-width="1.25" stroke-linecap="square">{inner}</svg>"##
         ));
     }
     let (_, inner) = ICONS.iter().find(|(n, _)| *n == name)?;
@@ -173,23 +165,46 @@ pub fn texture(ctx: &egui::Context, name: &str, size: egui::Vec2) -> Option<Text
     tex
 }
 
+/// Align small SVG textures to the physical grid, also on fractional scaling displays.
+pub fn pixel_rect(painter: &egui::Painter, center: Pos2, size: egui::Vec2) -> Rect {
+    let scale = painter.ctx().pixels_per_point();
+    let snap = |v: f32| (v * scale).round() / scale;
+    let size = egui::vec2(snap(size.x), snap(size.y));
+    let min = egui::pos2(snap(center.x), snap(center.y)) - size * 0.5;
+    Rect::from_min_size(egui::pos2(snap(min.x), snap(min.y)), size)
+}
+
 /// Paints the icon `name`, `size` points square, centred on `center`, in `color`.
 pub fn paint(painter: &egui::Painter, name: &str, center: Pos2, size: f32, color: Color32) {
-    let rect = Rect::from_center_size(center, egui::vec2(size, size));
+    let rect = pixel_rect(
+        painter,
+        center,
+        match name {
+            "snout" => egui::vec2(size, size * 518.0 / 608.0),
+            _ => egui::vec2(size, size),
+        },
+    );
     if let Some(tex) = texture(painter.ctx(), name, rect.size()) {
         painter.image(tex.id(), rect, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), color);
     }
 }
 
-/// The Moomu logo (Snout mark and wordmark) for `size` point type, in `color`, starting at `left` with
-/// its baseline at `baseline`. Returns its right edge.
-pub fn paint_logo(painter: &egui::Painter, left: f32, baseline: f32, size: f32, color: Color32) -> f32 {
-    let k = size / 1000.0;
-    let rect = Rect::from_min_size(egui::pos2(left, baseline - LOGO_TOP * k), egui::vec2(LOGO_W * k, LOGO_H * k));
-    if let Some(tex) = texture(painter.ctx(), "logo", rect.size()) {
+/// Paint the dashboard lockup at its native aspect ratio.
+pub fn paint_logo(painter: &egui::Painter, left: f32, cy: f32, height: f32, color: Color32) -> f32 {
+    // Match Control. Derive width from the raster height to preserve the aspect ratio,
+    // and draw one texel per physical pixel at fractional display scales.
+    let scale = painter.ctx().pixels_per_point();
+    let aspect = 2872.0 / 518.0;
+    let px = (height * scale).round().clamp(4.0, 1024.0);
+    let logical_width = aspect * height;
+    let size = egui::vec2((px * aspect).round() / scale, px / scale);
+    let center = egui::pos2(left + logical_width * 0.5, cy);
+    let min = center - size * 0.5;
+    let rect = Rect::from_min_size(egui::pos2((min.x * scale).round() / scale, (min.y * scale).round() / scale), size);
+    if let Some(tex) = texture(painter.ctx(), "logo", size) {
         painter.image(tex.id(), rect, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), color);
     }
-    rect.right()
+    left + logical_width.round()
 }
 
 #[cfg(test)]

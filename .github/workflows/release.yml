@@ -173,10 +173,14 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: Moomu Chat ${{ github.ref_type == 'tag' && github.ref_name || steps.version.outputs.tag }}
           body: |
-            Windows: download `Moomu-Chat_*_x64-setup.exe` and run it. It is not code signed yet, so if SmartScreen warns, click More info, then Run anyway.
-            macOS: the `.dmg` (`aarch64` for Apple Silicon, `x64` for Intel). Not notarized yet: the first time, right click Moomu Chat in Applications and choose Open.
-            Linux: the `.AppImage` or `.deb`.
-            Installed copies update themselves: click Update at the top when it appears.
-            Sylva Chat is now Moomu Chat. Copies of Sylva Chat update to it and keep their settings and sign-ins. If you installed the Sylva Chat `.deb`, remove it after installing this one: `sudo apt remove sylva-chat`.
+            Choose the installer for your computer.
+
+            - **Windows** — `x64-setup.exe`
+            - **macOS** — `aarch64.dmg` for Apple silicon or `x64.dmg` for Intel
+            - **Linux** — `amd64.AppImage` or `amd64.deb`
+
+            Already using Moomu Chat? Check for updates under Settings → About.
+
+            Windows installers are unsigned and macOS builds are not notarized. In-app update signatures are separate from platform code signing.
           files: out/*
           fail_on_unmatched_files: true

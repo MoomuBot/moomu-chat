@@ -96,6 +96,12 @@ pub enum MoomuState {
 }
 
 pub enum Ui {
+    Delivery {
+        room: String,
+        attempt: u64,
+        result: Result<(), String>,
+        failed: Vec<crate::platform::Platform>,
+    },
     /// The Moomu sign-in, or its live feed, changed.
     Moomu(MoomuState),
     /// A Kick or YouTube sign-in changed. `client_id` is the app it uses or would use, and
@@ -128,6 +134,11 @@ pub enum Ui {
     Chat {
         channel: String,
         batch: Vec<ChatEvent>,
+    },
+    /// A platform's available emotes changed after the tab opened.
+    EmotesChanged {
+        channel: String,
+        platform: crate::platform::Platform,
     },
     /// A channel's emotes and badges are loaded.
     ChatReady {
@@ -171,6 +182,8 @@ pub enum Ui {
     },
     /// A newer version is ready to install.
     UpdateReady(String),
+    UpdateChecked(bool),
+    InstallFailed(String),
 }
 
 pub type Notify = Arc<dyn Fn(Ui) + Send + Sync>;

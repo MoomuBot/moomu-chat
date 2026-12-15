@@ -107,9 +107,48 @@ pub struct Participant {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct TwitchPin {
+    pub id: String,
+    pub name: String,
+    pub by: String,
+    pub text: String,
+    pub until: Option<u64>,
+}
+
+/// A missing or null message is allowed for a deleted or inaccessible pin.
+pub fn twitch_pin(response: &Value, channel: &str) -> Option<TwitchPin> {
+    let v = &response["data"][0];
+    let id = v["message_id"].as_str()?.trim();
+    if id.is_empty() || v["broadcaster_id"].as_str()? != channel {
+        return None;
+    }
+    let ends = ms(v, "ends_at");
+    let name = |key: &str, fallback: &str| v[key].as_str().filter(|s| !s.is_empty()).unwrap_or(fallback).to_owned();
+    Some(TwitchPin {
+        id: id.to_owned(),
+        name: name("sender_user_name", "Twitch"),
+        by: name("pinned_by_user_name", "a moderator"),
+        text: v["message"]["text"].as_str().filter(|s| !s.is_empty()).unwrap_or("Message unavailable").to_owned(),
+        until: (ends > 0).then_some(ends),
+    })
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct KickGift {
+    pub name: String,
+    pub amount: u64,
+    pub text: String,
+    pub until: u64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum Live {
+    KickGift(KickGift),
+    TwitchPin(Option<TwitchPin>),
     Train(HypeTrain),
     Poll(Poll),
+    /// YouTube may withhold option tallies. None closes the current poll.
+    YoutubePoll(Option<Poll>, bool),
     Prediction(Prediction),
     /// The channels in this channel's Shared Chat; empty when it ends.
     Shared(Vec<Participant>),
@@ -291,5 +330,20 @@ mod tests {
         assert_eq!(p.winner.as_deref(), Some("a"));
         assert!(p.outcomes[0].blue && !p.outcomes[1].blue);
         assert_eq!(p.outcomes[0].top, Some(("Big".into(), 500)));
+    }
+
+    #[test]
+    fn pinned_messages_stay_in_their_room_and_respect_expiry() {
+        let mut v = serde_json::json!({"data":[{"broadcaster_id":"1", "message_id":"a", "sender_user_name":"Lee", "pinned_by_user_name":"Jo", "message":{"text":"Welcome"}, "ends_at":"2026-01-01T00:00:00Z"}]});
+        let p = twitch_pin(&v, "1").unwrap();
+        assert_eq!(p.text, "Welcome");
+        assert_eq!(p.until, Some(1767225600000));
+        assert!(twitch_pin(&v, "2").is_none());
+        v["data"][0]["message"] = Value::Null;
+        v["data"][0]["ends_at"] = Value::Null;
+        let p = twitch_pin(&v, "1").unwrap();
+        assert_eq!(p.text, "Message unavailable");
+        assert_eq!(p.until, None);
+        assert!(twitch_pin(&serde_json::json!({"data":[]}), "1").is_none());
     }
 }

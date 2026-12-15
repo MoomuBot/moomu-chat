@@ -36,6 +36,9 @@ pub struct Backend {
     kick_chats: Mutex<HashMap<String, crate::kick::Session>>,
     /// Moomu's live feed while it runs, and a Moomu sign-in waiting on the browser.
     moomu_feed: Mutex<Option<CancellationToken>>,
+    /// Identity changes serialize on moomu_login. Active tasks share a read guard
+    /// until cancelled so they cannot write through a subsequent sign-in.
+    session: RwLock<CancellationToken>,
     moomu_login: Mutex<Option<CancellationToken>>,
     /// Moomu's sign-in on this computer, which keeps Twitch and Kick signed in here.
     broker: RwLock<Option<Arc<crate::moomu::Broker>>>,
@@ -85,6 +88,7 @@ impl Backend {
             yt_chats: Mutex::new(HashMap::new()),
             kick_chats: Mutex::new(HashMap::new()),
             moomu_feed: Mutex::new(None),
+            session: RwLock::new(CancellationToken::new()),
             moomu_login: Mutex::new(None),
             broker: RwLock::new(None),
             allowing: Mutex::new(None),
@@ -109,6 +113,10 @@ impl Backend {
     /// Joins a channel's chat: finds its id, then reads it. The window hears Joined, or
     /// JoinFailed with the reason. Joining one already open does nothing.
     pub async fn join(&self, channel: String) {
+        self.in_session(self.join_inner(channel)).await;
+    }
+
+    async fn join_inner(&self, channel: String) {
         if Platform::of(&channel) != Platform::Twitch {
             if self.demo.load(Ordering::Relaxed) {
                 return self.demo_platform(&channel, false);
@@ -143,7 +151,7 @@ impl Backend {
         }
         let own = id == t.user_id;
         let target = chat::Target { me_login: t.login, me_id: t.user_id, channel_login: login.clone(), channel_id: id.clone() };
-        chats.insert(login.clone(), chat::start(self.notify.clone(), client, target));
+        chats.insert(login.clone(), chat::start(self.session_notify().await, client, target));
         drop(chats);
         (self.notify)(Ui::Joined { channel: login.clone(), id, name });
         if own {
@@ -155,6 +163,10 @@ impl Backend {
     /// Asks Twitch which chats are streaming: just `only`, or every chat that is open.
     /// The window hears OnAir. A failed ask says nothing, so the tabs keep what they showed.
     pub async fn check_on_air(&self, only: Option<String>) {
+        self.in_session(self.check_live(only)).await;
+    }
+
+    async fn check_live(&self, only: Option<String>) {
         if self.demo.load(Ordering::Relaxed) {
             return;
         }
@@ -195,76 +207,17 @@ impl Backend {
     /// On launch: Kick, Twitch and YouTube come only through Moomu, when this computer is
     /// signed in to it (here or in Moomu Control). Otherwise the sign-in screen.
     pub async fn restore(self: &Arc<Self>) {
-        // Sign-ins older versions made on this computer are dropped unread: Moomu keeps them now,
-        // and when a platform ended one it only ever brought a "signed out" warning.
-        secrets::forget_old_sign_ins();
+        self.in_session(self.restore_chat()).await;
+    }
+
+    async fn restore_chat(self: &Arc<Self>) {
         self.platforms_off();
         if std::env::var_os("MOOMU_CHAT_DEMO").is_some() {
-            self.tell_moomu(crate::ui_events::MoomuState::On { name: "haruxee".into(), control: false, live: true });
+            self.tell_moomu(crate::ui_events::MoomuState::On { name: "Maple".into(), control: false, live: true });
             return self.demo();
         }
-        // Moomu can be slow to answer, or down; the window waits for it only so long.
-        let b = Arc::clone(self);
-        let moomu = tokio::spawn(async move { b.restore_moomu().await });
-        let broker = tokio::time::timeout(std::time::Duration::from_secs(12), moomu).await.ok().and_then(Result::ok).flatten();
-        let Err(allow) = self.start_through(broker).await else { return };
-        let unreachable = allow.is_none() && matches!(secrets::load_moomu(), Ok(Some(_)));
-        (self.notify)(Ui::SignedOut { allow });
-        if unreachable {
-            let b = Arc::clone(self);
-            tokio::spawn(async move { b.reach_moomu_later().await });
-        }
-    }
-
-    /// Starts chat with what Moomu lends: Twitch, or Kick and YouTube when the channel has no
-    /// Twitch or it is switched off. Otherwise the page where Twitch needs its OK, if that is
-    /// what stands in the way.
-    async fn start_through(&self, broker: Option<Arc<crate::moomu::Broker>>) -> Result<(), Option<String>> {
-        use crate::moomu::LendError;
-        let Some(broker) = broker else { return Err(None) };
-        match self.lend_twitch(&broker).await {
-            Ok(c) => {
-                *self.twitch.write().await = Some(c);
-                self.start_chat().await;
-                self.lend_platforms().await;
-                Ok(())
-            }
-            // Twitch switched off on Moomu, or a channel made with Kick or YouTube: chat goes on
-            // without it.
-            Err(LendError::Needs { code, .. }) if code == "platform_off" || code == "not_linked" => {
-                self.start_without_twitch().await;
-                Ok(())
-            }
-            Err(LendError::Needs { url, .. }) => Err(Some(url)),
-            Err(e) => {
-                log::warn!("twitch through moomu: {e}");
-                Err(None)
-            }
-        }
-    }
-
-    /// Signed in to Moomu, but Moomu couldn't be reached at launch: try again every little
-    /// while, for half an hour, and start chat once it answers. Signing in or out meanwhile
-    /// stops it.
-    async fn reach_moomu_later(self: Arc<Self>) {
-        const EVERY: std::time::Duration = std::time::Duration::from_secs(20);
-        let until = tokio::time::Instant::now() + std::time::Duration::from_secs(30 * 60);
-        while tokio::time::Instant::now() < until {
-            tokio::time::sleep(EVERY).await;
-            let started = self.twitch.read().await.is_some() || !self.home.read().await.is_empty();
-            if started || !matches!(secrets::load_moomu(), Ok(Some(_))) {
-                return;
-            }
-            let broker = match self.broker.read().await.clone() {
-                Some(b) => Some(b),
-                None => self.restore_moomu().await,
-            };
-            match self.start_through(broker).await {
-                Ok(()) => return,
-                Err(Some(url)) => return self.ask_allow(url),
-                Err(None) => {}
-            }
-        }
+        secrets::forget_old_sign_ins();
+        self.restore_moomu().await;
     }
 
     /// Twitch through Moomu: a token Moomu keeps renewed, and who it belongs to.
@@ -272,15 +225,21 @@ impl Backend {
         use crate::moomu::LendError;
         let lent = broker.lend("twitch", false).await?;
         let http = twitch::http_client().map_err(|e| LendError::Other(e.to_string()))?;
-        let lent = match twitch::validate(&http, &lent.access).await {
-            Ok(_) => lent,
+        let (lent, (user_id, login, read_emotes)) = match twitch::validate(&http, &lent.access).await {
+            Ok(identity) => (lent, identity),
             // Twitch forgot it before it ran out: Moomu checks and renews.
-            Err(e) if e.is_unauthorized() => broker.lend("twitch", true).await?,
+            Err(e) if e.is_unauthorized() => {
+                let fresh = broker.lend("twitch", true).await?;
+                let identity = twitch::validate(&http, &fresh.access).await.map_err(|e| LendError::Other(e.to_string()))?;
+                (fresh, identity)
+            }
             Err(e) => return Err(LendError::Other(e.to_string())),
         };
-        let (user_id, login) = twitch::validate(&http, &lent.access).await.map_err(|e| LendError::Other(e.to_string()))?;
-        let tokens = TwitchTokens { client_id: lent.client_id, access_token: lent.access, refresh_token: None, user_id, login };
-        let notify = self.notify.clone();
+        if !lent.user_id.is_empty() && lent.user_id != user_id {
+            return Err(LendError::Other("The Twitch account changed while connecting. Try again.".into()));
+        }
+        let tokens = TwitchTokens { client_id: lent.client_id, access_token: lent.access, refresh_token: None, user_id, login, read_emotes };
+        let notify = self.session_notify().await;
         TwitchClient::lent(
             tokens,
             Arc::clone(broker),
@@ -294,14 +253,13 @@ impl Backend {
         .map_err(|e| LendError::Other(e.to_string()))
     }
 
-    /// Moomu needs Twitch's OK once, in the browser.
-    fn ask_allow(&self, url: String) {
-        (self.notify)(Ui::Allow { url, text: "Allow Moomu on Twitch once, and Moomu Chat and Moomu Control stay signed in for good.".into() });
-    }
-
     /// Opens Twitch's page to allow Moomu, then waits for it and switches to Moomu's sign-in.
     pub async fn allow_on_twitch(self: Arc<Self>, url: String) {
-        if !url.starts_with(crate::moomu::BASE) && !url.starts_with(crate::moomu::OLD_BASE) {
+        self.in_session(self.allow_twitch(url)).await;
+    }
+
+    async fn allow_twitch(self: &Arc<Self>, url: String) {
+        if !url.starts_with(&format!("{}/", crate::moomu::BASE)) && !url.starts_with(&format!("{}/", crate::moomu::OLD_BASE)) {
             return;
         }
         let _ = open::that_detached(&url);
@@ -311,18 +269,45 @@ impl Backend {
     /// Settings' Link key for Twitch on a channel made with Kick or YouTube: opens Moomu's page
     /// for linking Twitch, then waits for it as for allowing Moomu on Twitch.
     pub async fn link_twitch(self: Arc<Self>) {
+        self.in_session(self.link_twitch_inner()).await;
+    }
+
+    async fn link_twitch_inner(self: &Arc<Self>) {
         let Some(broker) = self.broker.read().await.clone() else {
             return self.note("Sign in to Moomu first, under Moomu above.", true);
         };
         match broker.lend("twitch", false).await {
             Ok(_) => self.wait_for_allow().await,
-            Err(crate::moomu::LendError::Needs { url, .. }) => self.allow_on_twitch(url).await,
+            Err(crate::moomu::LendError::Needs { url, .. }) => self.allow_twitch(url).await,
             Err(e) => self.note(e.to_string(), true),
         }
     }
 
-    /// Asks Moomu every few seconds, for ten minutes, until Twitch allowed it.
+    pub async fn connect_emotes(self: Arc<Self>) {
+        self.in_session(async {
+            // /app/reconnect only renews missing or expired grants. An older
+            // valid apps grant needs a fresh consent screen for optional emotes.
+            if open::that_detached(format!("{}/auth/twitch/start?scopes=apps&next=%2Fapp%3Fallowed%3D1", crate::moomu::BASE)).is_err() {
+                return self.note("Open moomu.live/auth/twitch/start?scopes=apps to connect your Twitch emotes.", true);
+            }
+            self.wait_for_twitch(true).await;
+        })
+        .await;
+    }
+
+    pub(super) async fn refresh_twitch_emotes(&self) {
+        for channel in self.chats.lock().await.keys() {
+            (self.notify)(Ui::EmotesChanged { channel: channel.clone(), platform: Platform::Twitch });
+        }
+    }
+
     async fn wait_for_allow(self: &Arc<Self>) {
+        self.wait_for_twitch(false).await;
+    }
+
+    /// Existing grants keep working while the browser is open. When upgrading
+    /// access, wait for a token with the new scope before updating an open tab.
+    async fn wait_for_twitch(self: &Arc<Self>, require_emotes: bool) {
         let cancel = CancellationToken::new();
         if let Some(old) = self.allowing.lock().await.replace(cancel.clone()) {
             old.cancel();
@@ -334,18 +319,32 @@ impl Backend {
                 _ = tokio::time::sleep(std::time::Duration::from_secs(4)) => {}
             }
             let Some(broker) = self.broker.read().await.clone() else { continue };
-            match self.lend_twitch(&broker).await {
+            let result = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return,
+                result = self.lend_twitch(&broker) => result,
+            };
+            match result {
                 Ok(c) => {
-                    self.allowing.lock().await.take();
+                    if require_emotes && !c.tokens().await.read_emotes {
+                        continue;
+                    }
+                    let mut pending = self.allowing.lock().await;
+                    if cancel.is_cancelled() {
+                        return;
+                    }
+                    pending.take();
+                    drop(pending);
                     let same = match self.twitch.read().await.clone() {
-                        Some(old) if old.is_lent() => {
-                            old.take_lent(c.tokens().await.access_token).await;
-                            true
-                        }
+                        Some(old) if old.is_lent() => old.take_lent(c.tokens().await).await,
                         _ => false,
                     };
                     if same {
                         (self.notify)(Ui::ProblemGone);
+                        self.refresh_twitch_emotes().await;
+                        if require_emotes {
+                            return;
+                        }
                     } else {
                         *self.twitch.write().await = Some(c);
                         self.start_chat().await;
@@ -357,37 +356,43 @@ impl Backend {
                 Err(_) => {}
             }
         }
-        self.allowing.lock().await.take();
+        let mut pending = self.allowing.lock().await;
+        if !cancel.is_cancelled() {
+            pending.take();
+            if require_emotes {
+                self.note("Twitch emotes are still waiting for permission. You can reconnect in the emote picker.", true);
+            }
+        }
     }
 
     /// Sample chat for checking the look without signing in (MOOMU_CHAT_DEMO=1).
     fn demo(&self) {
         self.demo.store(true, Ordering::Relaxed);
         for platform in [Platform::Kick, Platform::YouTube] {
-            let state = crate::ui_events::AccountState::On { name: "haruxee".into(), avatar: String::new(), moomu: true };
+            let state = crate::ui_events::AccountState::On { name: "maple".into(), avatar: String::new(), moomu: true };
             (self.notify)(Ui::Account { platform, state, client_id: String::new(), has_secret: false });
         }
-        (self.notify)(Ui::SignedIn(User { login: "haruxee".into(), user_id: "1".into(), moomu: false, home: "haruxee".into() }));
+        (self.notify)(Ui::SignedIn(User { login: "maple".into(), user_id: "1".into(), moomu: false, home: "maple".into() }));
     }
 
     /// Sample chat for a demo channel: the full set in the person's own, a few lines elsewhere.
     fn demo_join(&self, channel: &str) {
         use crate::{irc, lines};
-        let own = channel == "haruxee";
+        let own = channel == "maple";
         let chat = |batch: Vec<lines::ChatEvent>| (self.notify)(Ui::Chat { channel: channel.to_string(), batch });
         (self.notify)(Ui::Joined { channel: channel.into(), id: if own { "1".into() } else { format!("demo-{channel}") }, name: channel.into() });
         (self.notify)(Ui::Role { channel: channel.into(), moderator: own, broadcaster: own });
         (self.notify)(Ui::ChatReady { channel: channel.into() });
-        (self.notify)(Ui::OnAir { checked: vec![channel.into()], live: if own { Vec::new() } else { vec![channel.into()] } });
+        (self.notify)(Ui::OnAir { checked: vec![channel.into()], live: vec![channel.into()] });
         if !own {
             let lines = [
                 format!("@badges=;color=#5B8CFF;display-name=Regular;id={channel}-1 :regular!r@r PRIVMSG #{channel} :good morning chat"),
-                format!("@badges=;color=#FF7F50;display-name=Fan;id={channel}-2 :fan!f@f PRIVMSG #{channel} :@haruxee you're here too"),
+                format!("@badges=;color=#FF7F50;display-name=Fan;id={channel}-2 :fan!f@f PRIVMSG #{channel} :@maple you're here too"),
                 format!(
                     "@badges=;color=#9ACD32;display-name=NewFace;first-msg=1;id={channel}-3 :newface!n@n PRIVMSG #{channel} :first time catching a stream live"
                 ),
             ];
-            chat(lines.iter().filter_map(|l| irc::parse(l)).map(|m| lines::message(&m, false, "haruxee", &HashMap::new(), &HashMap::new())).collect());
+            chat(lines.iter().filter_map(|l| irc::parse(l)).map(|m| lines::message(&m, false, "maple", &HashMap::new(), &HashMap::new())).collect());
             return;
         }
         // MOOMU_CHAT_DEMO_SHOWCASE=1: a calmer sample for pictures of the app, with Twitch,
@@ -396,21 +401,21 @@ impl Backend {
             return self.demo_showcase(channel);
         }
         let samples = [
-            "@badges=broadcaster/1;color=#0000FF;display-name=Haruxee;emotes=25:6-10;id=a1;tmi-sent-ts=1700000000000 :haruxee!h@h PRIVMSG #haruxee :hello Kappa welcome in",
-            "@badges=;color=;display-name=viewer1;first-msg=1;id=a2;reply-parent-display-name=Haruxee;reply-parent-user-login=haruxee;reply-parent-msg-body=hello\\sKappa :viewer1!v@v PRIVMSG #haruxee :@haruxee nice stream, check twitch.tv/haruxee",
-            "@badges=;color=#123456;display-name=Lurker;id=a3 :lurker!l@l PRIVMSG #haruxee :\u{1}ACTION waves 👋🏽 love this ❤️\u{1}",
-            "@badges=;color=#FF7F50;display-name=LongTalker;id=a4 :longtalker!l@l PRIVMSG #haruxee :this is a much longer message that should wrap onto a second line so we can see how wrapping looks in a narrow window",
-            "@badges=;color=#9ACD32;display-name=FriendViewer;id=a6;room-id=1;source-room-id=2 :friendviewer!f@f PRIVMSG #haruxee :hi from the other side",
-            "@badges=;color=#FF4A4A;display-name=Hypeman;id=a8 :hypeman!h@h PRIVMSG #haruxee :@haruxee that clip was insane",
-            "@badges=;color=#DAA520;display-name=Supporter;id=a10;pinned-chat-paid-amount=500;pinned-chat-paid-exponent=2;pinned-chat-paid-currency=USD :supporter!s@s PRIVMSG #haruxee :keep it up!",
-            "@display-name=Haruxee;login=haruxee;msg-id=announcement;msg-param-color=BLUE;id=a7;color=#0000FF :tmi.twitch.tv USERNOTICE #haruxee :Giveaway at 100 followers",
-            "@display-name=Gifter;login=gifter;system-msg=Gifter\\ssubscribed\\sfor\\s3\\smonths!;id=a5;color=#FF0000 :tmi.twitch.tv USERNOTICE #haruxee :love it here",
+            "@badges=broadcaster/1;color=#0000FF;display-name=Maple;emotes=25:6-10;id=a1;tmi-sent-ts=1700000000000 :maple!h@h PRIVMSG #maple :hello Kappa welcome in",
+            "@badges=;color=;display-name=viewer1;first-msg=1;id=a2;reply-parent-display-name=Maple;reply-parent-user-login=maple;reply-parent-msg-body=hello\\sKappa :viewer1!v@v PRIVMSG #maple :@maple nice stream, check twitch.tv/maple",
+            "@badges=;color=#123456;display-name=Lurker;id=a3 :lurker!l@l PRIVMSG #maple :\u{1}ACTION waves 👋🏽 love this ❤️\u{1}",
+            "@badges=;color=#FF7F50;display-name=LongTalker;id=a4 :longtalker!l@l PRIVMSG #maple :this is a much longer message that should wrap onto a second line so we can see how wrapping looks in a narrow window",
+            "@badges=;color=#9ACD32;display-name=FriendViewer;id=a6;room-id=1;source-room-id=2 :friendviewer!f@f PRIVMSG #maple :hi from the other side",
+            "@badges=;color=#FF4A4A;display-name=Hypeman;id=a8 :hypeman!h@h PRIVMSG #maple :@maple that clip was insane",
+            "@badges=;color=#DAA520;display-name=Supporter;id=a10;pinned-chat-paid-amount=500;pinned-chat-paid-exponent=2;pinned-chat-paid-currency=USD :supporter!s@s PRIVMSG #maple :keep it up!",
+            "@display-name=Maple;login=maple;msg-id=announcement;msg-param-color=BLUE;id=a7;color=#0000FF :tmi.twitch.tv USERNOTICE #maple :Giveaway at 100 followers",
+            "@display-name=Gifter;login=gifter;system-msg=Gifter\\ssubscribed\\sfor\\s3\\smonths!;id=a5;color=#FF0000 :tmi.twitch.tv USERNOTICE #maple :love it here",
         ];
         let mut batch = Vec::new();
         let mut samples: Vec<String> = samples.iter().map(|s| s.to_string()).collect();
         if let Ok(u) = std::env::var("MOOMU_CHAT_DEMO_LINK") {
             samples.push(format!(
-                "@badges=;color=#FF69B4;display-name=Linker;id=a9 :linker!l@l PRIVMSG #haruxee :look at this {u} and this https://example.invalid/x"
+                "@badges=;color=#FF69B4;display-name=Linker;id=a9 :linker!l@l PRIVMSG #maple :look at this {u} and this https://example.invalid/x"
             ));
         }
         for line in samples {
@@ -418,7 +423,7 @@ impl Backend {
             if let Some(m) = irc::parse(&line) {
                 batch.push(match m.command.as_str() {
                     "USERNOTICE" => lines::event(&m, false, &HashMap::new(), &HashMap::new()),
-                    _ => lines::message(&m, false, "haruxee", &HashMap::new(), &HashMap::new()),
+                    _ => lines::message(&m, false, "maple", &HashMap::new(), &HashMap::new()),
                 });
             }
         }
@@ -452,12 +457,9 @@ impl Backend {
                 loop {
                     std::thread::sleep(std::time::Duration::from_millis(250));
                     let line =
-                        format!("@badges=;color=#FF7F50;display-name=Flood;id=f{n} :flood!f@f PRIVMSG #haruxee :message number {n} in a steady stream of chat");
+                        format!("@badges=;color=#FF7F50;display-name=Flood;id=f{n} :flood!f@f PRIVMSG #maple :message number {n} in a steady stream of chat");
                     if let Some(m) = crate::irc::parse(&line) {
-                        notify(Ui::Chat {
-                            channel: channel.clone(),
-                            batch: vec![crate::lines::message(&m, false, "haruxee", &HashMap::new(), &HashMap::new())],
-                        });
+                        notify(Ui::Chat { channel: channel.clone(), batch: vec![crate::lines::message(&m, false, "maple", &HashMap::new(), &HashMap::new())] });
                     }
                     n += 1;
                 }
@@ -470,7 +472,7 @@ impl Backend {
             (
                 "channel.shared_chat.begin",
                 json!({"participants": [
-                {"broadcaster_user_id": "1", "broadcaster_user_name": "Haruxee"},
+                {"broadcaster_user_id": "1", "broadcaster_user_name": "Maple"},
                 {"broadcaster_user_id": "2", "broadcaster_user_name": "FriendStreamer"}]}),
             ),
             (
@@ -478,7 +480,7 @@ impl Backend {
                 json!({"id": "t", "type": "golden_kappa", "level": 3, "progress": 1200, "goal": 1800,
                 "expires_at": soon(214), "all_time_high_level": 2,
                 "top_contributions": [{"user_name": "Gifter", "type": "subscription", "total": 2500}, {"user_name": "BitsFan", "type": "bits", "total": 800}],
-                "shared_train_participants": [{"broadcaster_user_id": "1", "broadcaster_user_name": "Haruxee"}, {"broadcaster_user_id": "2", "broadcaster_user_name": "FriendStreamer"}]}),
+                "shared_train_participants": [{"broadcaster_user_id": "1", "broadcaster_user_name": "Maple"}, {"broadcaster_user_id": "2", "broadcaster_user_name": "FriendStreamer"}]}),
             ),
             (
                 "channel.prediction.progress",
@@ -507,10 +509,10 @@ impl Backend {
         crate::settings::set(prefs);
         let mut batch = Vec::new();
         let tw = |name: &str, color: &str, tags: &str, text: &str, n: usize| {
-            let line = format!("@badges={tags};color={color};display-name={name};id=s{n} :{l}!x@x PRIVMSG #haruxee :{text}", l = name.to_lowercase());
-            irc::parse(&line).map(|m| lines::message(&m, false, "haruxee", &HashMap::new(), &HashMap::new()))
+            let line = format!("@badges={tags};color={color};display-name={name};id=s{n} :{l}!x@x PRIVMSG #maple :{text}", l = name.to_lowercase());
+            irc::parse(&line).map(|m| lines::message(&m, false, "maple", &HashMap::new(), &HashMap::new()))
         };
-        let me = youtube::Me { channel_id: "UCdemo".into(), handle: "haruxee".into(), name: "Haruxee".into() };
+        let me = youtube::Me { channel_id: "UCdemo".into(), handle: "maple".into(), name: "Maple".into() };
         let now = chrono::Utc::now().to_rfc3339();
         let yt = |id: &str, name: &str, text: &str| {
             let v = serde_json::json!({"id": id, "snippet": {"type": "textMessageEvent", "publishedAt": now, "displayMessage": text,
@@ -520,30 +522,36 @@ impl Backend {
         let kk = |id: &str, uid: u64, name: &str, color: &str, text: &str| {
             let v = serde_json::json!({"message_id": id, "content": text, "created_at": now,
                 "sender": {"user_id": uid, "username": name, "identity": {"username_color": color, "badges": []}}});
-            kick::webhook("chat.message.sent", &v, "haruxee")
+            kick::webhook("chat.message.sent", &v, "maple")
         };
-        batch.extend(tw("Haruxee", "#8B7CF6", "broadcaster/1", "welcome in everyone, ranked grind tonight", 1));
-        batch.extend(yt("y1", "MapleRun", "just got here, what rank are we at?"));
-        batch.extend(kk("k1", 11, "fernlight", "#53FC18", "that last round was so clean"));
-        batch.extend(tw("pixelbloom", "#FF7F50", "", "first time catching you live, love the new overlays", 2).map(|mut e| {
+        batch.extend(tw("Maple", "#8B7CF6", "broadcaster/1", "welcome back! finishing the treehouse tonight", 1));
+        batch.extend(yt("y1", "Niko", "wait did you build all this in survival?"));
+        batch.extend(kk("k1", 11, "fernlight", "#53FC18", "the lanterns look so good"));
+        batch.extend(tw("pixelbloom", "#FF7F50", "", "first time here, love the build!", 2).map(|mut e| {
             if let lines::ChatEvent::Msg { first, .. } = &mut e {
                 *first = true;
             }
             e
         }));
-        if let Some(m) = irc::parse("@display-name=Juniper;login=juniper;system-msg=Juniper\\ssubscribed\\sfor\\s6\\smonths!;id=s3;color=#2E8B57 :tmi.twitch.tv USERNOTICE #haruxee :here every week") {
+        if let Some(m) = irc::parse("@display-name=Juniper;login=juniper;msg-id=resub;msg-param-cumulative-months=6;system-msg=Juniper\\ssubscribed\\sfor\\s6\\smonths!;id=s3;color=#2E8B57 :tmi.twitch.tv USERNOTICE #maple :six months already!") {
             batch.push(lines::event(&m, false, &HashMap::new(), &HashMap::new()));
         }
-        batch.extend(tw("Hypeman", "#FF4A4A", "", "@haruxee that clutch was unreal", 4));
-        let sc = serde_json::json!({"id": "y2", "snippet": {"type": "superChatEvent", "publishedAt": now, "displayMessage": "$10.00 from Sunny: for the next energy drink",
-            "superChatDetails": {"amountDisplayString": "$10.00", "userComment": "for the next energy drink", "tier": 3}},
+        batch.extend(tw("alix", "#B08AFF", "", "@maple try moss on the roof", 4));
+        let sc = serde_json::json!({"id": "y2", "snippet": {"type": "superChatEvent", "publishedAt": now, "displayMessage": "$10.00 from Sunny: for the next build 🌿",
+            "superChatDetails": {"amountDisplayString": "$10.00", "userComment": "for the next build 🌿", "tier": 3}},
             "authorDetails": {"channelId": "UCsampley2", "displayName": "Sunny"}});
         batch.extend(youtube::item(&sc, &me, false));
-        batch.extend(kk("k2", 12, "stormcrow", "#4FC3F7", "gg chat, see you next round"));
-        batch.extend(tw("quietfox", "#9ACD32", "", "lurking from work, have a good stream", 5));
-        batch.extend(yt("y3", "MapleRun", "the poll is so close haha"));
+        batch.extend(kk("k2", 12, "stormcrow", "#4FC3F7", "there’s a cat on the roof!"));
+        batch.extend(tw("quietfox", "#9ACD32", "", "voting for Celeste", 5));
+        batch.extend(yt("y3", "Niko", "one more vote for Hollow Knight"));
+        let now_ms = chrono::Utc::now().timestamp_millis() as u64;
+        for (index, event) in batch.iter_mut().rev().enumerate() {
+            if let lines::ChatEvent::Msg { ts, .. } = event {
+                *ts = now_ms - index as u64 * 17_000;
+            }
+        }
         (self.notify)(Ui::Chat { channel: channel.to_string(), batch });
-        let poll = serde_json::json!({"id": "po", "title": "Next game?", "ends_at": (chrono::Utc::now() + chrono::Duration::seconds(84)).to_rfc3339(),
+        let poll = serde_json::json!({"id": "po", "title": "What should we play next?", "ends_at": (chrono::Utc::now() + chrono::Duration::seconds(84)).to_rfc3339(),
             "choices": [{"title": "Hollow Knight", "votes": 18}, {"title": "Celeste", "votes": 27}, {"title": "Outer Wilds", "votes": 9}]});
         if let Some(l) = crate::live::from_notification("channel.poll.progress", &poll, "1") {
             (self.notify)(Ui::Live { channel: channel.to_string(), live: l });
@@ -566,6 +574,11 @@ impl Backend {
     async fn start_without_twitch(&self) {
         self.twitch.write().await.take();
         self.lend_platforms().await;
+        self.set_platform_home().await;
+    }
+
+    /// A linked platform may have changed identity while the feed was offline.
+    async fn set_platform_home(&self) {
         let mut home = String::new();
         if let Ok(acct) = self.account(Platform::Kick).await {
             match crate::kick::channel(&acct, None).await {
@@ -582,6 +595,9 @@ impl Backend {
                 }
             }
         }
+        if self.twitch.read().await.is_some() {
+            return;
+        }
         *self.home.write().await = home.clone();
         self.chats.lock().await.clear();
         self.clear_platform_chats().await;
@@ -591,34 +607,33 @@ impl Backend {
 
     /// Starts every chat again with the same sign-in, after a dropped connection.
     pub async fn reconnect_chat(&self, channels: Vec<String>) {
+        self.in_session(self.rejoin(channels)).await;
+    }
+
+    async fn rejoin(&self, channels: Vec<String>) {
         if self.demo.load(Ordering::Relaxed) {
             return;
         }
         self.chats.lock().await.clear();
         self.clear_platform_chats().await;
         for ch in channels {
-            self.join(ch).await;
+            self.join_inner(ch).await;
         }
         self.sync_merged().await;
     }
 
     pub async fn sign_out(&self) {
-        self.chats.lock().await.clear();
-        self.clear_platform_chats().await;
-        // Kept by Moomu: signing out here signs this computer out of Moomu too, or the next
-        // launch would sign straight back in.
-        let lent = self.twitch.write().await.take().is_some_and(|c| c.is_lent());
-        let homed = !std::mem::take(&mut *self.home.write().await).is_empty();
-        if lent || homed {
-            self.moomu_sign_out().await;
-        }
-        (self.notify)(Ui::SignedOut { allow: None });
+        self.moomu_sign_out().await;
     }
 
     /// Emote codes for Tab completion, shortest first.
     /// Reads a chatter's profile for their card: who they are, how many follow them, and since
     /// when they have followed this channel.
     pub async fn load_profile(self: Arc<Self>, channel: String, login: String) {
+        self.in_session(self.read_profile(channel, login)).await;
+    }
+
+    async fn read_profile(&self, channel: String, login: String) {
         if Platform::of(&login) != Platform::Twitch {
             return self.platform_profile(channel, login).await;
         }
@@ -669,6 +684,10 @@ impl Backend {
     /// The profile pictures of channels by id, for Shared Chat, a hundred to a request as Twitch
     /// allows.
     pub async fn channel_avatars(&self, ids: Vec<String>) {
+        self.in_session(self.read_avatars(ids)).await;
+    }
+
+    async fn read_avatars(&self, ids: Vec<String>) {
         let Ok(client) = self.client().await else {
             return;
         };
@@ -690,55 +709,73 @@ impl Backend {
         }
     }
 
-    /// Every emote the picker offers: the channel's and Twitch's global emotes, then 7TV, BTTV
-    /// and FFZ. Twitch emotes that can't be fetched are left out; the rest still show.
-    pub async fn picker_emotes(&self, channel: &str) -> Vec<PickEmote> {
-        if Platform::of(channel) != Platform::Twitch {
-            return Vec::new();
+    /// The active account decides which native Twitch emotes are usable.
+    /// Third-party emotes are channel-wide and shared with the IRC renderer.
+    pub async fn picker_emotes(&self, channel: &str, platform: Platform, manual: bool) -> (Vec<PickEmote>, PickerStatus) {
+        use PickerStatus::*;
+        if platform != Platform::Twitch {
+            return (self.platform_picker_emotes(platform, channel, manual).await, Ready);
         }
         if self.demo.load(Ordering::Relaxed) {
-            let mut out: Vec<PickEmote> = [("Kappa", "25"), ("LUL", "425618"), ("PogChamp", "305954156"), ("SeemsGood", "64138")]
+            let items = [("Kappa", "25"), ("LUL", "425618"), ("PogChamp", "305954156"), ("SeemsGood", "64138")]
                 .into_iter()
                 .map(|(code, id)| PickEmote { code: code.into(), e: crate::emotes::Emote { global: true, ..crate::emotes::twitch_emote(id) } })
                 .collect();
-            out.sort_by_cached_key(|a| a.code.to_lowercase());
-            return out;
+            return (items, Ready);
         }
-        let Ok(shared) = self.running(channel).await else {
-            return Vec::new();
+        let (Ok(shared), Ok(client)) = (self.running(channel).await, self.client().await) else {
+            return (Vec::new(), Unavailable);
         };
-        let mut out: Vec<PickEmote> = Vec::new();
-        if let Ok(client) = self.client().await {
-            let q = [("broadcaster_id", shared.channel_id.clone())];
-            let (channel, global) =
-                tokio::join!(client.helix(Method::GET, "/chat/emotes", &q, None), client.helix(Method::GET, "/chat/emotes/global", &[], None),);
-            for (r, global) in [(channel, false), (global, true)] {
-                let v = match r {
-                    Ok(v) => v,
+        let token = client.tokens().await;
+        if shared.me_id != token.user_id || shared.channel_id.is_empty() {
+            return (Vec::new(), Unavailable);
+        }
+        let native = async {
+            let status = if token.read_emotes {
+                match crate::emotes::for_viewer(&client, &shared.me_id, &shared.channel_id).await {
+                    Ok(list) => return (list, Ready),
+                    Err(e) if e.is_unauthorized() && e.to_string().to_lowercase().contains("scope") => NeedAccess,
                     Err(e) => {
-                        log::warn!("picker emotes: {e}");
-                        continue;
+                        log::warn!("Twitch viewer emotes: {e}");
+                        Unavailable
                     }
-                };
-                for e in v["data"].as_array().into_iter().flatten() {
-                    let (Some(id), Some(name)) = (e["id"].as_str(), e["name"].as_str()) else {
-                        continue;
-                    };
-                    let mut em = crate::emotes::twitch_emote(id);
-                    em.global = global;
-                    out.push(PickEmote { code: name.to_string(), e: em });
+                }
+            } else {
+                NeedAccess
+            };
+            // An old grant must never advertise locked custom emotes.
+            let globals = crate::emotes::twitch_globals(&client).await.unwrap_or_else(|e| {
+                log::warn!("Twitch global emotes: {e}");
+                HashMap::new()
+            });
+            (globals, status)
+        };
+        let external = async {
+            if manual {
+                if let Ok(http) = twitch::http_client() {
+                    let fresh = crate::emotes::load_emotes(&http, &shared.channel_id).await;
+                    if !fresh.is_empty() {
+                        *shared.emotes.write().unwrap_or_else(|e| e.into_inner()) = fresh;
+                    }
                 }
             }
-        }
-        let third: Vec<PickEmote> = {
-            let map = shared.emotes.read().unwrap_or_else(|e| e.into_inner());
-            map.iter().filter(|(_, e)| !e.zw).map(|(c, e)| PickEmote { code: c.clone(), e: e.clone() }).collect()
         };
-        out.extend(third);
-        out.sort_by_cached_key(|a| a.code.to_lowercase());
-        out.dedup_by(|a, b| a.code == b.code && a.e.by == b.e.by);
-        out
+        let ((mut map, status), ()) = tokio::join!(native, external);
+        for (code, e) in shared.emotes.read().unwrap_or_else(|e| e.into_inner()).iter() {
+            if !e.zw {
+                map.entry(code.clone()).or_insert_with(|| e.clone());
+            }
+        }
+        (map.into_iter().map(|(code, e)| PickEmote { code, e }).collect(), status)
     }
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub enum PickerStatus {
+    #[default]
+    Ready,
+    NeedAccess,
+    Unavailable,
 }
 
 /// One emote in the picker.
@@ -798,6 +835,22 @@ impl Backend {
         }
         let name = shared.users.lock().unwrap_or_else(|e| e.into_inner()).get(&login).map(|u| u.1.clone()).unwrap_or_else(|| login.clone());
         match action {
+            "pin" | "unpin" => {
+                let pinning = action == "pin";
+                let mut q = mod_query(&shared);
+                q.push(("message_id", message_id.filter(|id| !id.is_empty()).ok_or("Select a Twitch message first.")?));
+                if let Some(duration) = seconds.filter(|_| pinning) {
+                    if !(30..=1800).contains(&duration) {
+                        return Err("Choose a duration between 30 seconds and 30 minutes.".into());
+                    }
+                    q.push(("duration_seconds", duration.to_string()));
+                }
+                let method = if pinning { Method::PUT } else { Method::DELETE };
+                let result = client.helix(method, "/chat/pins", &q, None).await;
+                shared.refresh_pin.notify_one();
+                result.map_err(twitch_err)?;
+                Ok(Some(if pinning { "Pinned on Twitch." } else { "Unpinned on Twitch." }.into()))
+            }
             "delete" => {
                 let mut q = mod_query(&shared);
                 q.push(("message_id", message_id.ok_or("Which message?")?));
@@ -870,38 +923,42 @@ fn parse_duration(s: &str) -> Option<u64> {
 
 /// Sends a message as the streamer, or runs a /command. Returns text to show, if any.
 impl Backend {
-    /// Sends what was typed in a tab. `reply` is the line answered: its id and who wrote it.
-    /// In your own tab, a plain message also goes to the Kick and YouTube chats joined into it,
-    /// unless `to` names the one platform the chat box picked. A reply goes only where the line
-    /// it answers came from.
-    pub async fn send_chat(&self, channel: String, text: String, reply: Option<(String, String)>, to: Option<Platform>) -> CmdResult<Option<String>> {
-        if self.demo.load(Ordering::Relaxed) {
-            return Ok(None);
+    /// Send exactly the destinations confirmed when Enter was pressed. A linked account can
+    /// appear or disappear while this runs, so never discover additional recipients here.
+    pub async fn send_chat(&self, room: String, text: String, reply: Option<(String, String)>, recipients: Vec<Platform>, attempt: u64) {
+        self.in_session(self.deliver_chat(room, text, reply, recipients, attempt)).await;
+    }
+
+    async fn deliver_chat(&self, room: String, text: String, reply: Option<(String, String)>, recipients: Vec<Platform>, attempt: u64) {
+        let mut failed = Vec::new();
+        let mut reasons = Vec::new();
+        let mut delivered = Vec::new();
+        let own = Platform::of(&room);
+        let joined = format!("+{room}");
+        for platform in recipients {
+            let key = if platform == own { &room } else { &joined };
+            let result = if self.demo.load(Ordering::Relaxed) { Ok(None) } else { self.platform_send(platform, key, &room, &text, reply.clone()).await };
+            match result {
+                Ok(note) => {
+                    if let Some(note) = note {
+                        self.note(note, false);
+                    }
+                    delivered.push(platform.name());
+                }
+                Err(why) => {
+                    failed.push(platform);
+                    reasons.push(format!("{}: {why}", platform.name()));
+                }
+            }
         }
-        let own = Platform::of(&channel);
-        let joined = format!("+{channel}");
-        if let Some(p) = reply.as_ref().map(|(id, _)| Platform::of(id)) {
-            let key = if p == own { channel.as_str() } else { joined.as_str() };
-            return self.platform_send(p, key, &channel, &text, reply).await;
-        }
-        match to {
-            Some(p) if p != own => return self.platform_send(p, &joined, &channel, &text, None).await,
-            Some(_) => return self.platform_send(own, &channel, &channel, &text, None).await,
-            None => {}
-        }
-        let command = text.trim().starts_with('/') && !text.trim().starts_with("//");
-        let sent = self.platform_send(own, &channel, &channel, &text, None).await;
-        if command || sent.is_err() {
-            return sent;
-        }
-        let body = text.trim();
-        let body = body.strip_prefix('/').unwrap_or(body);
-        let missed = self.send_merged(&channel, body).await;
-        if missed.is_empty() {
-            sent
+        let result = if failed.is_empty() {
+            Ok(())
+        } else if delivered.is_empty() {
+            Err(reasons.join(" "))
         } else {
-            Err(format!("Sent on {}, but not {}", own.name(), missed.join(" ")))
-        }
+            Err(format!("Sent to {}. {}", delivered.join(", "), reasons.join(" ")))
+        };
+        (self.notify)(Ui::Delivery { room, attempt, result, failed });
     }
 
     async fn send_twitch(&self, channel: &str, text: &str, reply_to: Option<String>) -> CmdResult<Option<String>> {
@@ -993,9 +1050,15 @@ impl Backend {
         let found = tokio::task::spawn_blocking(|| cargo_packager_updater::check_update(current_version(), updater_config())).await;
         match found {
             Ok(Ok(Some(u))) => (self.notify)(Ui::UpdateReady(u.version)),
-            Ok(Ok(None)) => {}
-            Ok(Err(e)) => log::warn!("update check: {e}"),
-            Err(e) => log::warn!("update check: {e}"),
+            Ok(Ok(None)) => (self.notify)(Ui::UpdateChecked(true)),
+            Ok(Err(e)) => {
+                log::warn!("update check: {e}");
+                (self.notify)(Ui::UpdateChecked(false));
+            }
+            Err(e) => {
+                log::warn!("update check: {e}");
+                (self.notify)(Ui::UpdateChecked(false));
+            }
         }
     }
 
@@ -1032,8 +1095,8 @@ impl Backend {
                 }
                 std::process::exit(0);
             }
-            Ok(Err(e)) => self.note(format!("The update did not install: {e}"), true),
-            Err(e) => self.note(format!("The update did not install: {e}"), true),
+            Ok(Err(e)) => (self.notify)(Ui::InstallFailed(e)),
+            Err(e) => (self.notify)(Ui::InstallFailed(e.to_string())),
         }
     }
 }

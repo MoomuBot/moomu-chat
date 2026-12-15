@@ -87,6 +87,8 @@ pub struct TwitchTokens {
     pub client_id: String,
     pub access_token: String,
     pub refresh_token: Option<String>,
+    #[serde(default)]
+    pub read_emotes: bool,
     pub user_id: String,
     pub login: String,
 }
@@ -102,18 +104,21 @@ struct TokenResponse {
 struct ValidateResponse {
     user_id: Option<String>,
     login: Option<String>,
+    #[serde(default)]
+    scopes: Vec<String>,
 }
 
 pub fn http_client() -> Result<reqwest::Client> {
     Ok(reqwest::Client::builder().user_agent(concat!("MoomuChat/", env!("CARGO_PKG_VERSION"))).timeout(Duration::from_secs(20)).build()?)
 }
 
-/// `GET /oauth2/validate`: returns `(user_id, login)` for a user token.
-pub async fn validate(http: &reqwest::Client, access_token: &str) -> Result<(String, String)> {
+/// Reuse the required validation response to detect legacy grants. A missing
+/// optional scope must never trigger token renewal or sign out an active chat.
+pub async fn validate(http: &reqwest::Client, access_token: &str) -> Result<(String, String, bool)> {
     let resp = http.get(format!("{ID_BASE}/oauth2/validate")).header("Authorization", format!("OAuth {access_token}")).send().await?;
     let v: ValidateResponse = check(resp).await?.json().await?;
     match (v.user_id, v.login) {
-        (Some(id), Some(login)) => Ok((id, login)),
+        (Some(id), Some(login)) => Ok((id, login, v.scopes.iter().any(|s| s == "user:read:emotes"))),
         _ => Err(Error::Other("Twitch returned an app token; a user token is required".into())),
     }
 }
@@ -151,10 +156,15 @@ impl TwitchClient {
         self.broker.is_some()
     }
 
-    /// Takes a new token from Moomu, after the streamer allowed it in the browser.
-    pub async fn take_lent(&self, access: String) {
-        self.tokens.lock().await.access_token = access;
+    /// Only renew the existing chats when the validated identity is unchanged.
+    pub async fn take_lent(&self, next: TwitchTokens) -> bool {
+        let mut current = self.tokens.lock().await;
+        if next.user_id.is_empty() || next.user_id != current.user_id || next.login != current.login {
+            return false;
+        }
+        *current = next;
         self.lost.store(false, std::sync::atomic::Ordering::Relaxed);
+        true
     }
 
     pub async fn tokens(&self) -> TwitchTokens {
@@ -187,6 +197,9 @@ impl TwitchClient {
         if let Some(broker) = &self.broker {
             use crate::moomu::LendError;
             return match broker.lend("twitch", true).await {
+                Ok(lent) if lent.user_id.is_empty() || lent.user_id != t.user_id => {
+                    Err(Error::Other("The linked Twitch account changed. Reconnect before trying again.".into()))
+                }
                 Ok(lent) => {
                     t.access_token = lent.access;
                     if !lent.client_id.is_empty() {
@@ -255,6 +268,26 @@ impl TwitchClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn old_twitch_chats_never_adopt_a_replacement_account() {
+        let (base, _) = crate::moomu::tests::canned(vec![(200, r#"{"accessToken":"new","userId":"other"}"#)]).await;
+        let broker = Arc::new(crate::moomu::Broker::new(&base, "test".into(), "channel".into(), Box::new(|_, _, _| {})).unwrap());
+        let initial = TwitchTokens {
+            user_id: "first".into(),
+            login: "maple".into(),
+            client_id: "client".into(),
+            access_token: "old".into(),
+            refresh_token: None,
+            read_emotes: false,
+        };
+        let client = TwitchClient::lent(initial.clone(), broker, None).unwrap();
+        assert!(client.refresh_inner("old").await.is_err());
+        assert!(!client.take_lent(TwitchTokens { user_id: "other".into(), access_token: "new".into(), ..initial.clone() }).await);
+        assert_eq!(client.tokens().await, initial);
+        assert!(client.take_lent(TwitchTokens { access_token: "renewed".into(), ..initial }).await);
+        assert_eq!(client.tokens().await.access_token, "renewed");
+    }
 
     #[test]
     fn helix_errors_read_well() {

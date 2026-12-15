@@ -9,6 +9,7 @@ use crate::settings::{Pattern, Settings};
 #[derive(Clone, Copy, PartialEq)]
 pub enum Section {
     General,
+    Chat,
     Links,
     Ignores,
     Highlights,
@@ -16,14 +17,15 @@ pub enum Section {
     About,
 }
 
-const SECTIONS: [Section; 6] = [Section::General, Section::Links, Section::Ignores, Section::Highlights, Section::Account, Section::About];
+const SECTIONS: [Section; 7] = [Section::General, Section::Chat, Section::Account, Section::Highlights, Section::Ignores, Section::Links, Section::About];
 
 impl Section {
     fn title(self) -> &'static str {
         match self {
-            Section::General => "General",
+            Section::General => "Appearance",
+            Section::Chat => "Chat",
             Section::Links => "Links",
-            Section::Ignores => "Ignores",
+            Section::Ignores => "Filters",
             Section::Highlights => "Highlights",
             Section::Account => "Accounts",
             Section::About => "About",
@@ -32,6 +34,7 @@ impl Section {
     fn icon(self) -> &'static str {
         match self {
             Section::General => "sliders",
+            Section::Chat => "chat",
             Section::Links => "link",
             Section::Ignores => "ban",
             Section::Highlights => "spark",
@@ -41,11 +44,12 @@ impl Section {
     }
     fn lede(self) -> &'static str {
         match self {
-            Section::General => "How chat looks and behaves on this computer.",
+            Section::General => "Theme, message spacing and viewer colors.",
+            Section::Chat => "Writing, scrolling and local chat history.",
             Section::Links => "Previews of the pages people link in chat.",
             Section::Ignores => "People and words you don't want to see.",
-            Section::Highlights => "Messages that stand out, each with its own tag.",
-            Section::Account => "The Moomu, Kick, Twitch and YouTube sign-ins this app uses.",
+            Section::Highlights => "Choose which messages stand out as you read.",
+            Section::Account => "Manage sign-ins and choose where messages go.",
             Section::About => "Your version of Moomu Chat and its updates.",
         }
     }
@@ -53,10 +57,10 @@ impl Section {
 
 /// The sections list: 16 each side, lined up with the title bar's logo, and 192 for the
 /// search field and the sections.
-const SIDEBAR: f32 = 224.0;
+const SIDEBAR: f32 = 204.0;
 /// One section in the list, and the gap between rows of sections when they wrap on top.
 const NAV_ROW: f32 = 36.0;
-const COLUMN: f32 = 520.0;
+const COLUMN: f32 = 640.0;
 
 /// Rows of one group: the label at 24 above and 8 below, then a panel of rows. Rows that don't
 /// match the search are left out, and a group with none left shows nothing.
@@ -84,9 +88,9 @@ impl<'a> Group<'a> {
         let c = p();
         match self.bg {
             None => {
-                ui.add_space(24.0);
+                ui.add_space(22.0);
                 let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 16.0), Sense::hover());
-                ui.painter().text(pos2(r.left() + 16.0, r.center().y), Align2::LEFT_CENTER, self.title, theme::text(12.0), c.muted);
+                ui.painter().text(pos2(r.left(), r.center().y), Align2::LEFT_CENTER, self.title, text_sb(14.0), c.ink);
                 ui.add_space(8.0);
                 let idx = ui.painter().add(egui::Shape::Noop);
                 self.bg = Some((idx, ui.cursor().top()));
@@ -101,50 +105,73 @@ impl<'a> Group<'a> {
 
     /// A row with a label, an optional description and a control on the right.
     fn row(&mut self, ui: &mut egui::Ui, label: &str, desc: Option<&str>, control: impl FnOnce(&mut egui::Ui)) {
+        self.place_row(ui, label, desc, false, control);
+    }
+
+    fn place_row(&mut self, ui: &mut egui::Ui, label: &str, desc: Option<&str>, toggle: bool, control: impl FnOnce(&mut egui::Ui)) {
         if !self.matches(label, desc) {
             return;
         }
         self.begin(ui);
         let c = p();
         let w = ui.available_width();
-        let h = if desc.is_some() { 8.0 + 20.0 + 40.0 + 8.0 } else { KEY };
+        if !toggle && w < 342.0 {
+            let title = widgets::wrapped(ui.painter(), label, text_m(13.0), c.ink, w - 32.0, 3);
+            let info = desc.map(|d| widgets::wrapped(ui.painter(), d, theme::text(12.0), c.muted, w - 32.0, 5));
+            let h = title.size().y + info.as_ref().map_or(0.0, |g| g.size().y + 3.0) + KEY + 24.0;
+            let (row, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+            let top = row.min + vec2(16.0, 10.0);
+            let by = top.y + title.size().y + 3.0;
+            ui.painter().galley(top, title, c.ink);
+            if let Some(g) = info {
+                ui.painter().galley(pos2(top.x, by), g, c.muted);
+            }
+            let controls = Rect::from_min_size(pos2(top.x, row.bottom() - KEY - 8.0), vec2(w - 32.0, KEY));
+            let mut child = ui.new_child(UiBuilder::new().max_rect(controls).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            control(&mut child);
+            return;
+        }
+        let h = if toggle {
+            let text_w = w - 92.0;
+            let title = widgets::wrapped(ui.painter(), label, text_m(13.0), c.ink, text_w, 3);
+            let desc_h = desc.map_or(0.0, |d| widgets::wrapped(ui.painter(), d, theme::text(12.0), c.muted, text_w, 6).size().y + 3.0);
+            (title.size().y + desc_h + 20.0).max(46.0)
+        } else if desc.is_some() {
+            76.0
+        } else {
+            46.0
+        };
         // Lay the control out first so the label knows how wide it may be.
         let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
         let ctrl = rect.shrink2(vec2(16.0, 0.0));
-        let used = ui
-            .scope_builder(
-                UiBuilder::new()
-                    .max_rect(Rect::from_min_max(
-                        pos2(ctrl.left(), rect.top() + (rect.height() - KEY) / 2.0),
-                        pos2(ctrl.right(), rect.top() + (rect.height() + KEY) / 2.0),
-                    ))
-                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    control(ui);
-                    ui.min_rect().width()
-                },
-            )
-            .inner;
-        let text_w = (ctrl.width() - used - 16.0).max(80.0);
+        // Drawing controls inside an already allocated slot must not change the parent
+        // cursor. Finishing the row at the control would clip multiline descriptions.
+        let slot = Rect::from_center_size(ctrl.center(), vec2(ctrl.width(), KEY));
+        let mut child = ui.new_child(UiBuilder::new().max_rect(slot).layout(egui::Layout::right_to_left(egui::Align::Center)));
+        child.spacing_mut().item_spacing.x = 8.0;
+        control(&mut child);
+        let used = child.min_rect().width();
+        let text_w = (ctrl.width() - used - 12.0).max(40.0);
         let painter = ui.painter();
         match desc {
             None => {
-                let g = widgets::wrapped(painter, label, theme::text(14.0), c.ink, text_w, 2);
+                let g = widgets::wrapped(painter, label, theme::text(13.0), c.ink, text_w, 2);
                 painter.galley(pos2(ctrl.left(), rect.center().y - g.size().y / 2.0), g, c.ink);
             }
             Some(d) => {
-                let g = widgets::one_line(painter, label, theme::text(14.0), c.ink, text_w);
-                painter.galley(pos2(ctrl.left(), rect.top() + 8.0), g, c.ink);
-                let dg = widgets::wrapped(painter, d, theme::text(13.0), c.muted, text_w, 2);
-                painter.galley(pos2(ctrl.left(), rect.top() + 8.0 + 20.0), dg, c.muted);
+                let g = widgets::wrapped(painter, label, text_m(13.0), c.ink, text_w, 2);
+                let desc = widgets::wrapped(painter, d, theme::text(12.0), c.muted, text_w, if toggle { 6 } else { 2 });
+                let top = rect.center().y - (g.size().y + desc.size().y + 3.0) * 0.5;
+                let y = top + g.size().y + 3.0;
+                painter.galley(pos2(ctrl.left(), top), g, c.ink);
+                painter.galley(pos2(ctrl.left(), y), desc, c.muted);
             }
         }
     }
 
     fn switch(&mut self, ui: &mut egui::Ui, label: &str, desc: Option<&str>, on: &mut bool) {
         let id = Id::unique(("set-switch", label));
-        self.row(ui, label, desc, |ui| {
+        self.place_row(ui, label, desc, true, |ui| {
             let (r, _) = ui.allocate_exact_size(vec2(48.0, KEY), Sense::hover());
             if widgets::switch(ui, r, id, *on).clicked() {
                 *on = !*on;
@@ -156,7 +183,7 @@ impl<'a> Group<'a> {
     fn choice(&mut self, ui: &mut egui::Ui, label: &str, choices: &[&str], value: &mut u8) {
         let id = Id::unique(("set-choice", label));
         self.row(ui, label, None, |ui| {
-            if choices.len() <= 3 {
+            if choices.len() <= 3 && ui.available_width() > 400.0 {
                 widgets::segmented(ui, id, choices, value);
             } else {
                 widgets::dropdown(ui, id, choices, value);
@@ -285,26 +312,29 @@ fn reset(ui: &mut egui::Ui, id: &str) -> bool {
 fn general(ui: &mut egui::Ui, s: &mut Settings, q: &str) {
     let mut g = Group::new("Window", q);
     g.choice(ui, "Theme", &["Dark", "Light", "System"], &mut s.theme);
+    g.choice(ui, "Spacing", &["Compact", "Regular", "Spacious"], &mut s.density);
     g.switch(ui, "Reduce motion", Some("Title bar notes appear without fading and loading rows don't pulse."), &mut s.reduce_motion);
     g.end(ui);
 
     let mut g = Group::new("Messages", q);
     g.switch(ui, "Show timestamps", None, &mut s.timestamps);
-    g.choice(ui, "Timestamp format", &["h:mm", "hh:mm", "h:mm AM", "h:mm:ss"], &mut s.time_format);
+    if s.timestamps || !q.is_empty() {
+        g.choice(ui, "Timestamp format", &["h:mm", "hh:mm", "h:mm AM", "h:mm:ss"], &mut s.time_format);
+    }
     g.switch(ui, "Separate messages with lines", None, &mut s.separators);
     g.switch(ui, "Dim message history", None, &mut s.dim_history);
-    g.switch(ui, "Show the message a reply answers", None, &mut s.reply_context);
+    g.switch(ui, "Show reply context", None, &mut s.reply_context);
     g.switch(ui, "Hide deleted messages", None, &mut s.hide_deleted);
-    g.stepper(ui, "Deleted messages shown up to", Some("0 shows the whole message."), &mut s.deleted_len, 0, 500, 10, "chars");
+    if !s.hide_deleted || !q.is_empty() {
+        g.stepper(ui, "Deleted message length", Some("Set to 0 to keep the full text."), &mut s.deleted_len, 0, 500, 10, "chars");
+    }
     g.switch(ui, "Show Shared Chat channel pictures", Some("Each message shows the picture of the channel it was sent in."), &mut s.shared_badge);
     g.end(ui);
 
-    let mut g = Group::new("Mentions and completion", q);
+    let mut g = Group::new("Viewer names", q);
+    g.choice(ui, "Name colors", &["Soft", "Original", "Neutral"], &mut s.name_tone);
     g.switch(ui, "Bold @usernames", None, &mut s.bold_mentions);
     g.switch(ui, "Color @usernames", None, &mut s.color_mentions);
-    g.switch(ui, "Complete usernames with Tab", None, &mut s.name_complete);
-    g.switch(ui, "Add a comma after a name at the start", None, &mut s.mention_comma);
-    g.switch(ui, "Complete emotes with Tab", None, &mut s.emote_complete);
     g.end(ui);
 
     let mut g = Group::new("Emotes and emoji", q);
@@ -323,16 +353,6 @@ fn general(ui: &mut egui::Ui, s: &mut Settings, q: &str) {
     g.switch(ui, "Predictions", None, &mut s.badge_prediction);
     g.switch(ui, "Subscriber", None, &mut s.badge_subscriber);
     g.switch(ui, "Vanity", Some("Bits, Turbo, Prime and others."), &mut s.badge_vanity);
-    g.end(ui);
-
-    let mut g = Group::new("Chat", q);
-    g.choice(ui, "Scroll speed", &["0.5x", "0.75x", "1x", "1.5x", "2x", "3x"], &mut s.scroll_speed);
-    g.choice(ui, "Scroll smoothness", &["Off", "Light", "Smooth", "Very smooth"], &mut s.scroll_smooth);
-    g.switch(ui, "Pause while the pointer moves over chat", None, &mut s.pause_on_hover);
-    g.switch(ui, "Show message length while typing", None, &mut s.show_length);
-    g.switch(ui, "Load message history on connect", None, &mut s.load_history);
-    g.stepper(ui, "Messages to load on connect", Some("Applies the next time chat opens."), &mut s.history_limit, 50, 800, 50, "msgs");
-    g.stepper(ui, "Messages kept per person", Some("For their card. Applies the next time chat opens."), &mut s.usercard_limit, 50, 5000, 50, "msgs");
     g.end(ui);
 
     if q.is_empty() && reset(ui, "general") {
@@ -359,8 +379,57 @@ fn general(ui: &mut egui::Ui, s: &mut Settings, q: &str) {
             channels: keep.channels,
             active_channel: keep.active_channel,
             unread_dots: keep.unread_dots,
+            show_length: keep.show_length,
+            scroll_speed: keep.scroll_speed,
+            scroll_smooth: keep.scroll_smooth,
+            pause_on_hover: keep.pause_on_hover,
+            load_history: keep.load_history,
+            history_limit: keep.history_limit,
+            usercard_limit: keep.usercard_limit,
+            name_complete: keep.name_complete,
+            mention_comma: keep.mention_comma,
+            emote_complete: keep.emote_complete,
+            merge_own: keep.merge_own,
+            send_everywhere: keep.send_everywhere,
+            platform_marks: keep.platform_marks,
             ..d
         };
+    }
+}
+
+fn chat_options(ui: &mut egui::Ui, s: &mut Settings, q: &str) {
+    let mut g = Group::new("Writing messages", q);
+    g.switch(ui, "Show character count", Some("Always visible near the limit, even when this is off."), &mut s.show_length);
+    g.switch(ui, "Complete usernames with Tab", None, &mut s.name_complete);
+    g.switch(ui, "Add a comma after a name at the start", None, &mut s.mention_comma);
+    g.switch(ui, "Complete emotes with Tab", None, &mut s.emote_complete);
+    g.end(ui);
+
+    let mut g = Group::new("Reading chat", q);
+    g.choice(ui, "Scroll speed", &["0.5x", "0.75x", "1x", "1.5x", "2x", "3x"], &mut s.scroll_speed);
+    g.choice(ui, "Scroll smoothness", &["Off", "Light", "Smooth", "Very smooth"], &mut s.scroll_smooth);
+    g.switch(ui, "Pause while the pointer moves over chat", None, &mut s.pause_on_hover);
+    g.switch(ui, "Mark tabs with unread messages", None, &mut s.unread_dots);
+    g.end(ui);
+    let mut g = Group::new("History", q);
+    g.switch(ui, "Load message history on connect", None, &mut s.load_history);
+    g.stepper(ui, "Messages to load on connect", Some("Applies the next time chat opens."), &mut s.history_limit, 50, 800, 50, "msgs");
+    g.stepper(ui, "Messages kept per person", Some("For their card. Applies the next time chat opens."), &mut s.usercard_limit, 50, 5000, 50, "msgs");
+    g.end(ui);
+
+    if q.is_empty() && reset(ui, "chat-options") {
+        let d = Settings::default();
+        s.show_length = d.show_length;
+        s.name_complete = d.name_complete;
+        s.mention_comma = d.mention_comma;
+        s.emote_complete = d.emote_complete;
+        s.scroll_speed = d.scroll_speed;
+        s.scroll_smooth = d.scroll_smooth;
+        s.pause_on_hover = d.pause_on_hover;
+        s.unread_dots = d.unread_dots;
+        s.load_history = d.load_history;
+        s.history_limit = d.history_limit;
+        s.usercard_limit = d.usercard_limit;
     }
 }
 
@@ -484,9 +553,19 @@ fn ignores(ui: &mut egui::Ui, s: &mut Settings, q: &str) {
                 if !show {
                     continue;
                 }
+                let label = if w < 308.0 {
+                    match act {
+                        0 => "Up",
+                        1 => "Down",
+                        _ => label,
+                    }
+                } else {
+                    label
+                };
                 let kw = widgets::small_key_width(ui, label);
                 let tone = if act == 2 { Tone::QuietDanger } else { Tone::Plain };
-                if widgets::small_key_at(ui, Rect::from_min_size(pos2(x, r.top()), vec2(kw, 32.0)), Id::unique(("pat-key", i, act)), label, tone, true).clicked()
+                if widgets::small_key_at(ui, Rect::from_min_size(pos2(x, r.top()), vec2(kw, 32.0)), Id::unique(("pat-key", i, act)), label, tone, true)
+                    .clicked()
                 {
                     match act {
                         0 => swap = Some((i, i - 1)),
@@ -560,7 +639,7 @@ fn highlights(ui: &mut egui::Ui, s: &mut Settings, q: &str) {
     }
     g.end(ui);
     if q.is_empty() {
-        note(ui, "Highlighted messages get a tinted row, an edge and a label, as on Twitch. Restricted people show in red, monitored ones in sun. Turn highlights off for one person from their card.");
+        note(ui, "To mute highlights for a specific viewer, open their profile and choose Ignore highlights.");
     }
     if q.is_empty() && reset(ui, "highlights") {
         let d = Settings::default();
@@ -627,9 +706,7 @@ impl AccountRow<'_> {
             match &self.tile {
                 Tile::Mark(mark) => {
                     if let Some((icon, h)) = crate::platform::parse_mark(&mark.src) {
-                        let (fill, ink) = super::mark_colors(h);
-                        ui.painter().rect_filled(av, R_SM, fill);
-                        icons::paint(ui.painter(), icon, av.center(), 20.0, ink);
+                        icons::paint(ui.painter(), icon, av.center(), 20.0, platform_color(h));
                     }
                 }
                 Tile::Snout => {
@@ -643,7 +720,11 @@ impl AccountRow<'_> {
             let n = widgets::one_line(ui.painter(), self.title.clone(), text_m(14.0), c.ink, text_w);
             ui.painter().galley(pos2(x, r.top() + 18.0 - n.size().y / 2.0), n, c.ink);
             let col = if self.alert { c.danger } else { c.muted };
-            let s = widgets::one_line(ui.painter(), self.status.clone(), theme::text(13.0), col, text_w);
+            let s = widgets::one_line(ui.painter(), self.status.clone(), theme::text(12.0), col, text_w);
+            if s.elided {
+                let response = ui.interact(Rect::from_min_size(pos2(x, r.top()), vec2(text_w, r.height())), id.with("status"), Sense::hover());
+                widgets::tip(ui.ctx(), &response, &self.status);
+            }
             ui.painter().galley(pos2(x, r.top() + 38.0 - s.size().y / 2.0), s, col);
             if let Some((l, tone, on)) = self.key {
                 let kr = Rect::from_min_size(pos2(inner.right() - kw, r.center().y - 16.0), vec2(kw, 32.0));
@@ -659,15 +740,22 @@ impl App {
     fn platforms(&self, ui: &mut egui::Ui, s: &mut Settings, q: &str, asks: &mut Vec<WinAsk>) {
         let mut g = Group::new("Platforms", q);
         let merge = s.merge_own;
-        g.switch(ui, "Show all my chats in my own tab", Some("Your own chats on every platform you linked, in one list."), &mut s.merge_own);
+        g.switch(ui, "Merge my chats", Some("Show messages from your linked accounts together."), &mut s.merge_own);
         if merge != s.merge_own {
             asks.push(WinAsk::SyncMerged);
         }
-        g.switch(ui, "Send to every platform", Some("Messages from your own tab go out on every platform in it. The chat box can pick one instead."), &mut s.send_everywhere);
-        g.switch(ui, "Platform marks", Some("A small square on each line saying where it came from."), &mut s.platform_marks);
+        if s.merge_own || !q.is_empty() {
+            g.switch(
+                ui,
+                "Send to all chats by default",
+                Some("For new messages in merged chat. Replies stay on the original platform."),
+                &mut s.send_everywhere,
+            );
+        }
+        g.switch(ui, "Platform marks", Some("Identify the source of messages and events."), &mut s.platform_marks);
         g.end(ui);
         if q.is_empty() {
-            note(ui, "Open any chat from the + key: type a Twitch name, or paste a kick.com, twitch.tv or youtube.com link. YouTube counts every read and send against a daily limit.");
+            note(ui, "Use + to open a channel by name or paste a Kick, Twitch or YouTube link.");
         }
     }
 
@@ -729,14 +817,7 @@ impl App {
         }
         g.end(ui);
         if q.is_empty() {
-            note(
-                ui,
-                if moomu_on {
-                    "Moomu keeps Kick, Twitch and YouTube signed in for Moomu Chat and Moomu Control and renews them, so neither app asks again. Signing out here leaves Moomu Control signed in."
-                } else {
-                    "Sign in to Moomu, then link Kick and YouTube here. Moomu keeps them signed in for Moomu Chat and Moomu Control."
-                },
-            );
+            note(ui, if moomu_on { "Signing out of Chat leaves Moomu Control signed in." } else { "Sign in to Moomu to link streaming accounts." });
         }
         self.platforms(ui, s, q, asks);
     }
@@ -763,7 +844,8 @@ impl App {
             Some((l, t, a)) => (Some((l, t, true)), Some(a)),
             None => (None, None),
         };
-        let row = AccountRow { tile: Tile::Mark(Platform::Twitch.mark()), title: name.unwrap_or_else(|| "Twitch".into()), status: status.into(), alert, key: k };
+        let row =
+            AccountRow { tile: Tile::Mark(Platform::Twitch.mark()), title: name.unwrap_or_else(|| "Twitch".into()), status: status.into(), alert, key: k };
         if row.show(ui, g, Id::unique("acc-twitch")) {
             asks.extend(ask);
         }
@@ -793,23 +875,34 @@ impl App {
             }
             None => {
                 let checked = match self.checked_at {
-                    Some(t) if now - t < 60.0 => "Checked just now".to_string(),
+                    _ if self.checking => "Checking for a newer version…".into(),
+                    _ if self.check_failed => "Couldn’t check. Try again when connected.".into(),
+                    Some(t) if now - t < 60.0 => "Up to date. Checked just now.".to_string(),
                     Some(t) if now - t < 3600.0 => {
                         format!("Checked {} min ago", ((now - t) / 60.0) as u32)
                     }
-                    _ => "Checks by itself every few hours".to_string(),
+                    _ => "Every six hours while Chat is open".to_string(),
                 };
-                g.row(ui, "Up to date", Some(&checked), |ui| {
+                g.row(ui, "Software updates", Some(&checked), |ui| {
                     let kw = widgets::small_key_width(ui, "Check for updates");
                     let (r, _) = ui.allocate_exact_size(vec2(kw, KEY), Sense::hover());
                     let r = Rect::from_center_size(r.center(), vec2(kw, 32.0));
-                    if widgets::small_key_at(ui, r, Id::unique("about-check"), "Check for updates", Tone::Plain, true).clicked() {
+                    if widgets::small_key_at(
+                        ui,
+                        r,
+                        Id::unique("about-check"),
+                        if self.checking { "Checking…" } else { "Check for updates" },
+                        Tone::Plain,
+                        !self.checking,
+                    )
+                    .clicked()
+                    {
                         asks.push(WinAsk::Check);
                     }
                 });
             }
         }
-        g.switch(ui, "Update when Moomu Chat closes", Some("A downloaded update installs as you close the window."), &mut s.auto_update);
+        g.switch(ui, "Update when Moomu Chat closes", Some("Download and install available updates when you close Chat."), &mut s.auto_update);
         g.end(ui);
     }
 
@@ -820,7 +913,7 @@ impl App {
         }
         let builder = egui::ViewportBuilder::default()
             .with_title("Moomu Settings")
-            .with_inner_size([760.0, 520.0])
+            .with_inner_size([800.0, 640.0])
             .with_min_inner_size([480.0, 400.0])
             .with_decorations(false)
             .with_resizable(true);
@@ -857,10 +950,10 @@ impl App {
         }
 
         let body = Rect::from_min_max(pos2(full.left(), bar.bottom()), full.max);
-        let narrow = body.width() < 640.0;
+        let narrow = body.width() < 670.0;
         let mut asks: Vec<WinAsk> = Vec::new();
         let mut query = std::mem::take(&mut self.settings_query);
-        // Sidebar, or a wrapping row of pills on top when narrow.
+        // On a narrow display keep search and navigation on one line.
         let nav_rect =
             if narrow { Rect::from_min_max(body.min, pos2(body.right(), body.top())) } else { Rect::from_min_size(body.min, vec2(SIDEBAR, body.height())) };
         let mut nav_bottom = body.top();
@@ -873,8 +966,25 @@ impl App {
             |ui| {
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                 let w = ui.available_width();
-                let (field, _) = ui.allocate_exact_size(vec2(if narrow { w.min(320.0) } else { w }, 32.0), Sense::hover());
-                widgets::search_field_at(ui, field, Id::unique("settings-search"), &mut query, "Search settings");
+                let (mut field, _) = ui.allocate_exact_size(vec2(w, 32.0), Sense::hover());
+                if narrow {
+                    let section_rect = Rect::from_min_size(field.left_top() - vec2(0.0, 2.0), vec2(136.0, KEY));
+                    let mut selected = SECTIONS.iter().position(|&s| s == section).unwrap_or(0) as u8;
+                    let options = SECTIONS.map(|s| s.title());
+                    ui.scope_builder(UiBuilder::new().max_rect(section_rect), |ui| {
+                        if widgets::dropdown(ui, Id::unique("settings-section"), &options, &mut selected) {
+                            section = SECTIONS[selected as usize];
+                            query.clear();
+                        }
+                    });
+                    field.min.x = section_rect.right() + 8.0;
+                    nav_bottom = field.bottom() + 10.0;
+                }
+                let hint = if field.width() < 160.0 { "Search" } else { "Search settings" };
+                let search = widgets::search_field_at(ui, field, Id::unique("settings-search"), &mut query, hint);
+                if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
+                    search.request_focus();
+                }
                 ui.add_space(8.0);
                 // A section: 12, its 16 icon, 8, its name, on a 4 rounded fill while open, as
                 // the search field above it and small keys are laid out.
@@ -884,16 +994,16 @@ impl App {
                     let resp = ui.interact(r, id, Sense::click());
                     let t = hover_t(ui.ctx(), id.with("h"), resp.hovered());
                     let fill = if on {
-                        c.barh
+                        c.steel
                     } else if resp.is_pointer_button_down_on() {
                         c.barp
                     } else {
                         mix(Color32::TRANSPARENT, c.bar, t)
                     };
                     ui.painter().rect_filled(r, R_SM, fill);
-                    let ink = if on { c.ink } else { c.ink2 };
+                    let ink = if on { theme::accent_text() } else { c.ink2 };
                     icons::paint(ui.painter(), s.icon(), pos2(r.left() + 12.0 + 8.0, r.center().y), 16.0, ink);
-                    let font = if on { theme::text_m(14.0) } else { theme::text(14.0) };
+                    let font = if on { text_sb(13.0) } else { text_m(13.0) };
                     ui.painter().text(pos2(r.left() + 12.0 + 16.0 + 8.0, r.center().y), Align2::LEFT_CENTER, s.title(), font, ink);
                     widgets::focus_ring(ui, r, &resp, R_SM);
                     if resp.hovered() {
@@ -904,21 +1014,7 @@ impl App {
                         query.clear();
                     }
                 };
-                if narrow {
-                    let mut x = ui.cursor().left();
-                    let left = x;
-                    let mut y = ui.cursor().top();
-                    for s in SECTIONS {
-                        let tw = ui.painter().layout_no_wrap(s.title().into(), theme::text_m(14.0), c.ink).size().x + 12.0 + 16.0 + 8.0 + 12.0;
-                        if x > left && x + tw > left + w {
-                            x = left;
-                            y += NAV_ROW + 4.0;
-                        }
-                        item(ui, s, Rect::from_min_size(pos2(x, y), vec2(tw, NAV_ROW)));
-                        x += tw + 4.0;
-                    }
-                    nav_bottom = y + NAV_ROW + 8.0;
-                } else {
+                if !narrow {
                     for s in SECTIONS {
                         let (r, _) = ui.allocate_exact_size(vec2(w, NAV_ROW), Sense::hover());
                         item(ui, s, r);
@@ -940,16 +1036,17 @@ impl App {
         let mut draft = crate::settings::get().as_ref().clone();
         ui.scope_builder(UiBuilder::new().max_rect(pane), |ui| {
             egui::ScrollArea::vertical().id_salt(("settings-scroll", section.title(), query.is_empty())).auto_shrink([false, false]).show(ui, |ui| {
-                let w = (pane.width() - 64.0).clamp(200.0, COLUMN);
+                let margin = if narrow { 14 } else { 28 };
+                let w = (pane.width() - 2.0 * margin as f32).clamp(200.0, COLUMN);
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-                egui::Frame::new().inner_margin(egui::Margin { left: 32, right: 32, top: 24, bottom: 32 }).show(ui, |ui| {
+                egui::Frame::new().inner_margin(egui::Margin { left: margin, right: margin, top: if narrow { 14 } else { 24 }, bottom: 24 }).show(ui, |ui| {
                     ui.set_width(w);
                     let (title, lede) = if query.is_empty() {
                         (section.title().to_string(), section.lede().to_string())
                     } else {
-                        (format!("Results for \u{201c}{}\u{201d}", query.trim()), "Rows from every section that match.".to_string())
+                        (format!("Results for \u{201c}{}\u{201d}", query.trim()), "Matching settings across all sections.".to_string())
                     };
-                    let g = widgets::one_line(ui.painter(), title, head(24.0), c.ink, w);
+                    let g = widgets::one_line(ui.painter(), title, notch(22.0), c.ink, w);
                     let (r, _) = ui.allocate_exact_size(vec2(w, 32.0), Sense::hover());
                     ui.painter().galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g, c.ink);
                     let g = widgets::wrapped(ui.painter(), lede, theme::text(13.0), c.muted, w, 2);
@@ -960,6 +1057,9 @@ impl App {
                     let show = |s: Section| q.is_empty() && s == section || !q.is_empty();
                     if show(Section::General) {
                         general(ui, &mut draft, &q);
+                    }
+                    if show(Section::Chat) {
+                        chat_options(ui, &mut draft, &q);
                     }
                     if show(Section::Links) {
                         links(ui, &mut draft, &q);
@@ -986,7 +1086,17 @@ impl App {
         });
         self.settings_query = query;
         self.settings_open = Some(section);
-        if draft != *crate::settings::get() {
+        let before = crate::settings::get();
+        if draft != *before {
+            if before.send_everywhere != draft.send_everywhere || before.merge_own != draft.merge_own {
+                self.send_pick = None;
+                for room in &mut self.rooms {
+                    room.draft.reset_pick();
+                    if !draft.merge_own && Platform::of(&room.login) != Platform::YouTube {
+                        room.live.youtube_poll = None;
+                    }
+                }
+            }
             crate::settings::set(draft);
             ctx.request_repaint();
         }
@@ -1006,7 +1116,7 @@ impl App {
                 WinAsk::SignOut => self.sign_out(),
                 WinAsk::Restart => self.restart_to_update(),
                 WinAsk::Check => {
-                    self.checked_at = Some(now);
+                    self.checking = true;
                     let b = self.backend.clone();
                     self.spawn(async move { b.check_for_update().await });
                 }

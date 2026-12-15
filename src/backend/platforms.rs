@@ -4,9 +4,9 @@
 
 use super::{Backend, CmdResult};
 use crate::lines::ChatEvent;
+use crate::moomu::LendError;
 use crate::oauth::{self, Account, Tokens};
 use crate::platform::{Platform, KICK, YT};
-use crate::moomu::LendError;
 use crate::ui_events::{AccountState, Profile, Ui};
 use crate::{kick, youtube};
 use std::sync::atomic::Ordering;
@@ -57,6 +57,9 @@ impl Backend {
     pub async fn cancel_platform_sign_in(&self, p: Platform) {
         if let Some(c) = self.platform_login.lock().await.remove(&p) {
             c.cancel();
+            if self.account_slot(p).read().await.is_none() {
+                self.tell_account(p, AccountState::Off, &Tokens::default());
+            }
         }
     }
 
@@ -74,7 +77,7 @@ impl Backend {
             if self.unlent(p).load(Ordering::Relaxed) {
                 continue;
             }
-            if let Err(e) = self.lend_platform(p).await {
+            if let Err(e) = self.lend_platform(p, false).await {
                 log::info!("{} through moomu: {e}", service(p));
             }
         }
@@ -82,11 +85,18 @@ impl Backend {
 
     /// Uses the sign-in Moomu keeps for `p`: Moomu renews it, so nothing here runs out. It
     /// takes the place of a sign-in made on this computer.
-    async fn lend_platform(&self, p: Platform) -> Result<(), LendError> {
+    async fn lend_platform(&self, p: Platform, update_home: bool) -> Result<(), LendError> {
         let Some(broker) = self.broker.read().await.clone() else {
             return Err(LendError::SignedOut);
         };
         let lent = broker.lend(service(p), false).await?;
+        self.install_platform(p, broker, lent, update_home).await
+    }
+
+    async fn install_platform(&self, p: Platform, broker: Arc<crate::moomu::Broker>, lent: crate::moomu::Lent, update_home: bool) -> Result<(), LendError> {
+        if lent.user_id.is_empty() {
+            return Err(LendError::Other(format!("Moomu returned no {} account ID.", p.name())));
+        }
         let tokens = Tokens {
             client_id: lent.client_id,
             access: lent.access,
@@ -97,7 +107,7 @@ impl Backend {
             avatar: lent.avatar,
             ..Default::default()
         };
-        let notify = self.notify.clone();
+        let notify = self.session_notify().await;
         let acct = Account::lent(
             provider(p),
             tokens.clone(),
@@ -114,12 +124,20 @@ impl Backend {
         )
         .map(Arc::new)
         .map_err(LendError::Other)?;
-        let before = self.account_slot(p).write().await.replace(acct);
-        if before.as_ref().is_some_and(|a| !a.is_lent()) {
-            match p {
-                Platform::Kick => self.kick_chats.lock().await.clear(),
-                _ => self.yt_chats.lock().await.clear(),
-            }
+        let mut slot = self.account_slot(p).write().await;
+        if self.unlent(p).load(Ordering::Relaxed) {
+            return Err(LendError::Other(format!("{} was disconnected here.", p.name())));
+        }
+        // A repeated link notification or permission approval for the same
+        // identity must keep the open readers, including YouTube's shared chat.
+        let renewed = match slot.as_ref() {
+            Some(old) if old.is_lent() => old.take_lent(&tokens).await,
+            _ => false,
+        };
+        let replaced = !renewed && slot.replace(acct).is_some();
+        drop(slot);
+        if replaced {
+            self.close_platform_chats(p).await;
         }
         (self.notify)(Ui::Account {
             platform: p,
@@ -127,16 +145,50 @@ impl Backend {
             client_id: String::new(),
             has_secret: false,
         });
-        self.sync_merged().await;
+        if update_home && !renewed {
+            self.platform_home_changed(p, true).await;
+        } else {
+            self.sync_merged().await;
+        }
         Ok(())
+    }
+
+    /// Rebuild the home tab only if its own platform changed or the first
+    /// account was linked. An unrelated change keeps the current chats open.
+    async fn platform_home_changed(&self, p: Platform, linked: bool) {
+        let home = self.home.read().await.clone();
+        if self.twitch.read().await.is_none() && ((home.is_empty() && linked) || (!home.is_empty() && Platform::of(&home) == p)) {
+            self.set_platform_home().await;
+        } else {
+            self.sync_merged().await;
+        }
     }
 
     /// Settings' Sign in key for Kick or YouTube: uses the account linked on Moomu, or opens
     /// Moomu's page for linking it and waits, for ten minutes, until it is linked.
     pub async fn platform_sign_in(&self, p: Platform) {
+        self.in_session(async {
+            let cancel = CancellationToken::new();
+            if let Some(old) = self.platform_login.lock().await.insert(p, cancel.clone()) {
+                old.cancel();
+            }
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return,
+                _ = self.link_platform(p) => {}
+            }
+            let mut pending = self.platform_login.lock().await;
+            if !cancel.is_cancelled() {
+                pending.remove(&p);
+            }
+        })
+        .await;
+    }
+
+    async fn link_platform(&self, p: Platform) {
         self.unlent(p).store(false, Ordering::Relaxed);
         let off = Tokens::default();
-        let first = match self.lend_platform(p).await {
+        let first = match self.lend_platform(p, true).await {
             Ok(()) => return,
             Err(e) => e,
         };
@@ -149,42 +201,31 @@ impl Backend {
         if !url.starts_with(&format!("{}/", crate::moomu::BASE)) && !url.starts_with(&format!("{}/", crate::moomu::OLD_BASE)) {
             return self.tell_account(p, AccountState::Failed(format!("Moomu couldn't open {} yet. Try again soon.", p.name())), &off);
         }
-        let cancel = CancellationToken::new();
-        if let Some(old) = self.platform_login.lock().await.insert(p, cancel.clone()) {
-            old.cancel();
+        if open::that_detached(&url).is_err() {
+            return self.tell_account(p, AccountState::Failed("Couldn't open your browser. Link the account on moomu.live, then try again.".into()), &off);
         }
-        let _ = open::that_detached(&url);
         self.tell_account(p, AccountState::Waiting, &off);
         let until = tokio::time::Instant::now() + std::time::Duration::from_secs(600);
         let result = loop {
-            tokio::select! {
-                _ = cancel.cancelled() => break None,
-                _ = tokio::time::sleep(std::time::Duration::from_secs(4)) => {}
-            }
+            tokio::time::sleep(std::time::Duration::from_secs(4)).await;
             if tokio::time::Instant::now() > until {
                 break Some(AccountState::Failed(format!("Linking {} took too long. Try again.", p.name())));
             }
-            match self.lend_platform(p).await {
+            match self.lend_platform(p, true).await {
                 Ok(()) => break None,
                 Err(LendError::SignedOut) => break Some(AccountState::Failed("Sign in to Moomu first, under Moomu above.".into())),
                 Err(_) => {}
             }
         };
-        self.platform_login.lock().await.remove(&p);
-        match result {
-            Some(state) => self.tell_account(p, state, &off),
-            // Cancelled from Settings, unless the link arrived from Moomu's feed meanwhile.
-            None if cancel.is_cancelled() && self.account_slot(p).read().await.is_none() => {
-                self.tell_account(p, AccountState::Off, &off)
-            }
-            None => {}
+        if let Some(state) = result {
+            self.tell_account(p, state, &off);
         }
     }
 
-    /// Moomu signed out here: Kick and YouTube through Moomu go with it.
-    pub(super) async fn drop_lent_platforms(&self) {
-        for p in [Platform::Kick, Platform::YouTube] {
-            self.drop_lent(p).await;
+    async fn close_platform_chats(&self, p: Platform) {
+        match p {
+            Platform::Kick => self.kick_chats.lock().await.clear(),
+            _ => self.yt_chats.lock().await.clear(),
         }
     }
 
@@ -194,13 +235,10 @@ impl Backend {
         if !lent {
             return;
         }
-        match p {
-            Platform::Kick => self.kick_chats.lock().await.clear(),
-            _ => self.yt_chats.lock().await.clear(),
-        }
         self.account_slot(p).write().await.take();
+        self.close_platform_chats(p).await;
         self.tell_account(p, AccountState::Off, &Tokens::default());
-        self.sync_merged().await;
+        self.platform_home_changed(p, false).await;
     }
 
     /// Moomu says `key` (kick, youtube, twitch) was linked, unlinked or switched on or off on
@@ -219,7 +257,7 @@ impl Backend {
         if self.unlent(p).load(Ordering::Relaxed) {
             return;
         }
-        match self.lend_platform(p).await {
+        match self.lend_platform(p, true).await {
             Ok(()) => {
                 // Settings may be waiting for this link: it is here now.
                 if let Some(c) = self.platform_login.lock().await.remove(&p) {
@@ -235,20 +273,43 @@ impl Backend {
     pub(super) async fn recheck_lent(&self) {
         let Some(broker) = self.broker.read().await.clone() else { return };
         // Twitch switched off or on meanwhile.
-        let twitch = self.twitch.read().await.as_ref().map(|c| c.is_lent());
-        let without = twitch.is_none() && !self.home.read().await.is_empty();
-        if twitch == Some(true) || without {
-            match broker.lend("twitch", false).await {
-                Ok(_) if without => self.twitch_changed(true).await,
-                Err(LendError::Needs { code, .. }) if code == "platform_off" && !without => self.twitch_changed(false).await,
-                _ => {}
+        let twitch = self.twitch.read().await.clone();
+        match broker.lend("twitch", false).await {
+            Ok(lent) => {
+                let changed = match twitch {
+                    Some(c) => c.tokens().await.user_id != lent.user_id,
+                    None => true,
+                };
+                if changed {
+                    self.twitch_changed(true).await;
+                }
             }
+            Err(LendError::Needs { code, .. }) if code == "platform_off" || code == "not_linked" => self.twitch_changed(false).await,
+            _ => {}
         }
         for p in [Platform::Kick, Platform::YouTube] {
-            let lent = self.account_slot(p).read().await.as_ref().is_some_and(|a| a.is_lent());
+            if self.unlent(p).load(Ordering::Relaxed) {
+                continue;
+            }
+            let current = self.account_slot(p).read().await.clone();
             match broker.lend(service(p), false).await {
-                Ok(_) if !lent => self.platform_changed(service(p), true).await,
-                Err(LendError::Needs { .. }) if lent => self.platform_changed(service(p), false).await,
+                Ok(lent) => {
+                    let changed = match current {
+                        Some(c) => c.tokens().await.user_id != lent.user_id,
+                        None => true,
+                    };
+                    if changed {
+                        match self.install_platform(p, broker.clone(), lent, true).await {
+                            Ok(()) => {
+                                if let Some(c) = self.platform_login.lock().await.remove(&p) {
+                                    c.cancel();
+                                }
+                            }
+                            Err(e) => log::info!("{} through moomu after reconnect: {e}", service(p)),
+                        }
+                    }
+                }
+                Err(LendError::Needs { .. }) if current.is_some() => self.platform_changed(service(p), false).await,
                 _ => {}
             }
         }
@@ -256,18 +317,18 @@ impl Backend {
 
     /// Signs out of Kick or YouTube and closes its chats.
     pub async fn platform_sign_out(&self, p: Platform) {
-        if self.account_slot(p).read().await.as_ref().is_some_and(|a| a.is_lent()) {
-            // Moomu's own link stays; this computer stops using it until the next launch.
+        self.in_session(async {
             self.unlent(p).store(true, Ordering::Relaxed);
-            match p {
-                Platform::Kick => self.kick_chats.lock().await.clear(),
-                _ => self.yt_chats.lock().await.clear(),
-            }
-            self.account_slot(p).write().await.take();
+            self.cancel_platform_sign_in(p).await;
+            let before = self.account_slot(p).write().await.take();
+            self.close_platform_chats(p).await;
             self.tell_account(p, AccountState::Off, &Tokens::default());
-            return self.note(format!("{} stays linked on Moomu. To unlink it, use the Platforms page on moomu.live.", p.name()), false);
-        }
-        self.tell_account(p, AccountState::Off, &Tokens::default());
+            if before.is_some() {
+                self.platform_home_changed(p, false).await;
+                self.note(format!("{} stays linked on Moomu. To unlink it, use the Platforms page on moomu.live.", p.name()), false);
+            }
+        })
+        .await;
     }
 
     pub(super) async fn clear_platform_chats(&self) {
@@ -279,7 +340,7 @@ impl Backend {
     /// chat's key.
     pub(super) async fn own_login(&self) -> Option<String> {
         if self.demo.load(Ordering::Relaxed) {
-            return Some("haruxee".into());
+            return Some("maple".into());
         }
         if let Some(c) = self.twitch.read().await.clone() {
             return Some(c.tokens().await.login);
@@ -290,6 +351,10 @@ impl Backend {
     /// Joins your own YouTube and Kick chats into your own tab, or takes them out, as the
     /// setting and your sign-ins say. The tab's own platform isn't joined into it twice.
     pub async fn sync_merged(&self) {
+        self.in_session(self.merge_chats()).await;
+    }
+
+    async fn merge_chats(&self) {
         if self.demo.load(Ordering::Relaxed) {
             return;
         }
@@ -310,20 +375,29 @@ impl Backend {
             if !chats.contains_key(&key) {
                 let me = yt_me(&acct.tokens().await);
                 let start = youtube::Start { key: format!("{YT}{}", me.channel_id), route: own.clone(), merged: true };
-                chats.insert(key.clone(), youtube::start(self.notify.clone(), acct, me, start));
+                if self.is_current(Platform::YouTube, &acct).await {
+                    chats.insert(key.clone(), youtube::start(self.session_notify().await, acct, me, start));
+                }
             }
         }
         if let Some(acct) = self.account(Platform::Kick).await.ok().filter(|_| home != Platform::Kick) {
             if !self.kick_chats.lock().await.contains_key(&key) {
                 let me = acct.tokens().await.user_id;
-                match kick::open(&self.notify, &acct, KICK, &own, true, &me).await {
+                match kick::open(&self.session_notify().await, &acct, KICK, &own, true, &me).await {
                     Ok(s) => {
-                        self.kick_chats.lock().await.insert(key, s);
+                        let mut chats = self.kick_chats.lock().await;
+                        if self.is_current(Platform::Kick, &acct).await && crate::settings::get().merge_own {
+                            chats.insert(key, s);
+                        }
                     }
                     Err(e) => log::warn!("kick: {e}"),
                 }
             }
         }
+    }
+
+    async fn is_current(&self, p: Platform, account: &Arc<Account>) -> bool {
+        self.account_slot(p).read().await.as_ref().is_some_and(|a| Arc::ptr_eq(a, account))
     }
 
     /// Opens a Kick or YouTube chat in a tab of its own.
@@ -345,21 +419,64 @@ impl Backend {
                 }
                 let me = yt_me(&acct.tokens().await);
                 let start = youtube::Start { key: key.clone(), route: key.clone(), merged: false };
-                chats.insert(key, youtube::start(self.notify.clone(), acct, me, start));
+                if self.is_current(p, &acct).await {
+                    chats.insert(key, youtube::start(self.session_notify().await, acct, me, start));
+                }
             }
             _ => {
                 if self.kick_chats.lock().await.contains_key(&key) {
                     return;
                 }
                 let me = acct.tokens().await.user_id;
-                match kick::open(&self.notify, &acct, &key, &key, false, &me).await {
+                match kick::open(&self.session_notify().await, &acct, &key, &key, false, &me).await {
                     Ok(s) => {
-                        self.kick_chats.lock().await.insert(key, s);
+                        let mut chats = self.kick_chats.lock().await;
+                        if self.is_current(p, &acct).await {
+                            chats.insert(key, s);
+                        }
                     }
                     Err(e) => fail(e),
                 }
             }
         }
+    }
+
+    pub(super) async fn platform_picker_emotes(&self, p: Platform, channel: &str, manual: bool) -> Vec<super::PickEmote> {
+        if self.demo.load(Ordering::Relaxed) {
+            return match p {
+                Platform::YouTube => youtube::global_emotes(),
+                Platform::Kick => [("asmonSmash", "3753119"), ("emojiAngel", "1730752"), ("KEKW", "37226"), ("HYPERCLAP", "4148074")]
+                    .into_iter()
+                    .map(|(code, id)| super::PickEmote { code: code.into(), e: crate::emotes::Emote { global: true, ..kick::emote(id) } })
+                    .collect(),
+                Platform::Twitch => Vec::new(),
+            };
+        }
+        let key = if Platform::of(channel) == p { channel.to_owned() } else { format!("+{channel}") };
+        let mut out = match p {
+            Platform::Kick => {
+                let shared = self.kick_chats.lock().await.get(&key).map(|s| s.shared.clone());
+                if let Some(shared) = shared {
+                    if manual {
+                        shared.refresh_emotes().await;
+                    }
+                    shared.picker_emotes()
+                } else {
+                    Vec::new()
+                }
+            }
+            Platform::YouTube => {
+                let shared = self.yt_chats.lock().await.get(&key).map(|s| s.shared.clone());
+                if let Some(shared) = shared {
+                    youtube::picker_emotes(&shared, manual).await
+                } else {
+                    Vec::new()
+                }
+            }
+            Platform::Twitch => Vec::new(),
+        };
+        out.sort_by_cached_key(|item| (item.e.global, item.code.to_ascii_lowercase()));
+        out
     }
 
     /// Sends to `p`'s chat in a tab, found by `key`: the tab's own key, or "+" and your own tab's
@@ -379,7 +496,7 @@ impl Backend {
                 let shared = self.yt_chats.lock().await.get(key).map(|s| s.shared.clone());
                 let shared = shared.ok_or_else(|| "Your YouTube chat isn't open here.".to_string())?;
                 let body = match &reply {
-                    Some((_, name)) if !name.is_empty() => format!("@{name} {text}"),
+                    Some((_, name)) if !name.is_empty() => format!("@{} {text}", name.trim_start_matches('@')),
                     _ => text.to_string(),
                 };
                 youtube::send(&acct, &shared, &body).await?;
@@ -394,29 +511,6 @@ impl Backend {
             Platform::Twitch => return self.send_twitch(tab, text, reply.map(|r| r.0)).await,
         }
         Ok(None)
-    }
-
-    /// Sends what you wrote in your own tab to the Kick and YouTube chats joined into it.
-    /// Returns where it didn't go, with why.
-    pub(super) async fn send_merged(&self, tab: &str, text: &str) -> Vec<String> {
-        let key = format!("+{tab}");
-        let mut missed = Vec::new();
-        let yt = self.yt_chats.lock().await.get(&key).map(|s| s.shared.clone());
-        if let (Some(shared), Ok(acct)) = (yt, self.account(Platform::YouTube).await) {
-            // Not live means nobody is there to read it, which is no failure.
-            if shared.chat_id().is_some() {
-                if let Err(e) = youtube::send(&acct, &shared, text).await {
-                    missed.push(format!("YouTube ({e})"));
-                }
-            }
-        }
-        let kick_chat = self.kick_chats.lock().await.get(&key).map(|s| s.shared.clone());
-        if let (Some(shared), Ok(acct)) = (kick_chat, self.account(Platform::Kick).await) {
-            if let Err(e) = kick::send(&acct, &shared, text, None).await {
-                missed.push(format!("Kick ({e})"));
-            }
-        }
-        missed
     }
 
     /// Moderation on a Kick or YouTube line: delete, timeout, ban and unban, as each allows.
@@ -517,7 +611,7 @@ impl Backend {
         let p = Platform::of(channel);
         let mut batch = Vec::new();
         if merged || p == Platform::YouTube {
-            let me = youtube::Me { channel_id: "UCdemo".into(), handle: "haruxee".into(), name: "Haruxee".into() };
+            let me = youtube::Me { channel_id: "UCdemo".into(), handle: "maple".into(), name: "Maple".into() };
             let now = chrono::Utc::now().to_rfc3339();
             let samples = [
                 serde_json::json!({"id": "d1", "snippet": {"type": "textMessageEvent", "publishedAt": now, "displayMessage": "watching from YouTube today",
@@ -534,16 +628,30 @@ impl Backend {
         if merged || p == Platform::Kick {
             let v = serde_json::json!({"message_id": "k1", "content": "hey from Kick [emote:37226:KEKW]", "created_at": chrono::Utc::now().to_rfc3339(),
                 "sender": {"user_id": 9, "username": "KickViewer", "identity": {"username_color": "#53FC18", "badges": [{"type": "subscriber", "text": "Subscriber", "count": 3}]}}});
-            batch.extend(kick::webhook("chat.message.sent", &v, "haruxee"));
+            batch.extend(kick::webhook("chat.message.sent", &v, "maple"));
             // A few of Kick's other badges, as kick.com draws them.
             let more = [
-                ("k2", 10, "KickMod", "#4FC3F7", "chat rules are in the about panel", serde_json::json!([{"type": "moderator", "text": "Moderator"}, {"type": "og", "text": "OG"}, {"type": "sub_gifter", "text": "Sub Gifter", "count": 120}])),
-                ("k3", 11, "KickVip", "#FFC900", "gg that round was clean", serde_json::json!([{"type": "vip", "text": "VIP"}, {"type": "founder", "text": "Founder", "count": 14}, {"type": "verified", "text": "Verified"}])),
+                (
+                    "k2",
+                    10,
+                    "KickMod",
+                    "#4FC3F7",
+                    "chat rules are in the about panel",
+                    serde_json::json!([{"type": "moderator", "text": "Moderator"}, {"type": "og", "text": "OG"}, {"type": "sub_gifter", "text": "Sub Gifter", "count": 120}]),
+                ),
+                (
+                    "k3",
+                    11,
+                    "KickVip",
+                    "#FFC900",
+                    "gg that round was clean",
+                    serde_json::json!([{"type": "vip", "text": "VIP"}, {"type": "founder", "text": "Founder", "count": 14}, {"type": "verified", "text": "Verified"}]),
+                ),
             ];
             for (id, uid, name, color, text, badges) in more {
                 let v = serde_json::json!({"message_id": id, "content": text, "created_at": chrono::Utc::now().to_rfc3339(),
                     "sender": {"user_id": uid, "username": name, "identity": {"username_color": color, "badges": badges}}});
-                batch.extend(kick::webhook("chat.message.sent", &v, "haruxee"));
+                batch.extend(kick::webhook("chat.message.sent", &v, "maple"));
             }
         }
         say(batch);

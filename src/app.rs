@@ -23,6 +23,7 @@ use std::sync::Arc;
 
 mod band;
 mod card;
+mod catalog;
 mod chrome;
 mod composer;
 mod inline;
@@ -44,7 +45,7 @@ const MAX_HELD: usize = 2000;
 const PAD_X: f32 = 16.0;
 const LINE_H: f32 = 20.0;
 const EMOTE_H: f32 = 28.0;
-const BADGE: f32 = 20.0;
+const BADGE: f32 = 16.0;
 /// How tall a chat GIF is drawn, at the default emote size.
 const GIF_H: f32 = 112.0;
 const TEXT_SIZE: f32 = 14.0;
@@ -55,6 +56,7 @@ enum ItemKind {
     Galley(Arc<Galley>),
     Image {
         url: String,
+        emote: bool,
         layers: Vec<(String, egui::Vec2)>,
         tip: Option<Arc<Tip>>,
     },
@@ -234,14 +236,14 @@ impl Tint {
         }
     }
 
-    /// The row's fill: the bright hue at 16% (24% on hover) over paper, 20% (28%) in light.
+    /// Keep attention on the message, with extra contrast when hovered.
     fn wash(self, hover: bool) -> Color32 {
         let base = match self.hue() {
             None => TWITCH_RED,
             Some(Hue::Grey) => p().edge,
             Some(h) => h.bright(),
         };
-        let a = if is_dark() { 0.16 } else { 0.20 } + if hover { 0.08 } else { 0.0 };
+        let a = if is_dark() { 0.13 } else { 0.07 } + if hover { 0.07 } else { 0.0 };
         base.gamma_multiply(a)
     }
 }
@@ -276,9 +278,9 @@ fn row_flags(row: &Row, prefs: &crate::settings::Settings) -> Vec<Flag> {
     v
 }
 
-/// A highlight label: Headline 500 12/16, capitals, a little letter spacing, in the tint's ink.
+/// Short, left-aligned context, above the highlighted message.
 fn flag_label(painter: &egui::Painter, text: &str, color: Color32) -> Arc<Galley> {
-    painter.layout_job(LayoutJob::single_section(text.to_owned(), fmt(theme::text_m(13.0), color)))
+    painter.layout_job(LayoutJob::single_section(text.to_owned(), fmt(text_sb(11.5), color)))
 }
 
 struct Row {
@@ -286,6 +288,7 @@ struct Row {
     ev: ChatEvent,
     gone: bool,
     layout: Option<Layout>,
+    failed_emote: std::cell::Cell<bool>,
     mark: Mark,
     /// A blocked user's message, shown faded because blocked messages are set to show.
     faded: bool,
@@ -293,7 +296,7 @@ struct Row {
 
 impl Row {
     fn new(seq: u64, ev: ChatEvent) -> Self {
-        Self { seq, ev, gone: false, layout: None, mark: Mark::None, faded: false }
+        Self { seq, ev, gone: false, layout: None, failed_emote: Default::default(), mark: Mark::None, faded: false }
     }
     fn login(&self) -> Option<&str> {
         match &self.ev {
@@ -377,13 +380,15 @@ impl<'a> Flow<'a> {
         Self { painter, images, left, right, x: left, y, line: Vec::new(), items: Vec::new(), provisional: Vec::new(), dim: false }
     }
 
-    /// Ends the line. Lines are 20 tall: emotes reach past it (the spec's negative margins), so a
-    /// line of emotes is as tall as a line of words.
+    /// Allow a small optical overhang for emotes, while keeping adjacent rows separate.
     fn break_line(&mut self) {
         let h = self
             .line
             .iter()
-            .map(|i| if matches!(i.kind, ItemKind::Image { .. } | ItemKind::Avatar { .. }) { i.rect.height().min(LINE_H) } else { i.rect.height() })
+            .map(|i| match i.kind {
+                ItemKind::Image { .. } => (i.rect.height() - 2.0).max(LINE_H),
+                _ => i.rect.height(),
+            })
             .fold(LINE_H, f32::max);
         for mut it in self.line.drain(..) {
             let dy = self.y + (h - it.rect.height()) / 2.0 - it.rect.top();
@@ -417,6 +422,10 @@ impl<'a> Flow<'a> {
         let width = self.right - self.left;
         let twemoji = crate::settings::get().twemoji;
         for word in text.split_inclusive(' ') {
+            if !twemoji || word.is_ascii() {
+                self.word(word.to_owned(), &format, width, hit.clone());
+                continue;
+            }
             // Emoji show as pictures, so every system shows them in colour.
             let mut run = String::new();
             for g in unicode_segmentation::UnicodeSegmentation::graphemes(word, true) {
@@ -426,7 +435,7 @@ impl<'a> Flow<'a> {
                             self.word(std::mem::take(&mut run), &format, width, hit.clone());
                         }
                         let tip = Some(Arc::new(Tip { name, by: "Emoji".into(), big: url.clone() }));
-                        self.place(vec2(20.0, 20.0), ItemKind::Image { url, layers: Vec::new(), tip }, hit.clone(), 1.0);
+                        self.place(vec2(20.0, 20.0), ItemKind::Image { url, emote: false, layers: Vec::new(), tip }, hit.clone(), 1.0);
                     }
                     None => run.push_str(g),
                 }
@@ -447,7 +456,7 @@ impl<'a> Flow<'a> {
 
     fn emote(&mut self, url: &str, w: u32, h: u32, layers: Vec<(String, egui::Vec2)>, gap: f32, tip: Option<Arc<Tip>>) {
         let size = self.emote_size(url, w, h);
-        self.place(size, ItemKind::Image { url: url.to_string(), layers, tip }, None, gap);
+        self.place(size, ItemKind::Image { url: url.to_string(), emote: true, layers, tip }, None, gap);
     }
 
     fn emote_size(&mut self, url: &str, w: u32, h: u32) -> egui::Vec2 {
@@ -514,7 +523,7 @@ fn fmt(font: egui::FontId, color: Color32) -> TextFormat {
 
 /// A name colour that reads on the paper of the theme in use.
 fn name_color(hex: &str) -> Color32 {
-    theme::readable(theme::parse_hex(hex))
+    theme::viewer_color(theme::parse_hex(hex), crate::settings::get().name_tone)
 }
 
 fn layout_parts(flow: &mut Flow, parts: &[Part], color: Color32, gone: bool, cx: &LayoutCx) {
@@ -545,7 +554,7 @@ fn layout_parts(flow: &mut Flow, parts: &[Part], color: Color32, gone: bool, cx:
                 flow.text(v, strike(f), Some(Hit::Link(url.clone())));
             }
             Part::Emote { code, e, layers } => {
-                if !prefs.emotes {
+                if !prefs.emotes || flow.images.failed(&e.src) {
                     let mut all = code.clone();
                     for l in layers {
                         all.push(' ');
@@ -573,6 +582,27 @@ fn layout_parts(flow: &mut Flow, parts: &[Part], color: Color32, gone: bool, cx:
     }
 }
 
+fn platform_glyph(painter: &egui::Painter, platform: crate::platform::Platform, center: Pos2, size: f32) {
+    use crate::platform::Platform;
+    let icon = match platform {
+        Platform::Kick => "p-kick",
+        Platform::Twitch => "p-twitch",
+        Platform::YouTube => "p-yt",
+    };
+    let color = platform_color(platform.hue());
+    icons::paint(painter, icon, center, size, color);
+}
+
+fn platform_color(hue: &str) -> Color32 {
+    match hue {
+        "kick" if !is_dark() => Color32::from_rgb(0x21, 0x96, 0x05),
+        "kick" => Hue::Kick.bright(),
+        "youtube" => Color32::from_rgb(255, 43, 51),
+        "twitch" if is_dark() => Color32::from_rgb(172, 110, 255),
+        _ => Hue::Twitch.bright(),
+    }
+}
+
 /// A mark's fill and ink by its hue: the platforms' own colours, the accent for the channel's
 /// own people, and grey for the rest.
 fn mark_colors(hue: &str) -> (Color32, Color32) {
@@ -588,8 +618,8 @@ fn mark_colors(hue: &str) -> (Color32, Color32) {
 
 /// Places a mark badge in the flow.
 fn place_mark(flow: &mut Flow, icon: &str, hue: &str, title: &str) {
-    let (fill, ink) = mark_colors(hue);
-    flow.place(vec2(BADGE, BADGE), ItemKind::Mark { fill, ink, icon: icon.to_string(), title: title.to_string() }, None, 4.0);
+    let (fill, ink) = if icon.starts_with("p-") { (Color32::TRANSPARENT, platform_color(hue)) } else { mark_colors(hue) };
+    flow.place(vec2(BADGE, BADGE), ItemKind::Mark { fill, ink, icon: icon.to_string(), title: title.to_string() }, None, 5.0);
 }
 
 /// Which of the "visible badges" groups a badge falls in.
@@ -651,52 +681,62 @@ fn layout_row(row: &Row, width: f32, painter: &egui::Painter, images: &Images, c
     if row.gone && prefs.hide_deleted && matches!(row.ev, ChatEvent::Msg { .. }) {
         return Layout::empty(width);
     }
-    let pad_y = if prefs.separators { 8.0 } else { 4.0 };
+    let pad_y = match prefs.density {
+        0 => 2.0,
+        2 => 8.0,
+        _ => 5.0,
+    } + if prefs.separators { 1.0 } else { 0.0 };
     match &row.ev {
         ChatEvent::Msg { login, name, color, badges, parts, action, reply, ts, origin, paid, .. } => {
             let mut items: Vec<Item> = Vec::new();
             let mut y = pad_y;
-            // The label line: highlight labels on the right, most important last so it sits at
-            // the edge.
+            // A fixed timestamp gutter lets continuation lines follow the name column.
+            let clock_g = prefs.timestamps.then(|| painter.layout_no_wrap(clock(*ts), mono(11.0), c.muted));
+            let gutter = clock_g.as_ref().map_or(0.0, |g| (g.size().x.max(33.0) + 9.0).ceil());
+            let start = PAD_X + gutter;
             let flags = row_flags(row, &prefs);
             if !flags.is_empty() {
-                let mut x = right;
-                for f in flags.iter().rev() {
+                let mut x = start;
+                for f in &flags {
                     let text = match (f, paid) {
                         (Flag::HypeChat, Some(amount)) => format!("{} {amount}", f.label()),
                         _ => f.label().to_string(),
                     };
                     let g = flag_label(painter, &text, f.tint().ink());
-                    let lx = x - g.size().x;
-                    if lx < PAD_X {
+                    if x + g.size().x > right {
                         break;
                     }
+                    let advance = g.size().x + 12.0;
                     items.push(Item {
-                        rect: Rect::from_min_size(pos2(lx, y + (16.0 - g.size().y) / 2.0), g.size()),
+                        rect: Rect::from_min_size(pos2(x, y + (16.0 - g.size().y) / 2.0), g.size()),
                         kind: ItemKind::Galley(g),
                         hit: None,
                         dim: false,
                     });
-                    x = lx - 16.0;
+                    x += advance;
                 }
-                y += 16.0 + 4.0;
+                y += 17.0;
             }
             if let Some(r) = reply.as_ref().filter(|_| prefs.reply_context) {
-                let x = PAD_X + 16.0 + 8.0;
-                let g = widgets::one_line(painter, format!("Replying to @{}: {}", r.name, r.body), theme::text(13.0), c.muted, right - x);
-                items.push(Item { rect: Rect::from_min_size(pos2(PAD_X, y + 2.0), vec2(16.0, 16.0)), kind: ItemKind::Icon("reply"), hit: None, dim: false });
+                let x = start + 20.0;
+                let g = widgets::one_line(painter, format!("@{}  {}", r.name.trim_start_matches('@'), r.body), theme::text(12.0), c.muted, right - x);
+                items.push(Item { rect: Rect::from_min_size(pos2(start, y + 2.0), vec2(14.0, 14.0)), kind: ItemKind::Icon("reply"), hit: None, dim: false });
                 items.push(Item {
-                    rect: Rect::from_min_size(pos2(x, y + (20.0 - g.size().y) / 2.0), g.size()),
+                    rect: Rect::from_min_size(pos2(x, y + (18.0 - g.size().y) / 2.0), g.size()),
                     kind: ItemKind::Galley(g),
                     hit: None,
                     dim: false,
                 });
-                y += 20.0 + 4.0;
+                y += 19.0;
             }
-            let mut flow = Flow::new(painter, images, PAD_X, right, y);
-            if prefs.timestamps {
-                let g = painter.layout_no_wrap(clock(*ts), mono(13.0), c.muted);
-                flow.place(g.size(), ItemKind::Galley(g), None, 8.0);
+            let mut flow = Flow::new(painter, images, start, right, y);
+            if let Some(g) = clock_g {
+                items.push(Item {
+                    rect: Rect::from_min_size(pos2(start - 9.0 - g.size().x, y + (LINE_H - g.size().y) / 2.0), g.size()),
+                    kind: ItemKind::Galley(g),
+                    hit: None,
+                    dim: false,
+                });
             }
             // Shared Chat: the picture of the channel it was sent in, this one's included.
             if prefs.shared_badge && crate::platform::Platform::of(login) == crate::platform::Platform::Twitch {
@@ -728,16 +768,17 @@ fn layout_row(row: &Row, width: f32, painter: &egui::Painter, images: &Images, c
                     continue;
                 }
                 let tip = Some(Arc::new(Tip { name: b.title.clone(), by: "Badge".into(), big: big_url(&b.src, &b.srcset) }));
-                flow.place(vec2(BADGE, BADGE), ItemKind::Image { url: b.src.clone(), layers: Vec::new(), tip }, None, 4.0);
+                flow.place(vec2(BADGE, BADGE), ItemKind::Image { url: b.src.clone(), emote: false, layers: Vec::new(), tip }, None, 4.0);
             }
             let ncolor = name_color(color);
-            let g = painter.layout_no_wrap(name.clone(), text_sb(TEXT_SIZE), ncolor);
+            let g = widgets::one_line(painter, name, text_sb(TEXT_SIZE), ncolor, (right - start - 12.0).max(32.0));
             flow.place(g.size(), ItemKind::Galley(g), Some(Hit::Name(login.clone())), 0.0);
             if *action {
                 flow.x += 4.0;
             } else {
-                let g = painter.layout_no_wrap(": ".into(), theme::text(TEXT_SIZE), c.ink);
-                flow.place(g.size(), ItemKind::Galley(g), None, 0.0);
+                // Keep punctuation with the name when the row is almost full.
+                let g = painter.layout_no_wrap(": ".into(), text_m(TEXT_SIZE), c.muted);
+                flow.place(g.size(), ItemKind::Galley(g), None, 1.0);
             }
             let old = matches!(row.ev, ChatEvent::Msg { old: true, .. });
             let body = if *action {
@@ -783,12 +824,34 @@ fn layout_row(row: &Row, width: f32, painter: &egui::Painter, images: &Images, c
         ChatEvent::Event { head: title, login, name, color, parts, kind, amount, .. } => {
             let (hue, icon) = activity_look(kind, login);
             let (fill, ink) = hue.map_or((c.bar, c.ink2), |h| (theme::mix(c.panel, h.text(), 0.12), h.text()));
+            let platform = crate::platform::Platform::of(login);
+            let brand_icon = match platform {
+                crate::platform::Platform::Kick => "p-kick",
+                crate::platform::Platform::Twitch => "p-twitch",
+                crate::platform::Platform::YouTube => "p-yt",
+            };
+            let show_platform = prefs.platform_marks && !matches!(hue, Some(Hue::Accent));
             let mut items =
-                vec![Item { rect: Rect::from_min_size(pos2(PAD_X, 8.0), vec2(40.0, 40.0)), kind: ItemKind::Square { fill, ink, icon }, hit: None, dim: false }];
-            let x = PAD_X + 40.0 + 16.0;
+                vec![Item { rect: Rect::from_min_size(pos2(PAD_X, 9.0), vec2(30.0, 30.0)), kind: ItemKind::Square { fill, ink, icon }, hit: None, dim: false }];
+            if show_platform {
+                // Origin and event type use the same two columns as time and platform in chat.
+                items[0].rect = Rect::from_min_size(pos2(PAD_X, 9.0), vec2(32.0, 32.0));
+                items.push(Item {
+                    rect: Rect::from_min_size(pos2(PAD_X + 42.0, 10.0), vec2(16.0, 16.0)),
+                    kind: ItemKind::Mark {
+                        fill: Color32::TRANSPARENT,
+                        ink: platform_color(platform.hue()),
+                        icon: brand_icon.into(),
+                        title: platform.name().into(),
+                    },
+                    hit: None,
+                    dim: false,
+                });
+            }
+            let x = PAD_X + if show_platform { 63.0 } else { 42.0 };
             let mut r = right;
-            if let Some(a) = amount {
-                let g = painter.layout_no_wrap(a.clone(), mono_m(14.0), c.ink);
+            if let Some(a) = amount.as_ref().filter(|a| !title.contains(a.as_str())) {
+                let g = widgets::one_line(painter, a, text_b(13.0), c.ink, (right - x) * 0.45);
                 r = right - g.size().x - 8.0;
                 items.push(Item {
                     rect: Rect::from_min_size(pos2(right - g.size().x, 8.0 + (20.0 - g.size().y) / 2.0), g.size()),
@@ -827,7 +890,12 @@ fn layout_row(row: &Row, width: f32, painter: &egui::Painter, images: &Images, c
                 provisional = prov;
                 text_h = h - 8.0;
             }
-            Layout { width, height: 8.0 + text_h.max(40.0) + 8.0, items, tint: None, provisional }
+            if text_h < 30.0 {
+                for item in items.iter_mut().skip(1) {
+                    item.rect = item.rect.translate(vec2(0.0, (30.0 - text_h) * 0.5));
+                }
+            }
+            Layout { width, height: 8.0 + text_h.max(32.0) + 8.0, items, tint: None, provisional }
         }
         ChatEvent::Sys { text } => {
             let mut job = LayoutJob::single_section(text.clone(), fmt(theme::text(13.0), c.muted));
@@ -879,7 +947,7 @@ struct RowsOut {
 fn lay_out(images: &Images, rows: &mut VecDeque<Row>, width: f32, painter: &egui::Painter, cx: &LayoutCx) {
     for r in rows {
         if let Some(l) = &r.layout {
-            if l.width == width && (l.provisional.is_empty() || !l.provisional.iter().any(|u| images.ready(u))) {
+            if !r.failed_emote.take() && l.width == width && (l.provisional.is_empty() || !l.provisional.iter().any(|u| images.ready(u))) {
                 continue;
             }
         }
@@ -978,11 +1046,10 @@ pub struct App {
     link_hover: Option<(String, f64)>,
     composer: String,
     reply: Option<(String, String)>,
-    /// Where messages from your own tab go, as picked in the chat box: every platform in it
-    /// (`Some(None)`) or one. `None` until picked, which follows "Send to every platform".
-    send_pick: Option<Option<crate::platform::Platform>>,
+    /// Explicit selection and the exact recipients held while a draft is in progress.
+    send_pick: Option<Vec<crate::platform::Platform>>,
+    typed_targets: Option<Vec<crate::platform::Platform>>,
     send_menu: bool,
-    sent: Vec<String>,
     sent_at: Option<usize>,
     completion: Option<composer::Completion>,
     /// Emotes shown as pictures in the message box.
@@ -1001,6 +1068,8 @@ pub struct App {
     updating: bool,
     /// When the person last pressed Check now, in egui seconds.
     checked_at: Option<f64>,
+    checking: bool,
+    check_failed: bool,
     pinned: bool,
     focus_composer: bool,
     /// The settings and theme the rows were laid out with.
@@ -1069,15 +1138,21 @@ impl App {
             let b = backend.clone();
             rt.spawn(async move {
                 b.restore().await;
+                if std::env::var_os("MOOMU_CHAT_DEMO").is_some() {
+                    return;
+                }
                 b.check_for_update().await;
                 loop {
                     tokio::time::sleep(std::time::Duration::from_secs(6 * 3600)).await;
                     b.check_for_update().await;
                 }
             });
-            // Which chats are streaming, for the squares on their tabs.
+            // Which channels are streaming, for their tabs.
             let b = backend.clone();
             rt.spawn(async move {
+                if std::env::var_os("MOOMU_CHAT_DEMO").is_some() {
+                    return;
+                }
                 loop {
                     tokio::time::sleep(std::time::Duration::from_secs(60)).await;
                     b.check_on_air(None).await;
@@ -1114,7 +1189,7 @@ impl App {
             link_hover: None,
             composer: String::new(),
             reply: None,
-            sent: Vec::new(),
+            typed_targets: None,
             sent_at: None,
             completion: None,
             inline: inline::Inline::default(),
@@ -1128,6 +1203,8 @@ impl App {
             update: None,
             updating: false,
             checked_at: None,
+            checking: false,
+            check_failed: false,
             pinned,
             focus_composer: false,
             send_pick: None,
@@ -1192,6 +1269,9 @@ impl App {
     /// Lays everything out again after a theme or setting change.
     /// Asks Twitch for the pictures of Shared Chat channels not asked for yet.
     fn ask_avatars(&mut self, ids: Vec<String>) {
+        if std::env::var_os("MOOMU_CHAT_DEMO").is_some() {
+            return;
+        }
         let new: Vec<String> = ids.into_iter().filter(|id| !id.is_empty() && !id.starts_with("demo") && self.avatars_asked.insert(id.clone())).collect();
         if new.is_empty() {
             return;
@@ -1223,7 +1303,7 @@ impl App {
         }
         if changed {
             theme::set_reduce_motion(s.reduce_motion);
-            if self.shown_settings.is_some() {
+            if self.shown_settings.as_ref().is_some_and(|old| !old.same_layout(&s)) {
                 self.relayout_all();
             }
             self.shown_settings = Some(s);
@@ -1234,7 +1314,7 @@ impl App {
         while let Ok(ev) = self.rx.try_recv() {
             match ev {
                 Event::SignedIn(user) => {
-                    if !user.login.is_empty() {
+                    if !user.login.is_empty() && std::env::var_os("MOOMU_CHAT_DEMO").is_none() {
                         let (b, login) = (self.backend.clone(), user.login.clone());
                         self.spawn(async move { b.load_profile(String::new(), login).await });
                     }
@@ -1249,6 +1329,7 @@ impl App {
                     self.rooms = channels.iter().cloned().map(Room::new).collect();
                     let last = crate::settings::get().active_channel.clone();
                     self.active = self.room_index(&last).unwrap_or(0);
+                    self.restore_draft();
                     for ch in channels {
                         let b = self.backend.clone();
                         self.spawn(async move { b.join(ch).await });
@@ -1309,9 +1390,21 @@ impl App {
                     }
                 }
                 Event::SignedOut { allow } => {
+                    self.accounts.clear();
+                    self.recent_names.clear();
+                    self.recent_picks.clear();
+                    self.avatars.clear();
+                    self.avatars_asked.clear();
+                    self.settings_open = None;
+                    self.settings_query.clear();
+                    self.allow_url = None;
+                    self.sel = None;
+                    self.bot_commands = Default::default();
+                    self.notices = Default::default();
                     self.me = None;
                     self.me_profile = None;
                     self.rooms.clear();
+                    self.restore_draft();
                     self.active = 0;
                     self.join_box = JoinBox::default();
                     self.tab_menu = None;
@@ -1332,14 +1425,17 @@ impl App {
                     self.retrying = false;
                     let Some(i) = self.room_index(&channel) else { continue };
                     self.rooms[i].loading = false;
-                    let b = self.backend.clone();
-                    let (tx, rx) = std::sync::mpsc::channel();
-                    let c = ctx.clone();
-                    self.spawn(async move {
-                        let _ = tx.send(b.picker_emotes(&channel).await);
-                        c.request_repaint();
-                    });
-                    self.rooms[i].pending_emotes = Some(rx);
+                    let available = self.send_targets_for(&self.rooms[i]);
+                    for &platform in &available {
+                        self.rooms[i].catalog.changed(platform);
+                    }
+                    let targets = self.emote_targets(&available, &available);
+                    self.load_emotes(ctx, i, &targets, false);
+                }
+                Event::EmotesChanged { channel, platform } => {
+                    if let Some(i) = self.room_index(&channel) {
+                        self.rooms[i].catalog.changed(platform);
+                    }
                 }
                 Event::Chat { channel, batch } => {
                     let Some(i) = self.room_index(&channel) else { continue };
@@ -1397,11 +1493,27 @@ impl App {
                         a.client_id = client_id;
                         a.has_secret = has_secret;
                     }
+                    if platform == crate::platform::Platform::YouTube && !matches!(state, crate::ui_events::AccountState::On { .. }) {
+                        for room in &mut self.rooms {
+                            room.live.youtube_poll = None;
+                        }
+                    }
+                    if a.state != state {
+                        for room in &mut self.rooms {
+                            room.catalog.clear(platform);
+                        }
+                    }
                     a.state = state;
                 }
+                Event::Delivery { room, attempt, result, failed } => self.delivery(ctx, &room, attempt, result, failed),
                 Event::Note { text, bad } => self.report(ctx, text, bad),
                 Event::Moomu(state) => {
                     use crate::ui_events::MoomuState;
+                    if matches!(state, MoomuState::Failed(_) | MoomuState::Off) {
+                        if let Screen::SignIn { busy, .. } = &mut self.screen {
+                            *busy = false;
+                        }
+                    }
                     match &state {
                         MoomuState::Failed(why) => {
                             self.post_notice("account:Moomu", why.clone(), notices::Weight::NeedsYou, Some(("Settings", notices::NoticeAction::OpenSettings)));
@@ -1417,7 +1529,18 @@ impl App {
                     }
                     self.moomu = state;
                 }
+                Event::InstallFailed(why) => {
+                    self.updating = false;
+                    self.report(ctx, format!("Update failed. {why}"), true);
+                }
+                Event::UpdateChecked(ok) => {
+                    self.checking = false;
+                    self.checked_at = Some(ctx.input(|i| i.time));
+                    self.check_failed = !ok;
+                }
                 Event::UpdateReady(v) => {
+                    self.checking = false;
+                    self.check_failed = false;
                     self.post_notice(
                         "update",
                         format!("Moomu Chat {v} is ready"),
@@ -1456,14 +1579,6 @@ impl App {
             }
         }
         self.bot_commands.receive();
-        for r in &mut self.rooms {
-            if let Some(rx) = &r.pending_emotes {
-                if let Ok(list) = rx.try_recv() {
-                    r.set_emotes(list);
-                    r.pending_emotes = None;
-                }
-            }
-        }
     }
 
     /// Adds one change to room `i`'s chat.
@@ -1773,7 +1888,7 @@ impl App {
             } else {
                 "Back to live chat".into()
             };
-            let g = ui.painter().layout_no_wrap(text, head(16.0), c.ink);
+            let g = ui.painter().layout_no_wrap(text, text_sb(13.0), c.ink);
             let w = 16.0 + 20.0 + 8.0 + g.size().x + 16.0;
             let r = Rect::from_center_size(pos2(list_rect.center().x, list_rect.bottom() - 16.0 - KEY / 2.0), vec2(w, KEY));
             let id = Id::unique("jump-key");
@@ -1782,7 +1897,7 @@ impl App {
             let t = hover_t(&ctx, id.with("h"), resp.hovered());
             let painter = ctx.layer_painter(layer);
             painter.add(widgets::shadow().as_shape(r, R_SM));
-            painter.rect_filled(r, R_SM, if resp.is_pointer_button_down_on() { c.barp } else { mix(c.raised, c.bar, t) });
+            painter.rect_filled(r, R_MD, if resp.is_pointer_button_down_on() { c.barp } else { mix(c.raised, c.barh, t) });
             icons::paint(&painter, "down", pos2(r.left() + 16.0 + 10.0, r.center().y), 20.0, c.ink);
             painter.galley(pos2(r.left() + 16.0 + 20.0 + 8.0, r.center().y - g.size().y / 2.0), g, c.ink);
             if resp.hovered() {
@@ -1921,7 +2036,10 @@ impl App {
                     if l.height > 0.0 {
                         prev_msg = is_msg;
                     }
-                    if y < viewport.min.y || top > viewport.max.y || l.height <= 0.0 {
+                    if top > viewport.max.y {
+                        break;
+                    }
+                    if y < viewport.min.y || l.height <= 0.0 {
                         continue;
                     }
                     let rrect = Rect::from_min_size(origin + vec2(0.0, top), vec2(width, l.height));
@@ -1982,12 +2100,14 @@ impl App {
                             ItemKind::Icon(name) => icons::paint(ui.painter(), name, r.center(), r.height(), c.muted),
                             ItemKind::Square { fill, ink, icon } => {
                                 ui.painter().rect_filled(r, R_SM, *fill);
-                                icons::paint(ui.painter(), icon, r.center(), if icons::is_solid(icon) { 30.0 } else { 24.0 }, *ink);
+                                icons::paint(ui.painter(), icon, r.center(), if icons::is_solid(icon) { 20.0 } else { 17.0 }, *ink);
                             }
                             ItemKind::Mark { fill, ink, icon, title } => {
-                                let sq = r.shrink(2.0);
-                                ui.painter().rect_filled(sq, R_SM, *fill);
-                                icons::paint(ui.painter(), icon, sq.center(), if icons::is_solid(icon) { 14.0 } else { 12.0 }, *ink);
+                                if *fill != Color32::TRANSPARENT {
+                                    ui.painter().rect_filled(r, 4.0, *fill);
+                                }
+                                let icon_size = if icon.starts_with("p-") { 14.0 } else { 12.0 };
+                                icons::paint(ui.painter(), icon, r.center(), icon_size, *ink);
                                 if over {
                                     resp.clone().on_hover_text_at_pointer(title.as_str());
                                 }
@@ -2038,7 +2158,7 @@ impl App {
                                     }
                                 }
                             }
-                            ItemKind::Image { url, layers, tip } => {
+                            ItemKind::Image { url, emote, layers, tip } => {
                                 if let Some(t) = tip {
                                     if over {
                                         hover_tip = Some((t.clone(), r, url.clone()));
@@ -2055,6 +2175,10 @@ impl App {
                                             }
                                         }
                                         None if u == url => {
+                                            if *emote && self.images.failed(url) {
+                                                row.failed_emote.set(true);
+                                                ctx.request_repaint();
+                                            }
                                             ui.painter().rect_filled(r.shrink(2.0), R_SM, c.sunk);
                                         }
                                         None => {}
@@ -2177,8 +2301,8 @@ impl App {
 fn empty_state(ui: &egui::Ui, rect: Rect) {
     let c = p();
     let painter = ui.painter_at(rect);
-    let title = painter.layout_no_wrap("Welcome to the chat".into(), text_m(14.0), c.ink);
-    let mut job = LayoutJob::single_section("Messages show up here as people talk. Say hi to start it off.".into(), fmt(theme::text(13.0), c.muted));
+    let title = painter.layout_no_wrap("No messages yet".into(), head_m(16.0), c.ink);
+    let mut job = LayoutJob::single_section("New messages will appear here. Send one to start the conversation.".into(), fmt(theme::text(13.0), c.muted));
     job.wrap.max_width = 256.0_f32.min(rect.width() - 32.0).max(1.0);
     job.halign = egui::Align::Center;
     let body = painter.layout_job(job);
@@ -2217,7 +2341,9 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.sync_settings(&ctx);
         self.drain_events(&ctx);
-        self.keep_commands(&ctx);
+        if std::env::var_os("MOOMU_CHAT_DEMO").is_none() {
+            self.keep_commands(&ctx);
+        }
         let c = p();
         let full = ctx.content_rect();
         ui.painter().rect_filled(full, 0.0, c.paper);
@@ -2232,8 +2358,6 @@ impl eframe::App for App {
             Screen::Chat => {
                 let row = Rect::from_min_size(below.min, vec2(below.width(), CHANNEL_ROW));
                 self.channel_row(ui, row);
-                // One hairline closes the frame: the title bar and the tabs above it, chat below.
-                ui.painter().hline(row.x_range(), row.bottom() - 0.5, Stroke::new(1.0, c.line));
                 let rest = Rect::from_min_max(pos2(below.left(), row.bottom()), below.max);
                 self.chat(ui, rest);
             }
@@ -2246,6 +2370,9 @@ impl eframe::App for App {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        if std::env::var_os("MOOMU_CHAT_DEMO").is_some() {
+            return;
+        }
         storage.set_string(SETTINGS_KEY, crate::settings::to_json());
         storage.set_string(PINNED_KEY, if self.pinned { "1".into() } else { String::new() });
         storage.set_string(RECENT_KEY, self.recent_picks.join("\n"));
@@ -2253,7 +2380,7 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         // Update when Moomu Chat closes: install a waiting update without opening it again.
-        if self.update.is_some() && !self.updating && crate::settings::get().auto_update {
+        if std::env::var_os("MOOMU_CHAT_DEMO").is_none() && self.update.is_some() && !self.updating && crate::settings::get().auto_update {
             self.backend.install_on_close();
         }
     }

@@ -162,11 +162,11 @@ impl App {
             n => format!("{n} notifications"),
         };
         let tone = if self.notices.open { Tone::Toggle(true) } else { Tone::Quiet };
-        if widgets::icon_key(ui, rect, Id::unique("bell-key"), "bell", 20.0, &tip, tone).clicked() {
+        if widgets::icon_key(ui, rect, Id::unique("bell-key"), "bell", 16.0, &tip, tone).clicked() {
             self.notices.open = !self.notices.open;
         }
         if let Some(dot) = self.notices.dot() {
-            ui.painter().circle_filled(pos2(rect.right() - 12.0, rect.top() + 12.0), 4.0, dot);
+            ui.painter().circle_filled(pos2(rect.right() - 9.0, rect.top() + 9.0), 3.0, dot);
         }
     }
 
@@ -201,7 +201,8 @@ impl App {
                 ui.painter().galley(pos2(head_rect.left() + 16.0, head_rect.center().y - title.size().y / 2.0), title, c.ink);
                 if needs > 0 {
                     let g = ui.painter().layout_no_wrap(needs.to_string(), mono_m(12.0), c.danger);
-                    let pill = Rect::from_min_size(pos2(head_rect.left() + 16.0 + tw + 8.0, head_rect.center().y - 10.0), vec2((g.size().x + 12.0).max(20.0), 20.0));
+                    let pill =
+                        Rect::from_min_size(pos2(head_rect.left() + 16.0 + tw + 8.0, head_rect.center().y - 10.0), vec2((g.size().x + 12.0).max(20.0), 20.0));
                     ui.painter().rect_filled(pill, R_SM, c.danger.gamma_multiply(0.16));
                     ui.painter().galley(pill.center() - g.size() / 2.0, g, c.danger);
                 }
@@ -220,7 +221,13 @@ impl App {
                     ui.painter().rect_filled(well, R_MD, c.bar);
                     icons::paint(ui.painter(), "bell", well.center(), 20.0, c.ink2);
                     ui.painter().text(pos2(r.center().x, well.bottom() + 16.0), Align2::CENTER_TOP, "You're all caught up", text_m(14.0), c.ink);
-                    ui.painter().text(pos2(r.center().x, well.bottom() + 16.0 + 20.0), Align2::CENTER_TOP, "Updates and anything that needs you show up here.", text(13.0), c.muted);
+                    ui.painter().text(
+                        pos2(r.center().x, well.bottom() + 16.0 + 20.0),
+                        Align2::CENTER_TOP,
+                        "Updates and alerts appear here.",
+                        text(13.0),
+                        c.muted,
+                    );
                     return;
                 }
                 egui::ScrollArea::vertical().id_salt("notices-scroll").max_height(max_h - 48.0).auto_shrink([false, true]).show(ui, |ui| {
@@ -229,7 +236,7 @@ impl App {
                         // A 32 tile, the words beside it, when, and the one key under them.
                         let text_x = 16.0 + 32.0 + 12.0;
                         let text_w = w - text_x - 8.0 - 32.0 - 8.0;
-                        let g = widgets::wrapped(ui.painter(), n.text.clone(), text(14.0), c.ink, text_w, 3);
+                        let g = widgets::wrapped(ui.painter(), n.text.clone(), text(13.0), c.ink, text_w, 12);
                         let gh = g.size().y;
                         let key_h = if n.action.is_some() { 8.0 + 32.0 } else { 0.0 };
                         let h = 12.0 + gh + 4.0 + 16.0 + key_h + 12.0;
@@ -294,13 +301,16 @@ impl App {
         }
         match act {
             Some(NoticeAction::RestartToUpdate) => self.restart_to_update(),
-            Some(NoticeAction::OpenSettings) if self.settings_open.is_none() => self.toggle_settings(),
+            Some(NoticeAction::OpenSettings) => {
+                self.settings_query.clear();
+                self.settings_open = Some(settings_win::Section::Account);
+            }
             _ => {}
         }
     }
 
     pub(super) fn restart_to_update(&mut self) {
-        if !self.updating {
+        if !self.updating && std::env::var_os("MOOMU_CHAT_DEMO").is_none() {
             self.updating = true;
             let b = self.backend.clone();
             self.spawn(async move { b.install_update().await });

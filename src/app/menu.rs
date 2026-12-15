@@ -9,6 +9,7 @@ use super::*;
 enum Page {
     Main,
     PinFor,
+    TwitchPin,
 }
 
 pub struct CtxMenu {
@@ -31,6 +32,8 @@ enum Act {
     Reply,
     PinFor,
     Pin(Option<u64>),
+    TwitchPinFor,
+    TwitchPin(Option<u64>),
     Unpin,
     Delete,
     Back,
@@ -62,32 +65,52 @@ impl App {
             }
             _ => (String::new(), row.plain(), String::new(), false),
         };
+        use crate::platform::Platform;
         let mine = self.me.as_ref().is_some_and(|m| m.login == login);
-        // Moderation shows only in chats where Twitch says you are a mod, or your own.
+        // A Shared Chat message may belong to a different broadcaster.
         let moderator = room.moderator && is_msg;
         let channel = room.login.clone();
+        let twitch = moderator
+            && Platform::of(&channel) == Platform::Twitch
+            && id.as_deref().is_some_and(|i| Platform::of(i) == Platform::Twitch)
+            && matches!(&row.ev, ChatEvent::Msg { source: None, .. });
         let rows: Vec<(Act, &str, Option<&str>, bool)> = match page {
             Page::Main => {
                 let mut v = vec![(Act::Copy, "Copy message", Some("copy"), false)];
-                if id.is_some() {
+                if is_msg && id.is_some() {
                     v.push((Act::Reply, "Reply to message", Some("reply"), false));
                 }
-                if moderator {
-                    v.push((Act::Sep, "", None, false));
+                if is_msg {
                     if room.live.pin.is_some() {
-                        v.push((Act::Unpin, "Unpin message", Some("pin"), false));
+                        v.push((Act::Unpin, "Remove my local pin", Some("pin"), false));
                     } else {
-                        v.push((Act::PinFor, "Pin message", Some("pin"), false));
+                        v.push((Act::PinFor, "Pin for me", Some("pin"), false));
                     }
-                    if !mine && id.is_some() {
-                        v.push((Act::Sep, "", None, false));
-                        v.push((Act::Delete, "Delete message", Some("trash"), true));
-                    }
+                }
+                if twitch && !room.live.twitch_pin.as_ref().is_some_and(|p| Some(&p.id) == id.as_ref()) {
+                    v.push((Act::TwitchPinFor, "Pin on Twitch…", Some("pin"), false));
+                }
+                if moderator && !mine && id.is_some() {
+                    v.push((Act::Sep, "", None, false));
+                    v.push((Act::Delete, "Delete message", Some("trash"), true));
                 }
                 v
             }
+            Page::TwitchPin if twitch => vec![
+                (Act::Back, "Pin on Twitch", Some("caret"), false),
+                (Act::Sep, "", None, false),
+                (Act::TwitchPin(Some(300)), "5 minutes", None, false),
+                (Act::TwitchPin(Some(900)), "15 minutes", None, false),
+                (Act::TwitchPin(Some(1800)), "30 minutes", None, false),
+                (Act::TwitchPin(None), "Until stream ends", None, false),
+            ],
+            Page::TwitchPin => {
+                self.ctx_menu = None;
+                self.menu_rect = None;
+                return;
+            }
             Page::PinFor => vec![
-                (Act::Back, "Pin for", Some("caret"), false),
+                (Act::Back, "Pin for me", Some("caret"), false),
                 (Act::Sep, "", None, false),
                 (Act::Pin(Some(300)), "5 minutes", None, false),
                 (Act::Pin(Some(900)), "15 minutes", None, false),
@@ -152,6 +175,17 @@ impl App {
             Some(Act::Reply) => {
                 self.reply = Some((id.clone().unwrap_or_default(), if name.is_empty() { login.clone() } else { name.clone() }));
                 self.focus_composer = true;
+                close = true;
+            }
+            Some(Act::TwitchPinFor) => {
+                if let Some(m) = &mut self.ctx_menu {
+                    m.page = Page::TwitchPin;
+                    m.focus = None;
+                }
+            }
+            Some(Act::TwitchPin(seconds)) => {
+                let b = self.backend.clone();
+                self.act(async move { b.moderate(&channel, "pin", login, id, seconds).await });
                 close = true;
             }
             Some(Act::PinFor) => {

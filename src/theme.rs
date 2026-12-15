@@ -1,4 +1,4 @@
-//! Moomu's look for Chat: the dashboard's neutral tokens in light and dark, the Stack Sans type
+//! Moomu's look for Chat: the dashboard's neutral tokens in light and dark, the Inter type
 //! roles, radii, motion timings and the contrast lift for name colours.
 //!
 //! Colours are read through [`p()`] so the whole window can switch theme at runtime.
@@ -43,57 +43,55 @@ const fn rgba(r: u8, g: u8, b: u8, a: f32) -> Color32 {
     Color32::from_rgba_premultiplied(((r as u32 * k) / 255) as u8, ((g as u32 * k) / 255) as u8, ((b as u32 * k) / 255) as u8, k as u8)
 }
 
-// The dashboard's neutral greys (the website's web/src/app.css, Dec 4): white paper in light, the same
-// greys turned down in dark. Colour is kept for what means something: the forest green accent,
-// the platforms' own colours and danger.
+// Paper anchors chat, panel separates live context and raised is reserved for menus.
 pub const LIGHT: Palette = Palette {
     dark: false,
-    paper: rgb(0xffffff),
+    paper: rgb(0xf7f8fa),
     surface: rgb(0xffffff),
-    sunk: rgb(0xf6f7f8),
+    sunk: rgb(0xf1f2f6),
     raised: rgb(0xffffff),
-    bar: rgb(0xf1f2f3),
-    barh: rgb(0xe7e8ea),
-    barp: rgb(0xdcdee1),
-    line: rgb(0xe3e5e8),
-    edge: rgb(0x8a8f96),
-    ink: rgb(0x191a1c),
-    ink2: rgb(0x3c3f44),
-    muted: rgb(0x5f646a),
-    steel: rgb(0xdcefe4),
-    red: rgb(0x6b1424),
-    danger: rgb(0x6b1424),
-    focusbar: rgb(0x216c49),
-    side: rgb(0xffffff),
+    bar: rgb(0xeef0f4),
+    barh: rgb(0xe7e9f0),
+    barp: rgb(0xdce0e9),
+    line: rgb(0xe2e5ec),
+    edge: rgb(0x777e8d),
+    ink: rgb(0x191b22),
+    ink2: rgb(0x373b48),
+    muted: rgb(0x5e6471),
+    steel: rgb(0xe4e9ff),
+    red: rgb(0xba322c),
+    danger: rgb(0xbf3028),
+    focusbar: rgb(0x394fe4),
+    side: rgb(0xf0f2f7),
     pane: rgb(0xffffff),
-    panel: rgb(0xf6f7f8),
+    panel: rgb(0xffffff),
     shade: rgba(25, 26, 28, 0.12),
-    selection: rgba(33, 108, 73, 0.18),
+    selection: rgba(57, 79, 228, 0.17),
 };
 
 pub const DARK: Palette = Palette {
     dark: true,
-    paper: rgb(0x0e0f11),
-    surface: rgb(0x0e0f11),
-    sunk: rgb(0x111214),
-    raised: rgb(0x191a1d),
-    bar: rgb(0x242529),
-    barh: rgb(0x303137),
-    barp: rgb(0x383a40),
-    line: rgb(0x25262a),
-    edge: rgb(0x7d838a),
-    ink: rgb(0xf4f4f6),
-    ink2: rgb(0xc7c9d1),
-    muted: rgb(0xa8aab4),
-    steel: rgb(0x192f25),
-    red: rgb(0x8f1f33),
-    danger: rgb(0xff8577),
-    focusbar: rgb(0x86d4a7),
-    side: rgb(0x141517),
-    pane: rgb(0x0e0f11),
-    panel: rgb(0x191a1d),
+    paper: rgb(0x0b0c0f),
+    surface: rgb(0x121316),
+    sunk: rgb(0x16181d),
+    raised: rgb(0x1b1d23),
+    bar: rgb(0x212329),
+    barh: rgb(0x2b2e37),
+    barp: rgb(0x373b46),
+    line: rgb(0x24262d),
+    edge: rgb(0x777e8e),
+    ink: rgb(0xf1f2f5),
+    ink2: rgb(0xc7cad3),
+    muted: rgb(0xa1a4ae),
+    steel: rgb(0x1c2344),
+    red: rgb(0xac302d),
+    danger: rgb(0xff867c),
+    focusbar: rgb(0x7389ff),
+    side: rgb(0x121316),
+    pane: rgb(0x0b0c0f),
+    panel: rgb(0x121316),
     shade: rgba(0, 0, 0, 0.48),
-    selection: rgba(134, 212, 167, 0.28),
+    selection: rgba(104, 128, 255, 0.32),
 };
 
 static IS_DARK: AtomicBool = AtomicBool::new(true);
@@ -122,10 +120,11 @@ pub enum Hue {
     YouTube,
 }
 
-/// Forest green, the one accent: the fill in light and dark, and its text on paper.
-pub const ACCENT_LIGHT: Color32 = rgb(0x216c49);
-pub const ACCENT_DARK: Color32 = rgb(0x267752);
-pub const ACCENT_TEXT_DARK: Color32 = rgb(0x86d4a7);
+/// Separate ink and fill keep both small type and white icons legible.
+pub const ACCENT_LIGHT: Color32 = rgb(0x233ddb);
+pub const ACCENT_DARK: Color32 = rgb(0x394fe4);
+pub const ACCENT_TEXT_LIGHT: Color32 = rgb(0x253bc9);
+pub const ACCENT_TEXT_DARK: Color32 = rgb(0xaabaff);
 /// Text on an accent fill.
 pub const ON_ACCENT: Color32 = rgb(0xffffff);
 
@@ -143,7 +142,7 @@ pub fn accent_text() -> Color32 {
     if is_dark() {
         ACCENT_TEXT_DARK
     } else {
-        ACCENT_LIGHT
+        ACCENT_TEXT_LIGHT
     }
 }
 
@@ -193,10 +192,10 @@ pub const ON_RED: Color32 = rgb(0xfaf8f3);
 pub const R_SM: CornerRadius = CornerRadius::same(7);
 pub const R_MD: CornerRadius = CornerRadius::same(10);
 
-pub const TITLEBAR: f32 = 48.0;
-pub const CHANNEL_ROW: f32 = 44.0;
-/// Every key and hit area is at least this big.
-pub const KEY: f32 = 44.0;
+pub const TITLEBAR: f32 = 42.0;
+pub const CHANNEL_ROW: f32 = 40.0;
+/// Standard desktop action and field height.
+pub const KEY: f32 = 36.0;
 
 // Motion.
 pub const COLOR_TIME: f32 = 0.12;
@@ -227,27 +226,30 @@ fn fam(name: &str) -> FontFamily {
     FontFamily::Name(name.into())
 }
 
-/// Stack Sans Text 400, the body face.
+/// Inter 400, the body face.
 pub fn text(size: f32) -> FontId {
     FontId::new(size, FontFamily::Proportional)
 }
-/// Stack Sans Text 500.
+/// Inter 500.
 pub fn text_m(size: f32) -> FontId {
     FontId::new(size, fam("text-500"))
 }
-/// Stack Sans Text 600: names and event titles.
+/// Inter 600: names and event titles.
 pub fn text_sb(size: f32) -> FontId {
     FontId::new(size, fam("text-600"))
 }
-/// Stack Sans Headline 400: keys.
-pub fn head(size: f32) -> FontId {
-    FontId::new(size, fam("head-400"))
+pub fn text_b(size: f32) -> FontId {
+    FontId::new(size, fam("text-700"))
 }
-/// Stack Sans Headline 500: titles and notices.
+/// Inter medium for actions.
+pub fn head(size: f32) -> FontId {
+    text_m(size)
+}
+/// Plus Jakarta Sans semibold for titles and notices.
 pub fn head_m(size: f32) -> FontId {
     FontId::new(size, fam("head-500"))
 }
-/// Stack Sans Notch 600: the wordmark and big numbers only.
+/// Plus Jakarta Sans bold for display headings.
 pub fn notch(size: f32) -> FontId {
     FontId::new(size, fam("notch"))
 }
@@ -347,6 +349,20 @@ pub fn readable_on(c: Color32, pal: &Palette) -> Color32 {
     pal.ink
 }
 
+/// Keep each viewer's hue while bringing very vivid colors closer to the surrounding type.
+pub fn viewer_color(raw: Color32, mode: u8) -> Color32 {
+    let pal = p();
+    match mode {
+        1 => readable_on(raw, pal),
+        2 => pal.ink,
+        _ => {
+            let (h, s, l) = to_hsl(raw);
+            let color = from_hsl(h, s.min(0.67), if pal.dark { l.max(0.69) } else { l.min(0.42) });
+            readable_on(color, pal)
+        }
+    }
+}
+
 /// [`readable_on`] for the theme in use.
 pub fn readable(c: Color32) -> Color32 {
     readable_on(c, p())
@@ -360,15 +376,15 @@ pub fn install_fonts(ctx: &egui::Context) {
     let add = |fonts: &mut FontDefinitions, name: &str, bytes: &'static [u8]| {
         fonts.font_data.insert(name.into(), Arc::new(FontData::from_static(bytes)));
     };
-    add(&mut fonts, "text-400", include_bytes!("../assets/fonts/StackSansText-Regular.ttf"));
-    add(&mut fonts, "text-500", include_bytes!("../assets/fonts/StackSansText-Medium.ttf"));
-    add(&mut fonts, "text-600", include_bytes!("../assets/fonts/StackSansText-SemiBold.ttf"));
-    add(&mut fonts, "head-400", include_bytes!("../assets/fonts/StackSansHeadline-Regular.ttf"));
-    add(&mut fonts, "head-500", include_bytes!("../assets/fonts/StackSansHeadline-Medium.ttf"));
-    add(&mut fonts, "notch", include_bytes!("../assets/fonts/StackSansNotch-SemiBold.ttf"));
+    add(&mut fonts, "text-400", include_bytes!("../assets/fonts/Inter-Regular.ttf"));
+    add(&mut fonts, "text-500", include_bytes!("../assets/fonts/Inter-Medium.ttf"));
+    add(&mut fonts, "text-600", include_bytes!("../assets/fonts/Inter-SemiBold.ttf"));
+    add(&mut fonts, "text-700", include_bytes!("../assets/fonts/Inter-Bold.ttf"));
+    add(&mut fonts, "head-500", include_bytes!("../assets/fonts/PlusJakartaSans-SemiBold.ttf"));
+    add(&mut fonts, "notch", include_bytes!("../assets/fonts/PlusJakartaSans-Bold.ttf"));
     add(&mut fonts, "mono-400", include_bytes!("../assets/fonts/GeistMono-Regular.ttf"));
     add(&mut fonts, "mono-500", include_bytes!("../assets/fonts/GeistMono-Medium.ttf"));
-    // egui's own fonts stay behind ours for emoji and symbols Stack Sans lacks.
+    // egui's own fonts stay behind ours for emoji and symbols Inter lacks.
     let fallbacks = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
     let family = |first: &str| {
         let mut v = vec![first.to_string()];
@@ -376,7 +392,7 @@ pub fn install_fonts(ctx: &egui::Context) {
         v
     };
     fonts.families.insert(FontFamily::Proportional, family("text-400"));
-    for name in ["text-500", "text-600", "head-400", "head-500", "notch"] {
+    for name in ["text-500", "text-600", "text-700", "head-500", "notch"] {
         fonts.families.insert(fam(name), family(name));
     }
     let mono_fallbacks = fonts.families.get(&FontFamily::Monospace).cloned().unwrap_or_default();
@@ -462,7 +478,7 @@ mod tests {
 
     #[test]
     fn accent_follows_the_theme() {
-        for (dark, fill, text) in [(false, ACCENT_LIGHT, ACCENT_LIGHT), (true, ACCENT_DARK, ACCENT_TEXT_DARK)] {
+        for (dark, fill, text) in [(false, ACCENT_LIGHT, ACCENT_TEXT_LIGHT), (true, ACCENT_DARK, ACCENT_TEXT_DARK)] {
             let pal = if dark { &DARK } else { &LIGHT };
             assert!(contrast(ON_ACCENT, fill) >= 4.5, "white on the accent, dark={dark}");
             assert!(contrast(text, pal.paper) >= 4.5 && contrast(text, pal.bar) >= 4.5, "accent text, dark={dark}");

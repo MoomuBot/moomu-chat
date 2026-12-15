@@ -36,7 +36,7 @@ const SIDE: f32 = 400.0;
 const LIST_MIN: f32 = 200.0;
 
 const TIMEOUTS: [(&str, u64, &str); 6] = [
-    ("1s", 1, "Clears their messages with a one second time out"),
+    ("1s", 1, "Time out for one second"),
     ("1m", 60, "Time out for one minute"),
     ("10m", 600, "Time out for ten minutes"),
     ("1h", 3600, "Time out for an hour"),
@@ -111,7 +111,9 @@ impl App {
             rows.push_back(r);
         }
         let (b, ch, l) = (self.backend.clone(), channel.clone(), login.clone());
-        self.spawn(async move { b.load_profile(ch, l).await });
+        if std::env::var_os("MOOMU_CHAT_DEMO").is_none() {
+            self.spawn(async move { b.load_profile(ch, l).await });
+        }
         self.ctx_menu = None;
         self.picker.open = false;
         let (at, placed) = self.card.as_ref().map_or((None, false), |c| (c.at, c.placed));
@@ -160,7 +162,7 @@ impl App {
         let full = if embedded { ui.max_rect() } else { ctx.content_rect() };
         ui.painter().rect_filled(full, 0.0, c.paper);
         let mut asks: Vec<Ask> = Vec::new();
-        if ctx.input(|i| i.viewport().close_requested()) {
+        if ctx.input(|i| i.viewport().close_requested()) || (ctx.input(|i| i.key_pressed(Key::Escape)) && !ctx.egui_wants_keyboard_input()) {
             asks.push(Ask::Close);
         }
         // The window has no system frame, so its edges resize it here.
@@ -202,20 +204,26 @@ impl App {
             let room = (full.bottom() - below - LIST_MIN).max(120.0);
             Rect::from_min_max(pos2(full.left(), below), pos2(full.right(), below + card.info_h.clamp(1.0, room)))
         };
+        ui.painter().rect_filled(info_rect, 0.0, c.panel);
+        if wide {
+            ui.painter().vline(info_rect.right(), info_rect.y_range(), Stroke::new(1.0, c.line));
+        } else {
+            ui.painter().hline(info_rect.x_range(), info_rect.bottom() - 0.5, Stroke::new(1.0, c.line));
+        }
         let mut measured = card.info_h;
         let mut info_ui = ui.new_child(egui::UiBuilder::new().max_rect(info_rect).id_salt("card-info"));
         egui::ScrollArea::vertical().id_salt(("card-info-scroll", &who.login)).auto_shrink([false, false]).show(&mut info_ui, |ui| {
             let w = ui.available_width();
             let (r, _) = ui.allocate_exact_size(vec2(w, card.info_h.max(1.0)), Sense::hover());
             let (left, inner) = (r.left() + 16.0, w - 32.0);
-            let mut y = card_header(ui, &self.images, card.profile.as_ref(), &who, left, r.top() + 8.0, inner);
-            y = card_facts(ui, card.profile.as_ref(), &who, left, y + 24.0, inner);
-            y = section(ui, "Chat", left, y + 24.0);
+            let mut y = card_header(ui, &self.images, card.profile.as_ref(), &who, left, r.top() + 16.0, inner);
+            y = card_facts(ui, card.profile.as_ref(), &who, left, y + 16.0, inner);
+            y += 12.0;
             y = card_actions(ui, &who, copied, left, y, inner, &mut asks);
             if who.can_moderate || who.can_promote {
                 y = card_moderation(ui, &who, armed, left, y + 24.0, inner, &mut asks);
             }
-            y = section(ui, "Only in Moomu Chat", left, y + 24.0);
+            y = section(ui, "Local preferences", left, y + 16.0);
             y = card_personal(ui, &who, card.notes_open, !note.is_empty(), left, y, inner, &mut asks);
             if card.notes_open {
                 let nr = Rect::from_min_size(pos2(left, y + 8.0), vec2(inner, 96.0));
@@ -236,7 +244,7 @@ impl App {
             (full.left() + 16.0, full.right() - 16.0, info_rect.bottom() + 8.0)
         };
         let painter = ui.painter().clone();
-        let label = painter.layout_no_wrap("Messages".into(), head(16.0), c.ink);
+        let label = painter.layout_no_wrap("Messages".into(), text_sb(14.0), c.ink);
         painter.galley(pos2(lx, y + (24.0 - label.size().y) / 2.0), label, c.ink);
         let n = painter.layout_no_wrap(card.rows.len().to_string(), mono(13.0), c.muted);
         painter.galley(pos2(rx - n.size().x, y + (24.0 - n.size().y) / 2.0), n, c.muted);
@@ -286,7 +294,9 @@ impl App {
                     card.copied_until = now + 1.5;
                 }
                 Ask::Open(url) => {
-                    let _ = open::that_detached(url);
+                    if open::that_detached(url).is_err() {
+                        self.report(&ctx, "Couldn’t open the browser.", true);
+                    }
                 }
                 Ask::Moderate(what, secs) => {
                     let (b, ch, l) = (self.backend.clone(), who.channel.clone(), login.clone());
@@ -304,7 +314,14 @@ impl App {
                     if self.active != ri {
                         self.open_tab(ri);
                     }
-                    let at = format!("@{mention} ");
+                    if self.reply.as_ref().is_some_and(|(id, _)| crate::platform::Platform::of(id) != who.plat)
+                        || !self.composer.is_empty() && self.typed_targets.as_deref() != Some(&[who.plat][..])
+                    {
+                        self.report(&ctx, format!("Finish the current draft before mentioning someone on {}.", who.plat.name()), true);
+                        continue;
+                    }
+                    self.typed_targets = Some(vec![who.plat]);
+                    let at = format!("@{} ", mention.trim_start_matches('@'));
                     if !self.composer.contains(&at) {
                         if !self.composer.is_empty() && !self.composer.ends_with(' ') {
                             self.composer.push(' ');
@@ -362,7 +379,7 @@ impl App {
         let seen = latest.is_some();
         let (name, color, badges) = latest.unwrap_or_else(|| (card.profile.as_ref().map_or(login.clone(), |p| p.name.clone()), String::new(), Vec::new()));
         let has = |sets: &[&str]| badges.iter().any(|b| sets.contains(&b.set.as_str()));
-        let is_self = self.me.as_ref().is_some_and(|m| m.login == login);
+        let is_self = self.me.as_ref().is_some_and(|m| m.login == login || m.home == login);
         let is_broadcaster = login == room.login;
         let is_mod = has(&["moderator", "lead_moderator"]);
         let plat = crate::platform::Platform::of(&login);
@@ -379,7 +396,7 @@ impl App {
             is_self,
             // Twitch lets mods act on viewers; only the broadcaster can act on another mod.
             can_moderate: room.moderator && !is_self && !is_broadcaster && (!is_mod || room.broadcaster),
-            can_promote: room.broadcaster && !is_self && twitch,
+            can_promote: room.broadcaster && !is_self && !is_broadcaster && twitch,
             blocked: prefs.is_blocked(&login),
             no_hl: prefs.no_highlight.contains(&login),
             channel: room.login.clone(),
@@ -406,7 +423,7 @@ fn card_spot(ctx: &egui::Context) -> Option<Pos2> {
 
 /// A small muted heading over a group of keys. Returns where the group starts.
 fn section(ui: &egui::Ui, label: &str, left: f32, top: f32) -> f32 {
-    ui.painter().text(pos2(left, top + 8.0), Align2::LEFT_CENTER, label, theme::text(12.0), p().muted);
+    ui.painter().text(pos2(left, top + 8.0), Align2::LEFT_CENTER, label, text_sb(12.0), p().ink2);
     top + 16.0 + 8.0
 }
 
@@ -434,8 +451,8 @@ impl CardKey {
 /// Keys in rows across `w`: each row is filled edge to edge, and a key that doesn't fit starts
 /// the next row. Returns the bottom.
 fn key_rows(ui: &mut egui::Ui, salt: &str, keys: Vec<CardKey>, left: f32, top: f32, w: f32, asks: &mut Vec<Ask>) -> f32 {
-    let gap = 8.0;
-    let natural: Vec<f32> = keys.iter().map(|k| widgets::key_width(ui, &k.label, k.icon).max(KEY)).collect();
+    let gap = 6.0;
+    let natural: Vec<f32> = keys.iter().map(|k| widgets::small_key_width_with(ui, &k.label, k.icon).max(KEY)).collect();
     // Break into rows by natural width.
     let mut rows: Vec<Vec<usize>> = vec![Vec::new()];
     let mut used = 0.0;
@@ -463,7 +480,7 @@ fn key_rows(ui: &mut egui::Ui, salt: &str, keys: Vec<CardKey>, left: f32, top: f
             let id = Id::unique(("card-key", salt, i));
             let resp = match &k.font {
                 Some(f) => widgets::key_font_at(ui, r, id, &k.label, k.icon, f.clone(), k.tone, true),
-                None => widgets::key_at(ui, r, id, &k.label, k.icon, k.tone, true),
+                None => widgets::small_key_with(ui, r, id, &k.label, k.icon, k.tone, true),
             };
             if !k.tip.is_empty() {
                 widgets::tip(ui.ctx(), &resp, &k.tip);
@@ -504,12 +521,18 @@ fn badge_chip(ui: &egui::Ui, images: &Images, at: Pos2, b: &crate::emotes::Badge
     let r = Rect::from_min_size(at, vec2(w, 28.0));
     painter.rect_filled(r, R_SM, c.bar);
     let icon = Rect::from_min_size(pos2(r.left() + 4.0, r.top() + 4.0), vec2(20.0, 20.0));
-    match images.get(&b.src) {
-        Some(a) => {
-            painter.image(a.frame(0).0.id(), icon, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-        }
-        None => {
-            painter.rect_filled(icon, R_SM, c.barh);
+    if let Some((name, hue)) = crate::platform::parse_mark(&b.src) {
+        let (fill, ink) = mark_colors(hue);
+        painter.rect_filled(icon, 4.0, fill);
+        icons::paint(painter, name, icon.center(), 14.0, ink);
+    } else {
+        match images.get(&b.src) {
+            Some(a) => {
+                painter.image(a.frame(0).0.id(), icon, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            }
+            None => {
+                painter.rect_filled(icon, R_SM, c.barh);
+            }
         }
     }
     painter.galley(pos2(icon.right() + 8.0, r.center().y - g.size().y / 2.0), g, c.ink);
@@ -533,16 +556,18 @@ fn card_header(ui: &mut egui::Ui, images: &Images, profile: Option<&Profile>, wh
         }
         None => {
             painter.circle_filled(av.center(), 32.0, c.bar);
-            icons::paint(&painter, "user", av.center(), 28.0, c.ink2);
+            let letter = who.name.chars().next().unwrap_or('?').to_uppercase().to_string();
+            painter.text(av.center(), Align2::CENTER_CENTER, letter, notch(24.0), who.name_col);
         }
     }
+    let pt = av.right_bottom() - vec2(8.0, 8.0);
+    painter.circle_filled(pt, 12.0, c.panel);
+    platform_glyph(&painter, who.plat, pt, 15.0);
     let tx = av.right() + 16.0;
     let room = (left + w - tx).max(40.0);
     let mut lines: Vec<(Arc<Galley>, Color32)> = vec![(widgets::one_line(&painter, who.name.clone(), text_sb(20.0), who.name_col, room), who.name_col)];
     // "@login" only when it says something the name doesn't. Kick and YouTube say where instead.
-    if who.plat != crate::platform::Platform::Twitch {
-        lines.push((widgets::one_line(&painter, format!("On {}", who.plat.name()), theme::text(13.0), c.muted, room), c.muted));
-    } else if who.name.to_lowercase() != who.login {
+    if who.plat == crate::platform::Platform::Twitch && who.name.to_lowercase() != who.login {
         lines.push((widgets::one_line(&painter, format!("@{}", who.login), theme::text(13.0), c.muted, room), c.muted));
     }
     if who.is_self {
@@ -615,10 +640,10 @@ fn sub_text(check: &SubCheck, badge: Option<&crate::emotes::Badge>, seen: bool) 
 
 /// Followers, account age, following and subscription, two to a row. Returns the bottom.
 fn card_facts(ui: &mut egui::Ui, profile: Option<&Profile>, who: &Who, left: f32, top: f32, w: f32) -> f32 {
-    let wait = || "\u{2026}".to_string();
+    let wait = || "Unavailable".to_string();
     let mut facts: Vec<(&str, String, String)> = if who.plat != crate::platform::Platform::Twitch {
         // Kick and YouTube share what their lines say, not followers or account age.
-        let (label, none) = if who.plat == crate::platform::Platform::YouTube { ("Membership", "Not a member") } else { ("Subscription", "Not subscribed") };
+        let (label, none) = if who.plat == crate::platform::Platform::YouTube { ("Membership", "No badge") } else { ("Subscription", "No badge") };
         let value = match who.sub_badge() {
             Some(b) => b.title.clone(),
             None if who.seen => none.into(),
@@ -691,8 +716,8 @@ fn card_actions(ui: &mut egui::Ui, who: &Who, copied: bool, left: f32, top: f32,
     let (label, icon) = if copied { ("Copied", "check") } else { ("Copy name", "copy") };
     let copy = if who.plat == crate::platform::Platform::Twitch { who.login.clone() } else { who.name.clone() };
     keys.push(CardKey::new(label, Some(icon), format!("Copy {copy} to the clipboard"), Ask::Copy(copy.clone())));
-    let open = format!("Open on {}", who.plat.name());
-    keys.push(CardKey::new(&open, Some("ext"), "Their channel, in your browser", Ask::Open(crate::platform::user_url(&who.login))));
+    let open = who.plat.name();
+    keys.push(CardKey::new(open, Some("ext"), "Their channel, in your browser", Ask::Open(crate::platform::user_url(&who.login))));
     key_rows(ui, "chat", keys, left, top, w, asks)
 }
 
@@ -700,9 +725,10 @@ fn card_actions(ui: &mut egui::Ui, who: &Who, copied: bool, left: f32, top: f32,
 fn card_moderation(ui: &mut egui::Ui, who: &Who, armed: bool, left: f32, top: f32, w: f32, asks: &mut Vec<Ask>) -> f32 {
     let mut y = top;
     if who.can_moderate {
-        y = section(ui, "Time out", left, y);
+        y = section(ui, &format!("Time out on {}", who.plat.name()), left, y);
         let keys = TIMEOUTS
             .iter()
+            .filter(|(_, secs, _)| who.plat == crate::platform::Platform::Twitch || *secs >= 60)
             .map(|(label, secs, tip)| CardKey { font: Some(mono_m(14.0)), ..CardKey::new(*label, None, *tip, Ask::Moderate("timeout", Some(*secs))) })
             .collect();
         // Six even keys in one row: these are narrow enough to always fit.
@@ -729,13 +755,16 @@ fn card_moderation(ui: &mut egui::Ui, who: &Who, armed: bool, left: f32, top: f3
         y = key_rows(ui, "roles", roles, left, y, w, asks) + 16.0;
     }
     if who.can_moderate {
-        y = section(ui, "Ban", left, y + 8.0);
+        y = section(ui, "Channel access", left, y);
         let ban = if armed {
-            CardKey::new("Press again to ban", Some("ban"), "Bans them from this chat until you unban them", Ask::Moderate("ban", None))
+            CardKey::new("Confirm ban", Some("ban"), "Bans them from this chat until you unban them", Ask::Moderate("ban", None))
         } else {
             CardKey::new("Ban", Some("ban"), "Bans them from this chat until you unban them", Ask::ArmBan)
         };
-        let keys = vec![CardKey::new("Unban", None, "Lets them chat here again", Ask::Moderate("unban", None)), ban.tone(Tone::Danger)];
+        let keys = vec![
+            CardKey::new("Unban", None, "Lets them chat here again", Ask::Moderate("unban", None)),
+            ban.tone(if armed { Tone::Danger } else { Tone::QuietDanger }),
+        ];
         y = even_row(ui, "ban", keys, left, y, w, 8.0, asks) + 16.0;
     }
     y - 16.0
@@ -751,7 +780,7 @@ fn even_row(ui: &mut egui::Ui, salt: &str, keys: Vec<CardKey>, left: f32, top: f
         let id = Id::unique(("card-even", salt, i));
         let resp = match &k.font {
             Some(f) => widgets::key_font_at(ui, r, id, &k.label, k.icon, f.clone(), k.tone, true),
-            None => widgets::key_at(ui, r, id, &k.label, k.icon, k.tone, true),
+            None => widgets::small_key_with(ui, r, id, &k.label, k.icon, k.tone, true),
         };
         if !k.tip.is_empty() {
             widgets::tip(ui.ctx(), &resp, &k.tip);
@@ -793,7 +822,7 @@ fn notes_area(ui: &mut egui::Ui, r: Rect, text: &mut String, id: Id) {
     let focused = ui.memory(|m| m.has_focus(id));
     ui.painter().rect_filled(r, R_SM, if focused { c.raised } else { c.paper });
     if focused {
-        ui.painter().rect_filled(Rect::from_min_max(pos2(r.left(), r.bottom() - 2.0), r.max), CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, c.focusbar);
+        ui.painter().rect_stroke(r, R_SM, Stroke::new(1.0, c.focusbar), egui::StrokeKind::Inside);
     } else {
         ui.painter().rect_stroke(r, R_SM, Stroke::new(1.0, c.edge), egui::StrokeKind::Inside);
     }

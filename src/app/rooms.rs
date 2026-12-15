@@ -9,6 +9,9 @@ use super::*;
 /// One channel's chat as the window keeps it.
 #[derive(Default)]
 pub struct Room {
+    pub draft: composer::Draft,
+    pub history_draft: Vec<composer::Outgoing>,
+    pub editor_id: u64,
     /// The channel's login, lowercase.
     pub login: String,
     /// Twitch's id for it, once joined.
@@ -32,10 +35,7 @@ pub struct Room {
     /// Name colours by login, for coloured mentions.
     pub name_colors: HashMap<String, String>,
     pub live: LiveState,
-    pub picker_emotes: Vec<PickEmote>,
-    /// Where each emote name sits in `picker_emotes`, for the message box.
-    pub emote_index: HashMap<String, usize>,
-    pub pending_emotes: Option<Receiver<Vec<PickEmote>>>,
+    pub catalog: super::catalog::Catalog,
     /// The person may moderate here: their own channel, or one they are a moderator in.
     pub moderator: bool,
     /// It is the person's own channel.
@@ -51,21 +51,22 @@ pub struct Room {
 
 impl Room {
     pub fn new(login: String) -> Self {
-        Self { name: crate::platform::label(&login), login, at_bottom: true, loading: true, ..Self::default() }
-    }
-
-    /// Takes the emotes the picker and the message box offer here.
-    pub fn set_emotes(&mut self, list: Vec<PickEmote>) {
-        self.emote_index.clear();
-        for (i, e) in list.iter().enumerate() {
-            self.emote_index.entry(e.code.clone()).or_insert(i);
+        use std::sync::atomic::{AtomicU64, Ordering};
+        // A fresh editor for a re-opened tab prevents undo crossing a room or a sign-in.
+        static EDITOR: AtomicU64 = AtomicU64::new(1);
+        Self {
+            editor_id: EDITOR.fetch_add(1, Ordering::Relaxed),
+            name: crate::platform::label(&login),
+            login,
+            at_bottom: true,
+            loading: true,
+            ..Self::default()
         }
-        self.picker_emotes = list;
     }
 
-    /// The emote called `code` here, if there is one.
+    /// Only emotes valid at the actual destination can appear in this draft.
     pub fn emote(&self, code: &str) -> Option<&PickEmote> {
-        self.emote_index.get(code).and_then(|i| self.picker_emotes.get(*i))
+        self.catalog.view.get(code)
     }
 
     /// Lets waiting lines into the list. `paused` holds them while the pointer moves over chat.
@@ -125,25 +126,9 @@ pub struct TabMenu {
     pub at: Pos2,
 }
 
-/// A tab is a 32 tall pill: a dot for where the stream stands, then the channel's name. The open
-/// tab is the soft grey pill the dashboard's sidebar uses. Tabs sit 4 apart.
 const TAB_H: f32 = 32.0;
-const TAB_GAP: f32 = 4.0;
+const TAB_GAP: f32 = 3.0;
 const JOIN_W: f32 = 288.0;
-
-/// A tab's dot and the word for it: grey while joining, the accent while the channel streams, grey
-/// while it doesn't, and a faint grey until Twitch has said.
-fn tab_state(room: &Room) -> (Color32, &'static str) {
-    let c = p();
-    if room.loading {
-        return (Hue::Grey.text(), "Joining");
-    }
-    match room.on_air {
-        Some(true) => (Hue::Accent.text(), "Live"),
-        Some(false) => (c.edge, "Offline"),
-        None => (c.barp, ""),
-    }
-}
 
 impl App {
     /// The room on screen. With no channels it is an empty room that never fills.
@@ -179,12 +164,11 @@ impl App {
         if i >= self.rooms.len() || i == self.active {
             return;
         }
+        self.save_draft();
         self.active = i;
+        self.restore_draft();
         self.ctx_menu = None;
         self.sel = None;
-        self.reply = None;
-        self.picker.open = false;
-        self.completion = None;
         let r = self.room_mut();
         r.unread = 0;
         r.mentioned = false;
@@ -201,7 +185,9 @@ impl App {
         }
         self.rooms.push(Room::new(login.clone()));
         let i = self.rooms.len() - 1;
-        self.active = usize::MAX;
+        if i == 0 {
+            self.active = usize::MAX;
+        }
         self.open_tab(i);
         let b = self.backend.clone();
         self.spawn(async move { b.join(login).await });
@@ -213,6 +199,7 @@ impl App {
         if i >= self.rooms.len() {
             return;
         }
+        let closing_active = self.active == i;
         let room = self.rooms.remove(i);
         if self.card.as_ref().is_some_and(|c| c.channel == room.login) {
             self.card = None;
@@ -222,7 +209,9 @@ impl App {
         }
         self.ctx_menu = None;
         self.sel = None;
-        self.reply = None;
+        if closing_active {
+            self.restore_draft();
+        }
         if let Some(r) = self.rooms.get_mut(self.active) {
             r.unread = 0;
             r.mentioned = false;
@@ -266,13 +255,13 @@ impl App {
             .iter()
             .enumerate()
             .map(|(i, r)| {
-                let wide = widgets::one_line(&painter, r.name.clone(), text_m(14.0), c.ink, 192.0);
-                let g = if i == self.active { wide.clone() } else { widgets::one_line(&painter, r.name.clone(), theme::text(14.0), c.ink, 192.0) };
-                (g, 12.0 + 8.0 + 8.0 + wide.size().x + 12.0)
+                let wide = widgets::one_line(&painter, r.name.clone(), text_sb(14.0), c.ink, (strip.width() - 52.0).clamp(50.0, 192.0));
+                let g = if i == self.active { wide.clone() } else { widgets::one_line(&painter, r.name.clone(), text_m(14.0), c.muted, wide.size().x) };
+                (g, 9.0 + 16.0 + 7.0 + wide.size().x + 10.0)
             })
             .collect();
         let total: f32 = widths.iter().map(|w| w.1).sum::<f32>() + TAB_GAP * widths.len().saturating_sub(1) as f32;
-        let room_w = strip.width() - 8.0;
+        let room_w = strip.width();
         let max_off = (total - room_w).max(0.0);
         let off_id = Id::unique("tab-scroll");
         let mut off: f32 = ctx.data(|d| d.get_temp(off_id)).unwrap_or(0.0);
@@ -297,7 +286,7 @@ impl App {
         ctx.data_mut(|d| d.insert_temp(off_id, off));
 
         let mut act: Option<TabAct> = None;
-        let mut x = strip.left() + 8.0 - off;
+        let mut x = strip.left() - off;
         for (i, (room, (g, w))) in self.rooms.iter().zip(widths.iter()).enumerate() {
             let r = Rect::from_min_size(pos2(x, cy - TAB_H / 2.0), vec2(*w, TAB_H));
             x += w + TAB_GAP;
@@ -309,29 +298,40 @@ impl App {
             let resp = ui.interact(hit, id, Sense::click());
             let on = i == self.active;
             let t = hover_t(&ctx, id.with("h"), resp.hovered());
-            let (dot_fill, state) = tab_state(room);
-            let fill = if resp.is_pointer_button_down_on() {
-                c.barp
-            } else if on {
-                mix(c.steel, theme::accent_text(), t * 0.08)
+            let plat = crate::platform::Platform::of(&room.login);
+            let state = if room.loading {
+                "Joining"
             } else {
-                mix(Color32::TRANSPARENT, c.bar, t)
+                match room.on_air {
+                    Some(true) => "Live",
+                    Some(false) => "Offline",
+                    None => "",
+                }
             };
+            let fill = if resp.is_pointer_button_down_on() { c.barp } else { mix(Color32::TRANSPARENT, c.bar, t) };
             painter.rect_filled(r, R_SM, fill);
-            painter.circle_filled(pos2(r.left() + 12.0 + 4.0, cy), 4.0, dot_fill);
-            let ink = if on || room.unread > 0 || room.mentioned { c.ink } else { c.ink2 };
-            painter.galley(pos2(r.left() + 12.0 + 8.0 + 8.0, cy - g.size().y / 2.0), g.clone(), ink);
+            if on {
+                let y = rect.bottom() - 2.0;
+                painter.rect_filled(Rect::from_min_size(pos2(r.left() + 6.0, y), vec2(r.width() - 12.0, 2.0)), 1.0, c.focusbar);
+            }
+            if room.login == self.me.as_ref().map_or("", |m| m.home.as_str()) && self.send_targets_for(room).len() > 1 {
+                icons::paint(&painter, "chat", pos2(r.left() + 16.0, cy), 17.0, if on { theme::accent_text() } else { c.muted });
+            } else {
+                platform_glyph(&painter, plat, pos2(r.left() + 16.0, cy), 15.0);
+            }
+            painter.galley(pos2(r.left() + 32.0, cy - g.size().y / 2.0), g.clone(), if on { c.ink } else { c.muted });
             if prefs.unread_dots && !on && (room.unread > 0 || room.mentioned) {
                 // In the pill's top right corner, so it takes no room and opening a tab moves nothing.
                 let dot = pos2(r.right() - 6.0, r.top() + 6.0);
                 painter.circle_filled(dot, 3.0, if room.mentioned { c.danger } else { c.ink2 });
             }
             if resp.has_focus() {
-                painter.rect_stroke(r.expand(2.0), R_SM + 2, Stroke::new(2.0, c.ink), egui::StrokeKind::Outside);
+                painter.rect_stroke(r, R_SM, Stroke::new(1.0, c.focusbar), egui::StrokeKind::Inside);
             }
             let mut tip = room.name.clone();
-            let plat = crate::platform::Platform::of(&room.login);
-            if plat != crate::platform::Platform::Twitch {
+            if self.send_targets_for(room).len() > 1 {
+                tip.push_str(" (merged chat)");
+            } else {
                 tip.push_str(" on ");
                 tip.push_str(plat.name());
             }
@@ -381,7 +381,7 @@ impl App {
 
         let join_tip = if self.rooms.is_empty() { "Join a chat" } else { "Join another chat" };
         let join_tone = if self.join_box.open { Tone::Toggle(true) } else { Tone::Quiet };
-        if widgets::icon_key(ui, join, Id::unique("join-key"), "plus", 20.0, join_tip, join_tone).clicked() {
+        if widgets::icon_key(ui, join, Id::unique("join-key"), "plus", 17.0, join_tip, join_tone).clicked() {
             self.join_box.open = !self.join_box.open;
             self.join_box.focus = self.join_box.open;
             self.join_box.error = None;

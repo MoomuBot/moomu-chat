@@ -1,9 +1,9 @@
 [package]
 name = "moomu-chat"
-version = "0.23.1"
+version = "0.24.0"
 edition = "2021"
 license = "MIT"
-description = "Moomu Chat: fast native Twitch chat with 7TV, BTTV and FFZ emotes and moderation."
+description = "Native chat and moderation for Twitch, Kick and YouTube."
 
 [dependencies]
 eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "persistence", "wayland", "x11", "clipboard"] }
@@ -25,7 +25,6 @@ emojis = "0.6"
 regex = { version = "1", default-features = false, features = ["std", "unicode-perl", "unicode-case", "perf"] }
 unicode-segmentation = "1"
 resvg = { version = "0.45", default-features = false }
-sha2 = "0.10"
 base64 = "0.22"
 getrandom = "0.2"
 
@@ -44,7 +43,7 @@ identifier = "app.moomu.chat"
 publisher = "Moomu"
 category = "SocialNetworking"
 copyright = "Copyright 2026 haruxee"
-description = "Fast native Twitch chat for streamers."
+description = "Live chat for Twitch, Kick and YouTube."
 out-dir = "dist"
 icons = ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"]
 binaries = [{ path = "moomu-chat", main = true }]

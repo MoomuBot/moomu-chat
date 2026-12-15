@@ -2236,7 +2236,7 @@ dependencies = [
 
 [[package]]
 name = "moomu-chat"
-version = "0.23.1"
+version = "0.24.0"
 dependencies = [
  "base64 0.22.1",
  "cargo-packager-updater",
@@ -2255,7 +2255,6 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
- "sha2",
  "tokio",
  "tokio-tungstenite",
  "tokio-util",

@@ -58,6 +58,64 @@ pub fn twitch_emote(id: &str) -> Emote {
     Emote { src: format!("{base}/1.0"), srcset: format!("{base}/2.0 2x"), w: 28, h: 28, zw: false, by: "Twitch", global: false }
 }
 
+/// Get User Emotes already includes subscriber sets from other channels and
+/// Twitch globals. Only the requested broadcaster's follower emotes belong here.
+/// Keep these separate from the incoming IRC parser: somebody else's message
+/// only uses a Twitch emote where Twitch supplies its ID in the message tags.
+pub async fn for_viewer(client: &TwitchClient, viewer: &str, broadcaster: &str) -> crate::twitch::Result<HashMap<String, Emote>> {
+    viewer_pages(viewer, broadcaster, |query| async move { client.helix(Method::GET, "/chat/emotes/user", &query, None).await }).await
+}
+
+async fn viewer_pages<F, R>(viewer: &str, broadcaster: &str, mut fetch: F) -> crate::twitch::Result<HashMap<String, Emote>>
+where
+    F: FnMut(Vec<(&'static str, String)>) -> R,
+    R: std::future::Future<Output = crate::twitch::Result<Value>>,
+{
+    use crate::twitch::Error;
+    let mut entries = HashMap::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut after = None;
+    loop {
+        let mut query = vec![("user_id", viewer.to_string()), ("broadcaster_id", broadcaster.to_string())];
+        if let Some(cursor) = after {
+            query.push(("after", cursor));
+        }
+        let page = fetch(query).await?;
+        add_twitch(&mut entries, &page, Some(broadcaster))?;
+        let Some(cursor) = page["pagination"]["cursor"].as_str().filter(|s| !s.is_empty()) else {
+            return Ok(entries);
+        };
+        if !seen.insert(cursor.to_string()) {
+            return Err(Error::Other("Twitch returned a repeated emote cursor.".into()));
+        }
+        after = Some(cursor.to_string());
+    }
+}
+
+pub async fn twitch_globals(client: &TwitchClient) -> crate::twitch::Result<HashMap<String, Emote>> {
+    let mut entries = HashMap::new();
+    let page = client.helix(Method::GET, "/chat/emotes/global", &[], None).await?;
+    add_twitch(&mut entries, &page, None)?;
+    Ok(entries)
+}
+
+fn add_twitch(entries: &mut HashMap<String, Emote>, page: &Value, broadcaster: Option<&str>) -> crate::twitch::Result<()> {
+    let rows = page["data"].as_array().ok_or_else(|| crate::twitch::Error::Other("Twitch didn't return an emote list.".into()))?;
+    for row in rows {
+        let (Some(id), Some(code)) = (row["id"].as_str(), row["name"].as_str()) else { continue };
+        if id.is_empty() || code.is_empty() || code.contains(char::is_whitespace) {
+            continue;
+        }
+        let kind = row["emote_type"].as_str().unwrap_or_default();
+        if kind == "follower" && (broadcaster.is_none() || row["owner_id"].as_str() != broadcaster) {
+            continue;
+        }
+        let global = broadcaster.is_none() || matches!(kind, "globals" | "smilies");
+        entries.entry(code.to_string()).or_insert_with(|| Emote { global, ..twitch_emote(id) });
+    }
+    Ok(())
+}
+
 fn num(v: &Value) -> u32 {
     v.as_u64().unwrap_or(0) as u32
 }
@@ -120,7 +178,8 @@ fn add_7tv(map: &mut HashMap<String, Emote>, set: &Value, global: bool) {
         let Some(one) = file("1x").or(files.first().copied()) else {
             continue;
         };
-        let base = format!("https:{url}");
+        let Some(path) = url.strip_prefix("//").or_else(|| url.strip_prefix("https://")) else { continue };
+        let base = format!("https://{path}");
         let flags = e["flags"].as_u64().unwrap_or(0);
         let data_flags = e["data"]["flags"].as_u64().unwrap_or(0);
         map.insert(
@@ -152,6 +211,36 @@ async fn get(http: &reqwest::Client, url: String) -> Value {
             Value::Null
         }
     }
+}
+
+/// Third-party sets keyed by the provider's account id. Do not send a Kick
+/// id to the Twitch endpoint, even though both use numeric account ids.
+pub async fn external(platform: crate::platform::Platform, channel_id: &str) -> HashMap<String, Emote> {
+    use crate::platform::Platform;
+    let mut map = HashMap::new();
+    if channel_id.is_empty() || !channel_id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')) {
+        return map;
+    }
+    let Ok(http) = crate::oauth::http_client() else { return map };
+    let channel = match platform {
+        Platform::Kick => format!("https://7tv.io/v3/users/kick/{channel_id}"),
+        Platform::YouTube => format!("https://api.betterttv.net/3/cached/users/youtube/{channel_id}"),
+        Platform::Twitch => return map,
+    };
+    let (global, local, better) = tokio::join!(
+        get(&http, "https://7tv.io/v3/emote-sets/global".into()),
+        get(&http, channel),
+        get(&http, "https://api.betterttv.net/3/cached/emotes/global".into())
+    );
+    add_bttv(&mut map, better.as_array().into_iter().flatten(), true);
+    add_7tv(&mut map, &global, true);
+    if platform == Platform::Kick {
+        add_7tv(&mut map, &local["emote_set"], false);
+    } else {
+        let list = |key: &str| local[key].as_array().into_iter().flatten();
+        add_bttv(&mut map, list("sharedEmotes").chain(list("channelEmotes")), false);
+    }
+    map
 }
 
 /// Every third party emote the channel can use. Later sources win: channel emotes over
@@ -261,11 +350,58 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[tokio::test]
+    async fn viewer_emotes_follow_the_cursor_keep_cross_channel_subs_and_scope_followers() {
+        let mut requests = Vec::new();
+        let list = viewer_pages("me", "here", |query| {
+            requests.push(query);
+            let page = if requests.len() == 1 {
+                json!({"data":[
+                    {"id":"1","name":"HereHi","owner_id":"here","emote_type":"follower"},
+                    {"id":"2","name":"OtherHi","owner_id":"other","emote_type":"follower"},
+                    {"id":"3","name":"Kappa","emote_type":"globals"}
+                ],"pagination":{"cursor":"page+2"}})
+            } else {
+                json!({"data":[
+                    {"id":"4","name":"OtherSub","owner_id":"other","emote_type":"subscriptions"},
+                    {"id":"3","name":"Kappa","emote_type":"globals"},
+                    {"name":"missing-id"},
+                    {"id":"5","name":"emptyOwner","emote_type":"follower"}
+                ],"pagination":{}})
+            };
+            std::future::ready(Ok(page))
+        })
+        .await
+        .unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0], vec![("user_id", "me".to_string()), ("broadcaster_id", "here".to_string())]);
+        assert_eq!(requests[1][..2], requests[0]);
+        assert_eq!(requests[1][2], ("after", "page+2".to_string()));
+        assert_eq!(list.len(), 3);
+        assert_eq!(list["HereHi"], twitch_emote("1"));
+        assert_eq!(list["OtherSub"], twitch_emote("4"));
+        assert!(list["Kappa"].global);
+    }
+
+    #[tokio::test]
+    async fn cannot_loop_forever_or_publish_an_incomplete_twitch_list() {
+        let mut calls = 0;
+        let result = viewer_pages("1", "2", |_| {
+            calls += 1;
+            std::future::ready(Ok(json!({"data":[],"pagination":{"cursor":"repeat"}})))
+        })
+        .await;
+        assert!(result.is_err());
+        assert_eq!(calls, 2);
+        let mut entries = HashMap::new();
+        assert!(add_twitch(&mut entries, &json!({}), None).is_err());
+        add_twitch(&mut entries, &json!({"data":[{"id":"1","name":"Hi"}]}), None).unwrap();
+        assert!(entries["Hi"].global);
+    }
+
     #[test]
     fn channel_badges_replace_global_ones() {
-        let list = |title: &str| {
-            json!({"data": [{"set_id": "subscriber", "versions": [{"id": "0", "title": title, "image_url_1x": format!("https://b/{title}/1"), "image_url_2x": "https://b/2"}]}]})
-        };
+        let list = |title: &str| json!({"data": [{"set_id": "subscriber", "versions": [{"id": "0", "title": title, "image_url_1x": format!("https://b/{title}/1"), "image_url_2x": "https://b/2"}]}]});
         let mut sets = BadgeSets { global: Some(read_badges(&list("Global"))), channel: None };
         assert!(!sets.complete());
         assert_eq!(sets.merged()["subscriber/0"].title, "Global");

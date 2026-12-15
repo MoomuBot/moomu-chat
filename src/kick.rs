@@ -16,10 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Kick's token service, for a sign-in saved here before Moomu kept Kick.
-pub static PROVIDER: Provider = Provider {
-    name: "Kick",
-    token_url: "https://id.kick.com/oauth/token",
-};
+pub static PROVIDER: Provider = Provider { name: "Kick", token_url: "https://id.kick.com/oauth/token" };
 
 const API: &str = "https://api.kick.com/public/v1";
 /// Kick's limit on one chat message.
@@ -59,6 +56,8 @@ pub async fn channel(acct: &Account, slug: Option<&str>) -> Result<Option<Channe
 
 /// A running Kick chat: where it sends and who it has seen.
 pub struct Shared {
+    slug: String,
+    catalog: std::sync::RwLock<Catalog>,
     pub broadcaster_id: String,
     pub own: bool,
     pub moderator: AtomicBool,
@@ -73,7 +72,132 @@ impl Shared {
 }
 
 pub struct Session {
+    catalog_task: tokio::task::JoinHandle<()>,
     pub shared: Arc<Shared>,
+}
+
+#[derive(Default)]
+struct Catalog {
+    visible: HashMap<String, crate::emotes::Emote>,
+    // Only verified native codes are serialized. Extension codes stay plain text.
+    native: HashMap<String, String>,
+}
+
+fn valid_code(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 80 && name.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+}
+
+impl Catalog {
+    fn add_native(&mut self, data: &Value, slug: &str, user_id: &str, own: bool) {
+        for set in data.as_array().into_iter().flatten() {
+            let global = matches!(set["id"].as_str(), Some("Global" | "Emoji"));
+            if !global && (set["slug"] != slug || id_str(&set["user_id"]) != user_id) {
+                continue;
+            }
+            for item in set["emotes"].as_array().into_iter().flatten() {
+                let Some(code) = item["name"].as_str().filter(|s| valid_code(s)) else { continue };
+                let id = id_str(&item["id"]);
+                if id.parse::<u64>().ok().filter(|n| *n > 0).is_none() {
+                    continue;
+                }
+                // The public list describes restrictions, not the viewer's
+                // subscriptions. Only offer a locked channel set to its owner.
+                if item["subscribers_only"] != false && (!own || global) {
+                    continue;
+                }
+                if global && self.native.contains_key(code) {
+                    continue;
+                }
+                self.native.insert(code.to_string(), format!("[emote:{id}:{code}]"));
+                self.visible.insert(code.to_string(), crate::emotes::Emote { global, ..emote(&id) });
+            }
+        }
+    }
+
+    fn encode(&self, text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        for token in text.split_inclusive(char::is_whitespace) {
+            let word = token.trim_end();
+            out.push_str(self.native.get(word).map(String::as_str).unwrap_or(word));
+            out.push_str(&token[word.len()..]);
+        }
+        out
+    }
+}
+
+// The public chat picker is independent of OAuth. It must never receive a
+// bearer token, and a missing or changed catalog must not break chat.
+async fn public_catalog(slug: &str) -> Option<Value> {
+    if !valid_code(slug) {
+        return None;
+    }
+    let http = crate::oauth::http_client().ok()?;
+    let mut response = http.get(format!("https://kick.com/emotes/{slug}")).send().await.ok()?.error_for_status().ok()?;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if bytes.len() + chunk.len() > 2_000_000 {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes).ok()
+}
+
+async fn load_catalog(shared: Arc<Shared>, slug: String, route: String, notify: Notify) {
+    let native = async {
+        if let Some(native) = public_catalog(&slug).await {
+            shared.catalog.write().unwrap_or_else(|e| e.into_inner()).add_native(&native, &slug, &shared.broadcaster_id, shared.own);
+            notify(Ui::EmotesChanged { channel: route.clone(), platform: Platform::Kick });
+        }
+    };
+    let extensions = async {
+        let extra = crate::emotes::external(Platform::Kick, &shared.broadcaster_id).await;
+        if extra.is_empty() {
+            return;
+        }
+        {
+            let mut catalog = shared.catalog.write().unwrap_or_else(|e| e.into_inner());
+            for (name, emote) in extra {
+                catalog.visible.entry(name).or_insert(emote);
+            }
+        }
+        notify(Ui::EmotesChanged { channel: route.clone(), platform: Platform::Kick });
+    };
+    tokio::join!(native, extensions);
+}
+
+impl Shared {
+    pub async fn refresh_emotes(&self) {
+        let (native, extra) = tokio::join!(public_catalog(&self.slug), crate::emotes::external(Platform::Kick, &self.broadcaster_id));
+        let mut catalog = self.catalog.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(native) = native.filter(|v| v.is_array()) {
+            catalog.visible.retain(|_, e| e.by != "Kick");
+            catalog.native.clear();
+            catalog.add_native(&native, &self.slug, &self.broadcaster_id, self.own);
+        }
+        if !extra.is_empty() {
+            catalog.visible.retain(|_, e| e.by == "Kick");
+            for (name, emote) in extra {
+                catalog.visible.entry(name).or_insert(emote);
+            }
+        }
+    }
+
+    pub fn picker_emotes(&self) -> Vec<crate::backend::PickEmote> {
+        self.catalog
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .visible
+            .iter()
+            .map(|(code, e)| crate::backend::PickEmote { code: code.clone(), e: e.clone() })
+            .collect()
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.catalog_task.abort();
+    }
 }
 
 /// Opens a Kick chat. Finds the channel, tells the window, and says why lines don't show yet.
@@ -85,25 +209,30 @@ pub async fn open(notify: &Notify, acct: &Account, key: &str, route: &str, merge
         return Err(format!("There's no Kick channel called {}.", slug.unwrap_or_default()));
     };
     let own = ch.broadcaster_id == me_id;
-    let shared = Arc::new(Shared { broadcaster_id: ch.broadcaster_id.clone(), own, moderator: AtomicBool::new(own), users: Mutex::new(HashMap::new()) });
+    let shared = Arc::new(Shared {
+        slug: ch.slug.clone(),
+        catalog: Default::default(),
+        broadcaster_id: ch.broadcaster_id.clone(),
+        own,
+        moderator: AtomicBool::new(own),
+        users: Mutex::new(HashMap::new()),
+    });
     let say = |text: &str| notify(Ui::Chat { channel: route.into(), batch: vec![ChatEvent::Sys { text: text.into() }] });
-    if merged {
-        say("Your Kick chat is in this tab, and messages you send here also go there. Kick lines come in through Moomu: sign in under Settings, Account, Moomu if they don't show.");
-    } else {
+    if !merged {
         notify(Ui::Joined { channel: route.into(), id: ch.broadcaster_id.clone(), name: ch.slug.clone() });
         notify(Ui::Role { channel: route.into(), moderator: own, broadcaster: own });
         notify(Ui::ChatReady { channel: route.into() });
         notify(Ui::OnAir { checked: vec![route.into()], live: if ch.live { vec![route.into()] } else { Vec::new() } });
-        say(if own {
-            "You can send and moderate here. Kick lines come in through Moomu: sign in under Settings, Account, Moomu if they don't show."
-        } else {
-            "You can send here. Kick only hands chat to web servers, so Moomu Chat shows lines from your own Kick channel only."
-        });
+        if !own {
+            say("Send only. Moomu receives Kick messages for your own channel.");
+        }
     }
-    Ok(Session { shared })
+    let catalog_task = tokio::spawn(load_catalog(shared.clone(), ch.slug, route.into(), notify.clone()));
+    Ok(Session { shared, catalog_task })
 }
 
 pub async fn send(acct: &Account, shared: &Shared, text: &str, reply_to: Option<&str>) -> Result<(), String> {
+    let text = shared.catalog.read().unwrap_or_else(|e| e.into_inner()).encode(text);
     if text.chars().count() > MAX_LEN {
         return Err(format!("Kick takes messages of up to {MAX_LEN} characters."));
     }
@@ -177,8 +306,30 @@ pub fn emote(id: &str) -> crate::emotes::Emote {
 
 /// Message text with Kick's `[emote:ID:NAME]` codes as emotes. A code that isn't one stays text.
 pub fn parts(content: &str) -> Vec<Part> {
+    message_parts(content, &Value::Null, None)
+}
+
+fn message_parts(content: &str, positions: &Value, shared: Option<&Shared>) -> Vec<Part> {
     let mut text = String::with_capacity(content.len());
     let mut found: HashMap<String, crate::emotes::Emote> = HashMap::new();
+    // Positions in Kick webhooks are inclusive Unicode character offsets. Resolve
+    // them before expanding bracketed codes, which change the string length.
+    let chars: Vec<_> = content.chars().collect();
+    for item in positions.as_array().into_iter().flatten() {
+        let id = id_str(&item["emote_id"]);
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        for p in item["positions"].as_array().into_iter().flatten() {
+            let (Some(start), Some(end)) = (p["s"].as_u64(), p["e"].as_u64()) else { continue };
+            if start <= end && end < chars.len() as u64 {
+                let code: String = chars[start as usize..=end as usize].iter().collect();
+                if valid_code(&code) {
+                    found.insert(code, emote(&id));
+                }
+            }
+        }
+    }
     let mut rest = content;
     while let Some(i) = rest.find("[emote:") {
         let Some(end) = rest[i..].find(']').map(|e| i + e) else { break };
@@ -196,6 +347,15 @@ pub fn parts(content: &str) -> Vec<Part> {
         rest = &rest[end + 1..];
     }
     text.push_str(rest);
+    if let Some(shared) = shared {
+        let catalog = shared.catalog.read().unwrap_or_else(|e| e.into_inner());
+        // Consult only words in this message, rather than cloning the channel's full set.
+        for word in text.split_whitespace() {
+            if let Some(e) = catalog.visible.get(word) {
+                found.entry(word.to_owned()).or_insert_with(|| e.clone());
+            }
+        }
+    }
     lines::parts(&text, "", &found, 0)
 }
 
@@ -234,9 +394,46 @@ fn badges(identity: &Value) -> Vec<crate::emotes::Badge> {
     out
 }
 
-/// One of Kick's webhook payloads as chat lines, with who it names. `me` is the signed-in
-/// username, lowercase, for mentions.
+/// A Kicks gift, with any unexpired timer measured from the original event.
+pub fn gift(ev: &Value, now: u64) -> Option<(ChatEvent, Option<crate::live::KickGift>)> {
+    let v = &ev["raw"];
+    let gift = &v["gift"];
+    let amount = gift["amount"].as_u64()?;
+    let name = v["sender"]["username"].as_str().filter(|s| !s.is_empty()).unwrap_or("Anonymous");
+    let text = gift["message"].as_str().unwrap_or_default();
+    // Replayed gifts keep their original expiry. Never grant a fresh timer on reconnect.
+    let sent = crate::live::ms(v, "created_at");
+    let start = if sent == 0 { crate::live::ms(ev, "createdAt") } else { sent };
+    let duration = gift["pinned_time_seconds"].as_u64().unwrap_or_default().min(86_400);
+    let until = start.saturating_add(duration * 1000);
+    let pin = (start > 0 && duration > 0 && until > now && start <= now + 60_000).then(|| crate::live::KickGift {
+        name: name.into(),
+        amount,
+        text: text.into(),
+        until,
+    });
+    let login = format!("{KICK}{}", name.to_lowercase());
+    let line = ChatEvent::Event {
+        id: ev["id"].as_str()?.into(),
+        head: format!("{name} sent Kicks"),
+        name: name.into(),
+        color: lines::name_color("", &login),
+        badges: Vec::new(),
+        login,
+        parts: parts(text),
+        old: start > 0 && now.saturating_sub(start) > 120_000,
+        accent: None,
+        kind: "bits".into(),
+        amount: Some(format!("{amount} Kicks")),
+    };
+    Some((line, pin))
+}
+
 pub fn webhook(kind: &str, v: &Value, me: &str) -> Vec<ChatEvent> {
+    channel_event(kind, v, me, None)
+}
+
+pub fn channel_event(kind: &str, v: &Value, me: &str, shared: Option<&Shared>) -> Vec<ChatEvent> {
     match kind {
         "chat.message.sent" => {
             let s = &v["sender"];
@@ -264,7 +461,7 @@ pub fn webhook(kind: &str, v: &Value, me: &str) -> Vec<ChatEvent> {
                 id: format!("{KICK}{}", v["message_id"].as_str().unwrap_or_default()),
                 color: lines::name_color(s["identity"]["username_color"].as_str().unwrap_or_default(), &login),
                 badges: badges(&s["identity"]),
-                parts: parts(content),
+                parts: message_parts(content, &v["emotes"], shared),
                 action: false,
                 hl: !mine && !me.is_empty() && lines::mentions(content, me),
                 reply_me,
@@ -305,6 +502,54 @@ pub fn remember(shared: &Shared, v: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reconnect_does_not_restart_a_kicks_timer() {
+        let ev = json!({"id":"kick:1","createdAt":"2026-01-01T00:00:00Z","raw":{"sender":{"username":"Sky"},
+            "gift":{"amount":250,"message":"Nice!","pinned_time_seconds":60}}});
+        let start = crate::live::ms(&ev, "createdAt");
+        let (_, pin) = gift(&ev, start + 25_000).unwrap();
+        assert_eq!(pin.unwrap().until, start + 60_000);
+        assert!(gift(&ev, start + 60_000).unwrap().1.is_none());
+    }
+
+    #[test]
+    fn native_codes_encode_without_changing_links_or_other_channels() {
+        let sets = json!([
+            {"id":"Global","emotes":[{"id":10,"name":"Wave","subscribers_only":false}]},
+            {"slug":"maple","user_id":2,"emotes":[{"id":12,"name":"mapleHug","subscribers_only":true}]},
+            {"slug":"wrong","user_id":9,"emotes":[{"id":3,"name":"other","subscribers_only":false}]}
+        ]);
+        let mut catalog = Catalog::default();
+        catalog.add_native(&sets, "maple", "2", false);
+        assert_eq!(catalog.encode("Wave  mapleHug https://x/Wave other"), "[emote:10:Wave]  mapleHug https://x/Wave other");
+        catalog.add_native(&sets, "maple", "2", true);
+        assert_eq!(catalog.encode("mapleHug Wave"), "[emote:12:mapleHug] [emote:10:Wave]");
+        assert_eq!(catalog.encode("[emote:12:mapleHug]"), "[emote:12:mapleHug]");
+    }
+
+    #[test]
+    fn position_only_codes_survive_unicode_and_ignore_bad_offsets() {
+        let out = message_parts(
+            "🌲 Wave [emote:123:KEKW]",
+            &json!([
+                {"emote_id":42, "positions":[{"s":2,"e":5},{"s":5,"e":999}]},
+                {"emote_id":"bad/id","positions":[{"s":2,"e":5}]}
+            ]),
+            None,
+        );
+        assert!(out.iter().any(|p| matches!(p,Part::Emote{code,e,..} if code=="Wave" && e.src.ends_with("/42/fullsize"))));
+        assert!(out.iter().any(|p| matches!(p,Part::Emote{code,..} if code=="KEKW")));
+    }
+
+    #[tokio::test]
+    #[ignore = "Optional live check against the public Kick chat catalog"]
+    async fn real_global_catalog() {
+        let mut catalog = Catalog::default();
+        catalog.add_native(&public_catalog("kick").await.unwrap(), "kick", "", false);
+        assert!(catalog.native.len() > 50);
+        assert!(catalog.visible.values().any(|e| e.global));
+    }
 
     fn sample() -> Value {
         json!({

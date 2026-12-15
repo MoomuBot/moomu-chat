@@ -1,1 +1,21 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect x="2" y="2" width="60" height="60" rx="14" fill="#161618"/><path d="M14 18a6 6 0 0 1 6-6h24a6 6 0 0 1 6 6v20a6 6 0 0 1-6 6H28l-9 8v-8h1a6 6 0 0 1-6-6z" fill="#ededef"/><path transform="translate(21.061 37.247) scale(0.0235)" d="M308.9 -511.02H625.27C660.8 -642.88 741.71 -756.05 882.72 -790C903.2 -796.83 925.33 -785.77 932.15 -765.29C938.98 -744.82 927.92 -722.69 907.44 -715.86C814.11 -670.78 778.12 -580.45 768.63 -484.1C854.59 -441.54 913.69 -352.92 913.69 -250.5C913.69 -106.62 797.05 10.02 653.17 10.02H281C137.12 10.02 20.48 -106.62 20.48 -250.5C20.48 -352.92 79.58 -441.54 165.54 -484.1C156.05 -580.45 120.06 -670.78 26.73 -715.86C6.25 -722.69 -4.81 -744.82 2.02 -765.29C8.84 -785.77 30.97 -796.83 51.45 -790C192.46 -756.05 273.37 -642.88 308.9 -511.02ZM597.45 -274.65C578.39 -216.01 596.23 -157.65 637.28 -144.31C678.33 -130.97 727.06 -167.7 746.11 -226.35C765.17 -284.99 747.33 -343.35 706.28 -356.69C665.23 -370.03 616.5 -333.3 597.45 -274.65ZM188.06 -226.35C207.12 -167.7 255.84 -130.97 296.89 -144.31C337.95 -157.65 355.78 -216.01 336.72 -274.65C317.67 -333.3 268.94 -370.03 227.89 -356.69C186.84 -343.35 169.01 -284.99 188.06 -226.35Z" fill="#161618"/></svg>
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Moomu Chat</title>
+  <defs>
+    <linearGradient id="base" x1="0" y1="0" x2="0.24" y2="1"><stop offset="0" stop-color="#687bff"/><stop offset="0.3333333333333333" stop-color="#344ced"/><stop offset="0.6666666666666666" stop-color="#142cce"/><stop offset="1" stop-color="#0b1684"/></linearGradient>
+    <linearGradient id="face" x1=".15" y1="0" x2=".85" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="0.5" stop-color="#fafcff"/><stop offset="1" stop-color="#d2e1ff"/></linearGradient>
+    <linearGradient id="lip" x1=".3" y1="0" x2=".65" y2="1"><stop offset="0" stop-color="#b4bfff"/><stop offset="0.3333333333333333" stop-color="#4056fc"/><stop offset="0.6666666666666666" stop-color="#1b2be8"/><stop offset="1" stop-color="#3648ed"/></linearGradient>
+    <radialGradient id="light" cx="0.08" cy="0.1" r=".92"><stop stop-color="#ffffff" stop-opacity=".16"/><stop offset="1" stop-color="#ffffff" stop-opacity="0"/></radialGradient>
+    <radialGradient id="glow" cx=".95" cy=".94" r=".73"><stop stop-color="#687aff" stop-opacity=".5"/><stop offset="1" stop-color="#595df0" stop-opacity="0"/></radialGradient>
+    <path id="tile" d="M512 24 C712 24 812 24 885 72 C966 126 1000 207 1000 380 V644 C1000 817 966 898 885 952 C812 1000 712 1000 512 1000 C312 1000 212 1000 139 952 C58 898 24 817 24 644 V380 C24 207 58 126 139 72 C212 24 312 24 512 24 Z"/>
+    <path id="symbol" fill-rule="evenodd" d="M296 510 Q283 510 271 519 L152 605 C138 615 121 605 125 588 L144 507 C62 490 10 438 10 344 C10 278 48 219 107 193 Q112 191 111 185 C103 116 70 68 14 43 C-12 32 0 -6 27 1 C107 20 160 76 188 164 Q190 171 198 171 H402 Q410 171 412 164 C440 76 493 20 573 1 C600 -6 612 32 586 43 C530 68 497 116 489 185 Q488 191 493 193 C552 219 590 278 590 344 C590 438 515 510 419 510 Z M211 328 C222 362 213 393 190 401 C166 409 139 388 128 354 C117 320 126 289 149 281 C173 273 200 294 211 328 Z M389 328 C378 362 387 393 410 401 C434 409 461 388 472 354 C483 320 474 289 451 281 C427 273 400 294 389 328 Z"/>
+    <filter id="shade" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="18"/></filter>
+  </defs>
+  <use xlink:href="#tile" fill="url(#base)"/>
+  <use xlink:href="#tile" fill="url(#light)"/>
+  <use xlink:href="#tile" fill="url(#glow)" stroke="url(#lip)" stroke-width="10"/>
+  <g transform="translate(151 164) scale(1.2)">
+    <use xlink:href="#symbol" transform="translate(0 27)" filter="url(#shade)" fill="#070762" opacity=".6"/>
+    <use xlink:href="#symbol" transform="translate(0 9)" fill="#91a6ff"/>
+    <use xlink:href="#symbol" fill="url(#face)" stroke="#ffffff" stroke-width="3"/>
+  </g>
+</svg>

@@ -1,45 +1,38 @@
 # Moomu Chat
 
-Twitch, Kick and YouTube chat as its own desktop app, in Moomu's look. Fully native Rust: the window is drawn on the GPU with [egui](https://github.com/emilk/egui), with no web view, so it starts fast and stays light in busy chats.
+[Moomu Chat](https://github.com/MoomuBot/moomu-chat/releases/latest) puts Twitch, Kick and YouTube in one native desktop window. Sign in with Moomu, then manage connected channels in Settings → Accounts. A channel can have its own tab, or you can read your own chats together.
 
-## What it does
+## Sending a message
 
-- Any number of Twitch chats in tabs: your own and any other channel, whether or not you moderate there. Join with + or Ctrl+T, switch with Ctrl+Tab or Ctrl+1 to 9, reorder or leave from a tab's right-click menu. The tabs come back on the next launch, and a dot marks unread lines (red when someone mentions you).
-- Reads each chat over Twitch IRC (`wss://irc-ws.chat.twitch.tv`), with the last 150 messages from [recent-messages.robotty.de](https://recent-messages.robotty.de) so it is never empty on open.
-- Emotes from Twitch, 7TV, BTTV and FFZ, including animated and zero width ones. Twitch badges come from Helix; Kick lines carry Kick's own badges (moderator, VIP, OG, founder, sub gifter and the rest), built into the app since Kick has no badge API.
-- Highlights drawn as Twitch does: the row tinted, a colored edge, and a label in the same color (Mentions you, Replying to you, First message, First this stream, Hype Chat, Suspicious, Restricted).
-- Live channel events above your own channel's chat, from Twitch EventSub: hype trains (regular, Golden Kappa, Treasure, Mythic and shared trains, with level, progress, time left and top contributors), polls, predictions (with lock, winner and refunds), and Shared Chat (which channels are in it, and a tag on messages from the other channels). Whatever is running when the app opens shows straight away.
-- Announcements in their color, raids, subs and gifts as cards in chat, and Hype Chat amounts on paid messages.
-- Pin any message above chat from its right-click menu. Twitch has no public API for its own pinned messages, so these pins live in Moomu Chat.
-- Sends as you (Helix Send Chat Message), with replies, Tab completion of emotes and names, and Up/Down for what you sent. Typing `:` and two letters lists matching emotes and emoji (arrows or the mouse to pick, Tab or Enter to put one in, Esc to close), and emotes show as pictures in the message box once a space follows them. Typing `!` lists the channel's Moomu commands that start with what you typed, aliases included, each with what it does and who can use it (`!so` shows `!so` and `!song`). Pick one the same way, and Enter on a command you typed in full sends it.
-- Each tab shows whether that channel is live, offline or still joining.
-- Moderation shows only in chats where Twitch says you are a mod, and in your own. Right-click a message to copy, reply, pin or delete it. Click a name for their card, which opens as its own window beside chat: followers, account age and follow date, mention and Open on Twitch, timeouts from 1s to 1w, ban (it asks once), unban, shoutout, mod and VIP in your own chat, and their messages in that chat. Typed commands: `/ban`, `/unban`, `/timeout name [10m] [reason]`, `/untimeout`, `/clear`.
-- Built for busy chats: lines arrive in batches every 50 ms, each line is laid out once, only rows on screen are drawn, the list keeps 600 rows, and chat holds still while your pointer moves over it.
-- Kick and YouTube chats beside Twitch. Paste a kick.com or youtube.com link into + to open one in its own tab. Once you sign in to Kick or YouTube in Settings > Accounts, your own chats there also show in your Twitch tab, each line with a small square saying where it came from, and what you send there goes to every platform in it (both can be turned off). Badges, emotes where the platform has them, Super Chats and memberships show as they do on the platform, and delete, timeout, ban and unban work where you moderate. YouTube messages are cut at 200 characters, as YouTube does. TikTok has no official chat API, so it is not supported.
-- Keep on top, dark, light or system theme, reduced motion, and a Settings window with search. The window remembers its size and place.
+Check the destination above the message field before you send. New installations start with one destination. You can select multiple services, and a reply goes to the service the message came from. A YouTube reply uses an @mention. If only some destinations accept a message, retry sends to the ones that missed it.
 
-## Sign in
+Use **Ctrl+T** to add a channel, **Ctrl+Tab** to switch tabs and **Ctrl+1** through **Ctrl+9** to jump to a tab. Drafts and sent history belong to the channel. Use the arrow keys to recall recent messages.
 
-The usual way is **Sign in with Moomu**: approve the code on moomu.live, and allow Moomu on Twitch once. Moomu keeps the Twitch, Kick and YouTube sign-ins and renews them, and Moomu Chat asks it for a working token whenever one says the old token ran out (`GET /v1/channels/{key}/platforms/{twitch|kick|youtube}/token`, see `src/moomu.rs`). Nothing that renews a sign-in is kept on this computer, so the sign-in never runs out here. Moomu Control's Moomu sign-in on the same computer works too, so one sign-in covers both apps. Nobody makes a developer app of their own.
+## Emotes
 
-Moomu is the only sign-in Moomu Chat asks for. Tokens Moomu lends live in the operating system's credential store under `app.moomu.chat` (copied from `app.sylva.chat` the first time Moomu Chat opens). A Twitch sign-in saved by an older version on its own keeps working until you sign out; signing in again goes through Moomu. If Twitch says permissions are missing, Settings > Account shows Sign in again.
+Open the smile button or type `:` followed by a name. Pick a result with **Tab** or **Enter**. The picker, autocomplete and message field use the same list for the current destination. When sending to multiple services, choose one destination to see its exclusive sets.
 
-### Kick
+- **Twitch** supplies your subscriptions and eligible follower emotes through [Get User Emotes](https://dev.twitch.tv/docs/api/reference/chat#get-user-emotes). If you connected an earlier version, choose **Connect Twitch emotes** in the picker and approve the additional `user:read:emotes` permission. Twitch, 7TV, BetterTTV and FrankerFaceZ emotes are supported.
+- **Kick** uses its public emote catalog, the channel's 7TV set and global extension emotes. Incoming messages support both bracketed codes and character positions. The catalog identifies subscriber restrictions but gives no list of your subscriptions to other creators. Chat offers your own channel's restricted set and leaves unverified restricted sets out of suggestions.
+- **YouTube** includes 100 global YouTube emoji shortcuts plus supported extension emotes. Its [live chat API](https://developers.google.com/youtube/v3/live/docs/liveChatMessages) does not provide a per-viewer custom membership emoji catalog. Unknown shortcuts remain visible as text.
 
-Press Link on the Kick row under Settings > Accounts. If Kick isn't linked on Moomu yet, moomu.live's Platforms page opens at the Kick row; link it there and Moomu Chat picks it up by itself. Moomu's Kick app does the signing in, and Moomu lends Moomu Chat the token. Sending and moderation use Kick's public API. Kick only delivers chat messages to webhooks, so lines from your own Kick channel come in through Moomu's live feed at moomu.live, which passes Kick's `chat.message.sent` events on (`src/moomu.rs`, parsed in `src/kick.rs`). Other people's Kick channels can be sent to, but their lines don't show.
+## While streaming
 
-### YouTube
-
-Press Link on the YouTube row under Settings > Accounts, the same way: link YouTube on moomu.live's Platforms page once and Moomu lends Moomu Chat the token. Scope: `https://www.googleapis.com/auth/youtube.force-ssl`. Every read and send counts against Moomu's Google project's daily quota.
-
-Kick and YouTube tokens and secrets live in the same credential store as Twitch's.
+- Follow Twitch polls, predictions, hype trains and Shared Chat. YouTube polls appear separately, with results only when available.
+- Right-click a message for **Pin for me**. A local pin stays in your window. Authorized Twitch moderators can also pin and unpin publicly. Chat reads the current [Twitch pin](https://dev.twitch.tv/docs/api/reference/chat#get-pinned-chat-message) when you join and periodically while connected. Kick gifts respect the timer in the gift event. Ordinary Kick moderator pins are unavailable.
+- Open a chatter's card for message history and available moderation actions. Moderator permissions are checked by each service.
+- Twitch uses IRC and EventSub. Recent Twitch history comes from [recent-messages.robotty.de](https://recent-messages.robotty.de). Kick sends messages from the connected channel through Moomu's webhooks. Other Kick tabs are send-only.
+- YouTube tabs for the same live chat share a reader. Chat waits for the requested polling interval, backs off on temporary throttling and distinguishes an exhausted project quota. The Moomu bot's server-side reader operates separately.
 
 ## Develop
 
 ```sh
-cargo run                      # MOOMU_CHAT_DEMO=1 cargo run shows sample chat without signing in
-cargo test && cargo clippy --all-targets
+cargo run
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
 ```
+
+Set `MOOMU_CHAT_DEMO=1` for a sample channel without signing in. Add `MOOMU_CHAT_DEMO_SHOWCASE=1` for the mixed chat used in the landing page capture and `MOOMU_CHAT_DEMO_THEME=light` to check the light theme.
 
 On Linux you need `libxkbcommon-dev libgl1-mesa-dev libwayland-dev libx11-dev libssl-dev libdbus-1-dev`.
 
@@ -47,4 +40,4 @@ On Linux you need `libxkbcommon-dev libgl1-mesa-dev libwayland-dev libx11-dev li
 
 Bump `version` in `Cargo.toml`, then run the Release workflow (or push a tag `v<version>`). It builds installers with [cargo-packager](https://github.com/crabnebula-dev/cargo-packager). With the `TAURI_SIGNING_PRIVATE_KEY` secret set, it signs the update files and publishes `latest.json`, and installed copies offer "Restart to update" in a toast and in Settings > About. The matching public key is `UPDATE_PUBKEY` in `src/backend.rs`.
 
-Fonts: Stack Sans Text, Headline and Notch (SIL Open Font License, `assets/fonts/LICENSE-StackSans.txt`) and Geist Mono (SIL Open Font License, `assets/fonts/LICENSE-Geist.txt`). Icons are the design guide's own, drawn in `src/icons.rs`.
+The desktop UI uses Inter, Plus Jakarta Sans and Geist Mono. Font licenses are in [assets/fonts](assets/fonts). The application icon source is [assets/logo.svg](assets/logo.svg).

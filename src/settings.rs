@@ -44,6 +44,8 @@ pub struct Settings {
     /// Install a downloaded update when Moomu Chat closes.
     pub auto_update: bool,
     // Messages
+    /// 0 compact, 1 regular, 2 spacious.
+    pub density: u8,
     pub timestamps: bool,
     /// 0 h:mm, 1 hh:mm, 2 h:mm AM, 3 h:mm:ss
     pub time_format: u8,
@@ -55,6 +57,8 @@ pub struct Settings {
     pub reply_context: bool,
     pub shared_badge: bool,
     // Names
+    /// 0 softened viewer colors, 1 original, 2 monochrome.
+    pub name_tone: u8,
     pub bold_mentions: bool,
     pub color_mentions: bool,
     pub mention_comma: bool,
@@ -135,7 +139,8 @@ impl Default for Settings {
             active_channel: String::new(),
             unread_dots: true,
             merge_own: true,
-            send_everywhere: true,
+            send_everywhere: false,
+            density: 1,
             platform_marks: true,
             theme: 2,
             reduce_motion: false,
@@ -148,6 +153,7 @@ impl Default for Settings {
             deleted_len: 50,
             reply_context: true,
             shared_badge: true,
+            name_tone: 0,
             bold_mentions: true,
             color_mentions: true,
             mention_comma: true,
@@ -198,6 +204,44 @@ pub const SCROLL_SPEEDS: [f32; 6] = [0.5, 0.75, 1.0, 1.5, 2.0, 3.0];
 pub const SCROLL_SMOOTH: [f32; 4] = [0.0, 0.04, 0.09, 0.18];
 
 impl Settings {
+    /// Switching tabs, changing delivery settings or editing a note must keep cached rows.
+    pub fn same_layout(&self, other: &Self) -> bool {
+        self.name_tone == other.name_tone
+            && self.density == other.density
+            && self.timestamps == other.timestamps
+            && self.time_format == other.time_format
+            && self.separators == other.separators
+            && self.dim_history == other.dim_history
+            && self.hide_deleted == other.hide_deleted
+            && self.deleted_len == other.deleted_len
+            && self.reply_context == other.reply_context
+            && self.shared_badge == other.shared_badge
+            && self.bold_mentions == other.bold_mentions
+            && self.color_mentions == other.color_mentions
+            && self.emotes == other.emotes
+            && self.emote_gap == other.emote_gap
+            && self.emote_size == other.emote_size
+            && self.twemoji == other.twemoji
+            && self.gifs == other.gifs
+            && self.badge_authority == other.badge_authority
+            && self.badge_prediction == other.badge_prediction
+            && self.badge_subscriber == other.badge_subscriber
+            && self.badge_vanity == other.badge_vanity
+            && self.hl_mention == other.hl_mention
+            && self.hl_first_stream == other.hl_first_stream
+            && self.hl_first_ever == other.hl_first_ever
+            && self.hl_suspicious == other.hl_suspicious
+            && self.link_previews == other.link_previews
+            && self.link_mode == other.link_mode
+            && self.link_size == other.link_size
+            && self.link_image == other.link_image
+            && self.link_description == other.link_description
+            && self.link_sites_only == other.link_sites_only
+            && self.link_sites == other.link_sites
+            && self.no_highlight == other.no_highlight
+            && self.platform_marks == other.platform_marks
+    }
+
     pub fn is_blocked(&self, login: &str) -> bool {
         let l = login.to_lowercase();
         self.blocked.iter().any(|b| b.eq_ignore_ascii_case(&l))
@@ -236,18 +280,33 @@ impl Settings {
 
 /// Applies the patterns to one piece of text. Returns the new text and whether to drop the line.
 pub fn apply_patterns(s: &Settings, text: &str) -> (String, bool) {
-    let mut out = text.to_string();
-    for p in &s.patterns {
-        let Some(re) = p.compile() else { continue };
-        if !re.is_match(&out) {
-            continue;
-        }
-        if p.block {
-            return (out, true);
-        }
-        out = re.replace_all(&out, p.replacement.as_str()).into_owned();
+    // One current ruleset per consumer. Editing or reordering rules invalidates it immediately.
+    #[derive(Default)]
+    struct Compiled {
+        patterns: Vec<Pattern>,
+        matchers: Vec<Option<Regex>>,
     }
-    (out, false)
+    thread_local! {
+        static RULES: std::cell::RefCell<Compiled> = std::cell::RefCell::default();
+    }
+    RULES.with_borrow_mut(|rules| {
+        if rules.patterns != s.patterns {
+            rules.patterns.clone_from(&s.patterns);
+            rules.matchers = s.patterns.iter().map(Pattern::compile).collect();
+        }
+        let mut out = text.to_string();
+        for (p, re) in s.patterns.iter().zip(&rules.matchers) {
+            let Some(re) = re else { continue };
+            if !re.is_match(&out) {
+                continue;
+            }
+            if p.block {
+                return (out, true);
+            }
+            out = re.replace_all(&out, p.replacement.as_str()).into_owned();
+        }
+        (out, false)
+    })
 }
 
 fn cell() -> &'static RwLock<Arc<Settings>> {
@@ -336,5 +395,34 @@ mod tests {
         assert!(s.is_blocked("spambot"));
         s.unblock("SPAMBOT");
         assert!(!s.is_blocked("spambot"));
+    }
+
+    #[test]
+    fn layout_cache_ignores_navigation_and_delivery_defaults() {
+        let initial = Settings::default();
+        let mut changed = initial.clone();
+        changed.channels = Some(vec!["maple".into()]);
+        changed.active_channel = "maple".into();
+        changed.send_everywhere = !initial.send_everywhere;
+        assert!(initial.same_layout(&changed));
+        changed.density = 0;
+        assert!(!initial.same_layout(&changed));
+    }
+
+    #[test]
+    fn new_installs_only_broadcast_when_requested() {
+        assert!(!Settings::default().send_everywhere);
+        let saved: Settings = serde_json::from_str(r#"{"send_everywhere":true}"#).unwrap();
+        assert!(saved.send_everywhere);
+    }
+
+    #[test]
+    fn compiled_rules_follow_edits_and_case_changes() {
+        let mut settings = Settings { patterns: vec![Pattern { pattern: "maps".into(), ..Default::default() }], ..Default::default() };
+        assert!(apply_patterns(&settings, "Maps").1);
+        settings.patterns[0].case_sensitive = true;
+        assert!(!apply_patterns(&settings, "Maps").1);
+        settings.patterns[0].pattern = "Maps".into();
+        assert!(apply_patterns(&settings, "Maps").1);
     }
 }

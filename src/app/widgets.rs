@@ -1,8 +1,7 @@
 //! The design guide's controls, drawn by hand: keys, icon keys, switches, text fields,
 //! segmented choices, dropdowns, steppers, tags, floating boxes, menu rows and tooltips.
 //!
-//! Every hit area is at least 44 points. Colours ease over the guide's 120ms, or change at once
-//! under reduced motion.
+//! Feedback follows the user's reduced motion preference.
 
 use super::*;
 
@@ -44,18 +43,18 @@ fn key_colors(ui: &egui::Ui, id: Id, resp: &Response, tone: Tone, enabled: bool)
     }
 }
 
-/// The 2px keyboard focus ring, 2 outside the control.
+/// Keyboard focus stays visible without changing the hit area.
 pub fn focus_ring(ui: &egui::Ui, rect: Rect, resp: &Response, radius: CornerRadius) {
     if resp.has_focus() && !ui.ctx().input(|i| i.pointer.any_down()) {
         let r =
             CornerRadius { nw: radius.nw.saturating_add(2), ne: radius.ne.saturating_add(2), sw: radius.sw.saturating_add(2), se: radius.se.saturating_add(2) };
-        ui.painter().rect_stroke(rect.expand(2.0), r, Stroke::new(2.0, p().ink), egui::StrokeKind::Outside);
+        ui.painter().rect_stroke(rect.expand(2.0), r, Stroke::new(1.5, p().focusbar), egui::StrokeKind::Inside);
     }
 }
 
 /// Width of a key with this label and icon, in Headline 16 with 16 padding.
 pub fn key_width(ui: &egui::Ui, label: &str, icon: Option<&str>) -> f32 {
-    let g = ui.painter().layout_no_wrap(label.to_string(), theme::text_m(15.0), p().ink);
+    let g = ui.painter().layout_no_wrap(label.to_string(), theme::text_m(14.0), p().ink);
     let icon_w = if icon.is_some() { 20.0 + if label.is_empty() { 0.0 } else { 8.0 } } else { 0.0 };
     (g.size().x + icon_w + 32.0).max(KEY)
 }
@@ -68,24 +67,24 @@ pub fn small_key_width(ui: &egui::Ui, label: &str) -> f32 {
 
 /// The width of a small key with an icon: 12, the 16 icon, 8, the label, 12.
 pub fn small_key_width_with(ui: &egui::Ui, label: &str, icon: Option<&str>) -> f32 {
-    let g = ui.painter().layout_no_wrap(label.to_string(), theme::text_m(14.0), p().ink);
+    let g = ui.painter().layout_no_wrap(label.to_string(), theme::text_m(13.0), p().ink);
     let icon_w = if icon.is_some() { 16.0 + if label.is_empty() { 0.0 } else { 8.0 } } else { 0.0 };
     (g.size().x + icon_w + 24.0).max(32.0)
 }
 
 /// A 32 tall key filling `rect`.
 pub fn small_key_at(ui: &mut egui::Ui, rect: Rect, id: Id, label: &str, tone: Tone, enabled: bool) -> Response {
-    key_font_at(ui, rect, id, label, None, theme::text_m(14.0), tone, enabled)
+    key_font_at(ui, rect, id, label, None, theme::text_m(13.0), tone, enabled)
 }
 
 /// A 32 tall key with an icon, filling `rect`.
 pub fn small_key_with(ui: &mut egui::Ui, rect: Rect, id: Id, label: &str, icon: Option<&str>, tone: Tone, enabled: bool) -> Response {
-    key_font_at(ui, rect, id, label, icon, theme::text_m(14.0), tone, enabled)
+    key_font_at(ui, rect, id, label, icon, theme::text_m(13.0), tone, enabled)
 }
 
 /// A key filling `rect`.
 pub fn key_at(ui: &mut egui::Ui, rect: Rect, id: Id, label: &str, icon: Option<&str>, tone: Tone, enabled: bool) -> Response {
-    key_font_at(ui, rect, id, label, icon, theme::text_m(15.0), tone, enabled)
+    key_font_at(ui, rect, id, label, icon, theme::text_m(14.0), tone, enabled)
 }
 
 /// A key filling `rect` with its label in `font`, such as mono for durations.
@@ -94,10 +93,9 @@ pub fn key_font_at(ui: &mut egui::Ui, rect: Rect, id: Id, label: &str, icon: Opt
     let resp = ui.interact(rect, id, if enabled { Sense::click() } else { Sense::hover() });
     let (fill, ink) = key_colors(ui, id, &resp, tone, enabled);
     ui.painter().rect_filled(rect, R_SM, fill);
-    let g = ui.painter().layout_no_wrap(label.to_string(), font, ink);
-    // Small keys carry a 16 icon, full keys a 20 one.
     let isz = 16.0;
     let icon_w = if icon.is_some() { isz + if label.is_empty() { 0.0 } else { 8.0 } } else { 0.0 };
+    let g = one_line(ui.painter(), label, font, ink, (rect.width() - icon_w - 8.0).max(1.0));
     let total = icon_w + g.size().x;
     let x = rect.center().x - total / 2.0;
     if let Some(name) = icon {
@@ -111,12 +109,12 @@ pub fn key_font_at(ui: &mut egui::Ui, rect: Rect, id: Id, label: &str, icon: Opt
     resp
 }
 
-/// A 44 point key with only an icon.
+/// A key with only an icon.
 pub fn icon_key(ui: &mut egui::Ui, rect: Rect, id: Id, icon: &str, size: f32, tip_text: &str, tone: Tone) -> Response {
     let resp = ui.interact(rect, id, Sense::click());
     let (fill, ink) = key_colors(ui, id, &resp, tone, true);
     ui.painter().rect_filled(rect, R_SM, fill);
-    let ink = if matches!(tone, Tone::Quiet) && !resp.hovered() { p().ink2 } else { ink };
+    let ink = if matches!(tone, Tone::Quiet) && !resp.hovered() && !matches!(icon, "bell" | "cog") { p().ink2 } else { ink };
     icons::paint(ui.painter(), icon, rect.center(), size, ink);
     focus_ring(ui, rect, &resp, R_SM);
     if resp.hovered() {
@@ -157,15 +155,15 @@ pub fn tip(ctx: &egui::Context, resp: &Response, text: &str) {
     painter.galley(rect.min + vec2(8.0, 4.0), g, c.surface);
 }
 
-/// The 48 by 24 switch in a 44 point tall hit area. Returns the response; flip on click.
+/// A compact switch with a full row hit area. Returns the response; flip on click.
 pub fn switch(ui: &mut egui::Ui, rect: Rect, id: Id, on: bool) -> Response {
     let c = p();
     let resp = ui.interact(rect, id, Sense::click());
-    let track = Rect::from_center_size(rect.center(), vec2(48.0, 24.0));
+    let track = Rect::from_center_size(rect.center(), vec2(34.0, 20.0));
     let t = ui.ctx().animate_bool_with_time(id.with("knob"), on, if reduce_motion() { 0.0 } else { COLOR_TIME });
-    ui.painter().rect_filled(track, CornerRadius::same(12), mix(c.barp, theme::accent(), t));
-    let knob = pos2(track.left() + 12.0 + 24.0 * t, track.center().y);
-    ui.painter().circle_filled(knob, 8.0, mix(c.ink2, theme::ON_ACCENT, t));
+    ui.painter().rect_filled(track, CornerRadius::same(12), mix(c.edge, theme::accent(), t));
+    let knob = pos2(track.left() + 10.0 + 14.0 * t, track.center().y);
+    ui.painter().circle_filled(knob, 7.0, theme::ON_ACCENT);
     focus_ring(ui, track, &resp, CornerRadius::same(12));
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -186,9 +184,8 @@ pub fn search_field_at(ui: &mut egui::Ui, rect: Rect, id: Id, text: &mut String,
     let focused = ui.ctx().memory(|m| m.has_focus(id));
     let painter = ui.painter().clone();
     if focused {
-        painter.rect_filled(rect, R_SM, c.barh);
-        let bar = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 2.0), rect.max);
-        painter.rect_filled(bar, CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, c.focusbar);
+        painter.rect_filled(rect, R_SM, c.bar);
+        painter.rect_stroke(rect, R_SM, Stroke::new(1.0, c.focusbar), egui::StrokeKind::Inside);
     } else {
         painter.rect_filled(rect, R_SM, c.bar);
     }
@@ -234,9 +231,8 @@ fn field_inner(
     if !enabled {
         painter.rect_filled(rect, R_SM, c.sunk);
     } else if focused {
-        painter.rect_filled(rect, R_SM, c.barh);
-        let bar = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 2.0), rect.max);
-        painter.rect_filled(bar, CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, c.focusbar);
+        painter.rect_filled(rect, R_SM, c.bar);
+        painter.rect_stroke(rect, R_SM, Stroke::new(1.0, c.focusbar), egui::StrokeKind::Inside);
     } else {
         painter.rect_filled(rect, R_SM, c.bar);
     }
@@ -267,18 +263,18 @@ fn field_inner(
     resp
 }
 
-/// A segmented choice of up to three, 32 tall in a 44 point row. Returns true when it changed.
+/// A segmented choice of up to three. Returns true when it changed.
 pub fn segmented(ui: &mut egui::Ui, id: Id, choices: &[&str], value: &mut u8) -> bool {
     let c = p();
     let widths: Vec<f32> = choices.iter().map(|s| ui.painter().layout_no_wrap(s.to_string(), theme::text(14.0), c.ink).size().x + 24.0).collect();
     let total: f32 = widths.iter().sum::<f32>() + 4.0 * (choices.len().saturating_sub(1)) as f32 + 8.0;
     let (rect, _) = ui.allocate_exact_size(vec2(total, KEY), Sense::hover());
-    let track = Rect::from_center_size(rect.center(), vec2(total, 40.0));
+    let track = Rect::from_center_size(rect.center(), vec2(total, 34.0));
     ui.painter().rect_filled(track, R_SM, c.bar);
     let mut x = track.left() + 4.0;
     let mut changed = false;
     for (i, (label, w)) in choices.iter().zip(widths).enumerate() {
-        let r = Rect::from_min_size(pos2(x, track.center().y - 16.0), vec2(w, 32.0));
+        let r = Rect::from_min_size(pos2(x, track.center().y - 14.0), vec2(w, 28.0));
         let hit = Rect::from_min_max(pos2(r.left(), rect.top()), pos2(r.right(), rect.bottom()));
         let rid = id.with(i);
         let resp = ui.interact(hit, rid, Sense::click());
@@ -292,7 +288,7 @@ pub fn segmented(ui: &mut egui::Ui, id: Id, choices: &[&str], value: &mut u8) ->
             mix(Color32::TRANSPARENT, c.barh, t)
         };
         ui.painter().rect_filled(r, R_SM, fill);
-        let font = if chosen { theme::text_m(14.0) } else { theme::text(14.0) };
+        let font = if chosen { theme::text_m(13.0) } else { theme::text(14.0) };
         ui.painter().text(r.center(), Align2::CENTER_CENTER, *label, font, if chosen { theme::accent_text() } else { c.ink2 });
         focus_ring(ui, r, &resp, R_SM);
         if resp.hovered() {
@@ -313,7 +309,7 @@ pub fn dropdown(ui: &mut egui::Ui, id: Id, choices: &[&str], value: &mut u8) -> 
     let c = p();
     let current = choices.get(*value as usize).copied().unwrap_or_default();
     let label_w = choices.iter().map(|s| ui.painter().layout_no_wrap(s.to_string(), theme::text(14.0), c.ink).size().x).fold(0.0, f32::max);
-    let w = (label_w + 16.0 + 8.0 + 16.0 + 8.0).max(128.0);
+    let w = (label_w + 48.0).max(128.0).min(ui.available_width().max(48.0));
     let (rect, _) = ui.allocate_exact_size(vec2(w, KEY), Sense::hover());
     let key_rect = Rect::from_center_size(rect.center(), vec2(w, 32.0));
     let resp = ui.interact(rect, id, Sense::click());
@@ -328,7 +324,8 @@ pub fn dropdown(ui: &mut egui::Ui, id: Id, choices: &[&str], value: &mut u8) -> 
         mix(c.bar, c.barh, t)
     };
     ui.painter().rect_filled(key_rect, R_SM, fill);
-    ui.painter().text(pos2(key_rect.left() + 16.0, key_rect.center().y), Align2::LEFT_CENTER, current, theme::text(14.0), c.ink);
+    let g = one_line(ui.painter(), current, theme::text(13.0), c.ink, w - 40.0);
+    ui.painter().galley(pos2(key_rect.left() + 12.0, key_rect.center().y - g.size().y / 2.0), g, c.ink);
     icons::paint(ui.painter(), "caret", pos2(key_rect.right() - 16.0, key_rect.center().y), 16.0, c.ink2);
     focus_ring(ui, key_rect, &resp, R_SM);
     if resp.hovered() {

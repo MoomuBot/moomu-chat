@@ -7,6 +7,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::time::Duration;
+use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
@@ -116,6 +117,7 @@ pub struct Me {
 pub enum MeError {
     /// Moomu no longer takes this token.
     SignedOut,
+    NoChannel,
     Other(String),
 }
 
@@ -131,7 +133,7 @@ pub async fn me(http: &reqwest::Client, base: &str, token: &str) -> Result<Me, M
     let ch = &v["channels"][0];
     let key = ch["key"].as_str().unwrap_or_default().to_string();
     if key.is_empty() {
-        return Err(MeError::Other("This Moomu account has no channel yet.".into()));
+        return Err(MeError::NoChannel);
     }
     let name = ch["name"].as_str().or(ch["login"].as_str()).unwrap_or(&key).to_string();
     Ok(Me { key, name })
@@ -183,11 +185,13 @@ pub struct Broker {
     key: String,
     /// Told `(platform, url, message)` when Moomu needs the streamer in the browser once.
     needs: NeedsHook,
+    /// A refusal on any token refresh also ends this account's live session.
+    pub revoked: CancellationToken,
 }
 
 impl Broker {
     pub fn new(base: &str, token: String, key: String, needs: NeedsHook) -> Result<Self, String> {
-        Ok(Self { http: http_client()?, base: base.to_string(), token, key, needs })
+        Ok(Self { http: http_client()?, base: base.to_string(), token, key, needs, revoked: CancellationToken::new() })
     }
 
     /// A working access token for `platform` (`twitch` or `kick`). `fresh` says the last one
@@ -214,7 +218,10 @@ impl Broker {
                 }
                 Ok(lent)
             }
-            401 | 403 => Err(LendError::SignedOut),
+            401 | 403 => {
+                self.revoked.cancel();
+                Err(LendError::SignedOut)
+            }
             409 => {
                 let (url, message, code) = (text("url"), text("message"), text("error"));
                 // A platform the channel never linked, or switched off, is a choice, not a step
@@ -236,22 +243,27 @@ impl Broker {
 pub enum Feed {
     Live,
     Reconnecting,
-    SignedOut,
+    Gap,
+    Event(Value),
 }
 
-/// Moomu's live feed for `key` until `cancel` fires: every event, as Moomu sends it, goes to
-/// `on_event`. Reconnects on its own and asks for what it missed in between.
-pub async fn run_feed(base: String, token: String, key: String, on_event: impl Fn(Value), on_state: impl Fn(Feed), cancel: CancellationToken) {
+/// A single bounded queue keeps chat and link changes in their original order.
+pub async fn run_feed(broker: &Broker, tx: mpsc::Sender<Feed>, cancel: CancellationToken) {
     let mut last_seq: Option<u64> = None;
     let mut backoff = Duration::from_secs(1);
     loop {
         let r = tokio::select! {
             _ = cancel.cancelled() => return,
-            r = session(&base, &token, &key, &mut last_seq, &on_event, &on_state, &mut backoff) => r,
+            _ = tx.closed() => return,
+            r = session(broker, &mut last_seq, &tx, &mut backoff) => r,
         };
         match r {
-            Err(Some(401 | 403)) => return on_state(Feed::SignedOut),
-            Err(_) | Ok(()) => on_state(Feed::Reconnecting),
+            Err(Some(401 | 403)) => return broker.revoked.cancel(),
+            Err(_) | Ok(()) => {
+                if tx.send(Feed::Reconnecting).await.is_err() {
+                    return;
+                }
+            }
         }
         tokio::select! {
             _ = cancel.cancelled() => return,
@@ -261,22 +273,69 @@ pub async fn run_feed(base: String, token: String, key: String, on_event: impl F
     }
 }
 
+/// Both the socket and GET events return the same flattened StoredEvent. Only Kick
+/// lines need the UI, but the cursor counts all providers, including ignored events.
+async fn deliver(frame: Value, last: &mut Option<u64>, tx: &mpsc::Sender<Feed>) -> Result<(), Option<u16>> {
+    let seq = frame["seq"].as_u64().ok_or(None)?;
+    if last.is_some_and(|s| s >= seq) {
+        return Ok(());
+    }
+    if kick_chat(&frame).is_some() {
+        tx.send(Feed::Event(frame)).await.map_err(|_| None)?;
+    }
+    *last = Some(seq);
+    Ok(())
+}
+
+/// A truncated replay contains the oldest missed events. Page through the remainder
+/// up to the ready frame's head. Newer messages stay buffered on the socket. If a
+/// request fails, the next hello resumes at the last event actually delivered.
+async fn catch_up(broker: &Broker, key_enc: &str, last: &mut Option<u64>, head: u64, tx: &mpsc::Sender<Feed>) -> Result<(), Option<u16>> {
+    let mut gap = false;
+    while let Some(after) = last.filter(|s| *s < head) {
+        let resp = broker
+            .http
+            .get(format!("{}/v1/channels/{key_enc}/events", broker.base))
+            .query(&[("after", after), ("limit", (head - after).min(250))])
+            .bearer_auth(&broker.token)
+            .send()
+            .await
+            .map_err(|_| None)?;
+        if !resp.status().is_success() {
+            return Err(Some(resp.status().as_u16()));
+        }
+        let page: Vec<Value> = resp.json().await.map_err(|_| None)?;
+        for frame in page {
+            let seq = frame["seq"].as_u64().ok_or(None)?;
+            if seq > head {
+                break;
+            }
+            if seq > last.unwrap_or(0).saturating_add(1) {
+                gap = true;
+            }
+            deliver(frame, last, tx).await?;
+        }
+        if *last == Some(after) {
+            // The server no longer retains that part of the log.
+            gap = true;
+            break;
+        }
+    }
+    if gap {
+        tx.send(Feed::Gap).await.map_err(|_| None)?;
+    }
+    Ok(())
+}
+
 /// One connection. `Err(Some(status))` for an HTTP refusal, `Err(None)` for anything else.
-async fn session(
-    base: &str,
-    token: &str,
-    key: &str,
-    last_seq: &mut Option<u64>,
-    on_event: &impl Fn(Value),
-    on_state: &impl Fn(Feed),
-    backoff: &mut Duration,
-) -> Result<(), Option<u16>> {
+async fn session(broker: &Broker, last_seq: &mut Option<u64>, tx: &mpsc::Sender<Feed>, backoff: &mut Duration) -> Result<(), Option<u16>> {
+    let Broker { base, token, key, .. } = broker;
     let key_enc: String =
         key.bytes().map(|b| if b.is_ascii_alphanumeric() || b == b'_' || b == b'-' { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
     let url = format!("{}/v1/channels/{key_enc}/ws", base.replacen("http", "ws", 1));
     let mut req = url.into_client_request().map_err(|_| None)?;
     req.headers_mut().insert("Authorization", format!("Bearer {token}").parse().map_err(|_| None)?);
-    let (ws, _) = match tokio_tungstenite::connect_async(req).await {
+    let (ws, _) = match tokio::time::timeout(QUIET_LIMIT, tokio_tungstenite::connect_async(req)).await.map_err(|_| None)? {
         Ok(x) => x,
         Err(tokio_tungstenite::tungstenite::Error::Http(r)) => return Err(Some(r.status().as_u16())),
         Err(e) => {
@@ -311,20 +370,18 @@ async fn session(
                 let Ok(frame) = serde_json::from_str::<Value>(&text) else { continue };
                 match frame["type"].as_str() {
                     Some("ready") => {
-                        *backoff = Duration::from_secs(1);
                         if let Some(h) = frame["headSeq"].as_u64() {
+                            if frame["replayTruncated"].as_bool() == Some(true) {
+                                catch_up(broker, &key_enc, last_seq, h, tx).await?;
+                            }
                             *last_seq = Some(last_seq.unwrap_or(0).max(h));
                         }
-                        on_state(Feed::Live);
+                        *backoff = Duration::from_secs(1);
+                        tx.send(Feed::Live).await.map_err(|_| None)?;
                     }
-                    Some("event") => {
-                        if let Some(s) = frame["seq"].as_u64() {
-                            *last_seq = Some(last_seq.unwrap_or(0).max(s));
-                        }
-                        on_event(frame);
-                    }
+                    Some("event") => deliver(frame, last_seq, tx).await?,
                     // A platform was linked or unlinked on moomu.live.
-                    Some("platforms") => on_event(frame),
+                    Some("platforms") => tx.send(Feed::Event(frame)).await.map_err(|_| None)?,
                     _ => {}
                 }
             }
@@ -339,7 +396,7 @@ pub fn kick_chat(ev: &Value) -> Option<(&str, &Value)> {
         return None;
     }
     let kind = ev["rawType"].as_str()?.strip_prefix("kick.")?;
-    (kind == "chat.message.sent").then_some((kind, &ev["raw"]))
+    matches!(kind, "chat.message.sent" | "kicks.gifted" | "moderation.banned").then_some((kind, &ev["raw"]))
 }
 
 #[cfg(test)]
@@ -381,11 +438,48 @@ pub(crate) mod tests {
                 let mut buf = vec![0u8; 4096];
                 let n = s.read(&mut buf).await.unwrap();
                 log.lock().unwrap().push(String::from_utf8_lossy(&buf[..n]).to_string());
-                let reply = format!("HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let reply =
+                    format!("HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
                 s.write_all(reply.as_bytes()).await.unwrap();
             }
         });
         (base, seen)
+    }
+
+    #[tokio::test]
+    async fn truncated_replay_delivers_only_missed_kick_chat_in_order() {
+        let (base, seen) = canned(vec![
+            (200, r#"[{"seq":11,"platform":"kick","rawType":"kick.chat.message.sent"},{"seq":12,"platform":"youtube"}]"#),
+            (200, r#"[{"seq":13,"platform":"kick","rawType":"kick.chat.message.sent"},{"seq":14,"platform":"kick","rawType":"kick.chat.message.sent"}]"#),
+        ])
+        .await;
+        let broker = Broker::new(&base, "test".into(), "kick:4".into(), Box::new(|_, _, _| {})).unwrap();
+        let (tx, mut rx) = mpsc::channel(8);
+        let mut last = Some(10);
+        catch_up(&broker, "kick%3A4", &mut last, 13, &tx).await.unwrap();
+        assert_eq!(last, Some(13));
+        for expected in [11, 13] {
+            let Feed::Event(ev) = rx.try_recv().unwrap() else { panic!("expected chat") };
+            assert_eq!(ev["seq"], expected);
+        }
+        deliver(json!({"seq":13, "platform":"kick", "rawType":"kick.chat.message.sent"}), &mut last, &tx).await.unwrap();
+        assert!(rx.try_recv().is_err());
+        let requests = seen.lock().unwrap();
+        assert!(requests[0].contains("/events?after=10&limit=3"));
+        assert!(requests[1].contains("/events?after=12&limit=1"));
+    }
+
+    #[tokio::test]
+    async fn replay_retries_at_last_delivered_event_and_reports_expired_history() {
+        let (base, _) = canned(vec![(200, r#"[{"seq":8}]"#), (503, "{}"), (200, "[]")]).await;
+        let broker = Broker::new(&base, "test".into(), "kick:4".into(), Box::new(|_, _, _| {})).unwrap();
+        let (tx, mut rx) = mpsc::channel(4);
+        let mut last = Some(7);
+        assert_eq!(catch_up(&broker, "kick%3A4", &mut last, 10, &tx).await, Err(Some(503)));
+        assert_eq!(last, Some(8));
+        assert!(rx.try_recv().is_err());
+        catch_up(&broker, "kick%3A4", &mut last, 10, &tx).await.unwrap();
+        assert!(matches!(rx.try_recv().unwrap(), Feed::Gap));
     }
 
     #[tokio::test]
@@ -398,12 +492,15 @@ pub(crate) mod tests {
         .await;
         let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let t = told.clone();
-        let b = Broker::new(&base, "moomu_x.y".into(), "twitch:42".into(), Box::new(move |p: &str, u: &str, _: &str| t.lock().unwrap().push(format!("{p} {u}")))).unwrap();
+        let b =
+            Broker::new(&base, "moomu_x.y".into(), "twitch:42".into(), Box::new(move |p: &str, u: &str, _: &str| t.lock().unwrap().push(format!("{p} {u}"))))
+                .unwrap();
         let lent = b.lend("twitch", false).await.unwrap();
         assert_eq!((lent.access.as_str(), lent.client_id.as_str(), lent.user_id.as_str(), lent.expires_at), ("abc", "cid", "42", 99));
         assert!(matches!(b.lend("twitch", true).await, Err(LendError::Needs { .. })));
         assert_eq!(told.lock().unwrap().as_slice(), ["twitch https://moomu.live/app/reconnect?for=apps"]);
         assert!(matches!(b.lend("kick", false).await, Err(LendError::SignedOut)));
+        assert!(b.revoked.is_cancelled());
         let seen = seen.lock().unwrap();
         assert!(seen[0].starts_with("GET /v1/channels/twitch:42/platforms/twitch/token HTTP"));
         assert!(seen[0].to_lowercase().contains("authorization: bearer moomu_x.y"));

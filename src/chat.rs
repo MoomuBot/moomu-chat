@@ -51,6 +51,7 @@ pub struct Shared {
     pub redemptions: std::sync::atomic::AtomicBool,
     /// The signed-in person moderates this channel (or owns it), as Twitch last said.
     pub moderator: AtomicBool,
+    pub refresh_pin: tokio::sync::Notify,
 }
 
 impl Shared {
@@ -100,6 +101,7 @@ pub fn start(notify: Notify, client: Arc<TwitchClient>, t: Target) -> Session {
         rooms: RwLock::new(HashMap::new()),
         redemptions: AtomicBool::new(false),
         moderator: AtomicBool::new(false),
+        refresh_pin: tokio::sync::Notify::new(),
     });
     let cancel = CancellationToken::new();
     let (tx, rx) = mpsc::unbounded_channel();
@@ -107,8 +109,50 @@ pub fn start(notify: Notify, client: Arc<TwitchClient>, t: Target) -> Session {
     if shared.is_own() {
         tokio::spawn(crate::eventsub::run(notify.clone(), client.clone(), shared.clone(), tx.clone(), cancel.clone()));
     }
+    tokio::spawn(sync_pins(notify.clone(), client.clone(), shared.clone(), cancel.clone()));
     tokio::spawn(run(notify, client, shared.clone(), tx, cancel.clone()));
     Session { shared, cancel }
+}
+
+// The current pin is a channel resource, not IRC history. Start only with a
+// moderator role. Refresh immediately on local changes and slow down on failure.
+async fn sync_pins(notify: Notify, client: Arc<TwitchClient>, shared: Arc<Shared>, cancel: CancellationToken) {
+    let q = [("broadcaster_id", shared.channel_id.clone()), ("moderator_id", shared.me_id.clone())];
+    let mut last = None;
+    let mut delay = Duration::ZERO;
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => break,
+            _ = shared.refresh_pin.notified() => {},
+            _ = tokio::time::sleep(delay), if shared.can_moderate() => {},
+        }
+        let current = if shared.can_moderate() {
+            let result = tokio::select! {
+                _ = cancel.cancelled() => break,
+                result = client.helix(Method::GET, "/chat/pins", &q, None) => result,
+            };
+            match result {
+                Ok(value) if shared.can_moderate() => {
+                    delay = Duration::from_secs(30);
+                    crate::live::twitch_pin(&value, &shared.channel_id)
+                }
+                Err(error) if !error.is_unauthorized() => {
+                    delay = Duration::from_secs(120);
+                    continue;
+                }
+                _ => {
+                    delay = Duration::from_secs(600);
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        if current != last {
+            last.clone_from(&current);
+            notify(Ui::Live { channel: shared.channel_login.clone(), live: crate::live::Live::TwitchPin(current) });
+        }
+    }
 }
 
 /// Sends what chat produced to the window in batches.
@@ -323,7 +367,9 @@ async fn connect_once(notify: &Notify, client: &TwitchClient, shared: &Shared, t
                 "NOTICE" if is_auth_failure(m.text()) => return Outcome::AuthFailed,
                 "USERSTATE" => {
                     let moderator = is_moderator(&m);
-                    shared.moderator.store(moderator, Ordering::Relaxed);
+                    if shared.moderator.swap(moderator, Ordering::Relaxed) != moderator && !shared.is_own() {
+                        shared.refresh_pin.notify_one();
+                    }
                     notify(Ui::Role { channel: shared.channel_login.clone(), moderator: moderator || shared.is_own(), broadcaster: shared.is_own() });
                 }
                 "ROOMSTATE" if !joined => {
