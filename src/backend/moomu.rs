@@ -302,8 +302,9 @@ impl Backend {
                         Feed::Gap => b.note("Some older events were unavailable after reconnecting. Kick chat may have a gap.", false),
                         Feed::Event(ev) => match ev["type"].as_str() {
                             Some("profile" | "platforms") => {
-                                if ev["type"] == "platforms" && ev["linked"] == false {
-                                    if let Some(p) = ev["platform"].as_str() {
+                                if ev["type"] == "platforms" {
+                                    (b.notify)(Ui::CommandsChanged);
+                                    if let Some(p) = ev["platform"].as_str().filter(|_| ev["linked"] == false) {
                                         b.platform_changed(p, false).await;
                                     }
                                 }

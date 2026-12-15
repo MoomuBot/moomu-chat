@@ -4,6 +4,7 @@
 //! The owner uses authenticated GET /v1/channels/{key}/commands. Other rooms
 //! use the public GET /v1/public/{login}/commands response in the same format.
 
+use crate::platform::Platform;
 use serde_json::Value;
 
 /// Who may use a command. Each level includes the ones above it.
@@ -48,6 +49,9 @@ pub struct Command {
     /// counter it shows. One line.
     pub about: String,
     pub level: Level,
+    /// Legacy responses omit support data. An explicit empty list means the
+    /// bot cannot answer on any active chat.
+    platforms: Option<Vec<Platform>>,
 }
 
 /// One row of the list: the word to type, and the command it runs.
@@ -68,11 +72,19 @@ fn one_line(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+fn platforms(value: &Value) -> Option<Vec<Platform>> {
+    let entries = value["platforms"].as_array()?;
+    Some(
+        [Platform::Kick, Platform::Twitch, Platform::YouTube].into_iter().filter(|p| entries.iter().any(|entry| entry.as_str() == Some(p.service()))).collect(),
+    )
+}
+
 /// Reads Moomu's answer. Commands with no usable name are left out; counters come after the
 /// commands, as `!deaths` and the like.
 pub fn parse(v: &Value) -> Vec<Command> {
     let text = |v: &Value, k: &str| v[k].as_str().unwrap_or_default().to_string();
     let word = |s: &str| s.trim().trim_start_matches('!').to_lowercase();
+    let active = platforms(v);
     let mut out: Vec<Command> = Vec::new();
     for c in v["commands"].as_array().into_iter().flatten() {
         let name = word(&text(c, "name"));
@@ -85,7 +97,13 @@ pub fn parse(v: &Value) -> Vec<Command> {
                 aliases.push(a);
             }
         }
-        out.push(Command { name, aliases, about: one_line(&text(c, "text")), level: Level::parse(&text(c, "level")) });
+        out.push(Command {
+            name,
+            aliases,
+            about: one_line(&text(c, "text")),
+            level: Level::parse(&text(c, "level")),
+            platforms: platforms(c).or_else(|| active.clone()),
+        });
     }
     for c in v["counters"].as_array().into_iter().flatten() {
         let name = word(&text(c, "name"));
@@ -94,7 +112,13 @@ pub fn parse(v: &Value) -> Vec<Command> {
         }
         let label = one_line(&text(c, "label"));
         let label = if label.is_empty() { name.clone() } else { label };
-        out.push(Command { name, aliases: Vec::new(), about: format!("Shows the {label} counter"), level: Level::Everyone });
+        out.push(Command {
+            name,
+            aliases: Vec::new(),
+            about: format!("Shows the {label} counter"),
+            level: Level::Everyone,
+            platforms: platforms(c).or_else(|| active.clone()),
+        });
     }
     out
 }
@@ -103,10 +127,18 @@ pub fn parse(v: &Value) -> Vec<Command> {
 /// at `level` may use. A name that starts with it beats an alias that does; then the shorter
 /// word, then the alphabet. An empty query lists them all in the alphabet's order. At most
 /// [`MAX`].
-pub fn matches(list: &[Command], query: &str, level: Level) -> Vec<Match> {
+pub fn matches(list: &[Command], query: &str, level: Level, targets: &[Platform]) -> Vec<Match> {
+    if targets.is_empty() {
+        return Vec::new();
+    }
     let q = query.to_lowercase();
     let mut found: Vec<(bool, Match)> = Vec::new();
     for c in list.iter().filter(|c| c.level <= level) {
+        // A single message goes to every selected destination. A suggestion
+        // must work everywhere it will be sent, including when using an alias.
+        if c.platforms.as_ref().is_some_and(|supported| targets.iter().any(|p| !supported.contains(p))) {
+            continue;
+        }
         let hit = if c.name.starts_with(&q) {
             Some((false, c.name.clone(), None))
         } else {
@@ -207,8 +239,45 @@ mod tests {
     }
 
     #[test]
+    fn platform_support_applies_before_alias_matching_and_result_limit() {
+        use Platform::*;
+        let scoped = parse(&json!({
+            "platforms":["kick","twitch","youtube"],
+            "commands":[
+                {"name":"shout","aliases":["so"],"platforms":["twitch"]},
+                {"name":"song","platforms":["kick","youtube"]},
+                {"name":"shared","platforms":["kick","twitch","youtube"]},
+                {"name":"closed","platforms":[]},
+                {"name":"other","platforms":["future"]}
+            ],
+            "counters":[{"name":"deaths"}]
+        }));
+        let selected = |targets: &[Platform]| matches(&scoped, "", Level::Broadcaster, targets);
+        assert_eq!(words(&selected(&[Kick])), ["deaths", "shared", "song"]);
+        assert_eq!(words(&selected(&[YouTube])), ["deaths", "shared", "song"]);
+        assert_eq!(words(&selected(&[Twitch])), ["deaths", "shared", "shout"]);
+        assert_eq!(words(&selected(&[Kick, YouTube])), ["deaths", "shared", "song"]);
+        assert_eq!(words(&selected(&[Twitch, YouTube])), ["deaths", "shared"]);
+        assert!(selected(&[]).is_empty());
+        assert_eq!(words(&matches(&scoped, "so", Level::Broadcaster, &[Twitch])), ["so"]);
+        assert_eq!(words(&matches(&scoped, "so", Level::Broadcaster, &[Kick])), ["song"]);
+        let mut rows: Vec<_> = (0..MAX).map(|i| json!({"name":format!("a{i}"),"platforms":["twitch"]})).collect();
+        rows.push(json!({"name":"zed","platforms":["kick"]}));
+        assert_eq!(words(&matches(&parse(&json!({"commands":rows})), "", Level::Everyone, &[Kick])), ["zed"]);
+    }
+
+    #[test]
+    fn unscoped_commands_from_older_servers_work_on_every_chat() {
+        use Platform::*;
+        assert_eq!(words(&matches(&list(), "", Level::Everyone, &[Kick, YouTube, Twitch])), ["deaths", "lurk", "song", "sr"]);
+        let scoped = parse(&json!({"platforms":["youtube"],"commands":[{"name":"discord"}],"counters":[{"name":"deaths"}]}));
+        assert!(matches(&scoped, "", Level::Everyone, &[Kick]).is_empty());
+        assert_eq!(words(&matches(&scoped, "", Level::Everyone, &[YouTube])), ["deaths", "discord"]);
+    }
+
+    #[test]
     fn so_lists_so_then_song() {
-        let m = matches(&list(), "so", Level::Broadcaster);
+        let m = matches(&list(), "so", Level::Broadcaster, &[Platform::Twitch]);
         assert_eq!(words(&m), ["so", "song", "songrequest"]);
         // Shoutout fits by its alias too, but !so is already listed for that command.
         assert_eq!(m.iter().map(|m| m.alias_of.as_deref()).collect::<Vec<_>>(), [None, None, Some("sr")]);
@@ -216,35 +285,36 @@ mod tests {
 
     #[test]
     fn aliases_fit_too() {
-        let m = matches(&list(), "np", Level::Everyone);
+        let m = matches(&list(), "np", Level::Everyone, &[Platform::Twitch]);
         assert_eq!(words(&m), ["np"]);
         assert_eq!(m[0].alias_of.as_deref(), Some("song"));
-        let m = matches(&list(), "re", Level::Everyone);
+        let m = matches(&list(), "re", Level::Everyone, &[Platform::Twitch]);
         assert_eq!(words(&m), ["request"]);
         assert_eq!(m[0].alias_of.as_deref(), Some("sr"));
         // Names come before aliases.
-        let m = matches(&list(), "s", Level::Broadcaster);
+        let m = matches(&list(), "s", Level::Broadcaster, &[Platform::Twitch]);
         assert_eq!(words(&m), ["so", "sr", "song", "settitle"]);
     }
 
     #[test]
     fn hides_what_you_may_not_use() {
-        assert_eq!(words(&matches(&list(), "s", Level::Everyone)), ["sr", "song"]);
-        assert_eq!(words(&matches(&list(), "s", Level::Moderator)), ["so", "sr", "song"]);
+        assert_eq!(words(&matches(&list(), "s", Level::Everyone, &[Platform::Twitch])), ["sr", "song"]);
+        assert_eq!(words(&matches(&list(), "s", Level::Moderator, &[Platform::Twitch])), ["so", "sr", "song"]);
     }
 
     #[test]
     fn typed_word_first_then_short() {
-        assert_eq!(words(&matches(&list(), "", Level::Everyone)), ["deaths", "lurk", "song", "sr"]);
-        assert_eq!(words(&matches(&list(), "SONG", Level::Everyone)), ["song", "songrequest"]);
-        assert!(matches(&list(), "zzz", Level::Broadcaster).is_empty());
-        assert!(matches(&[], "", Level::Broadcaster).is_empty());
+        assert_eq!(words(&matches(&list(), "", Level::Everyone, &[Platform::Twitch])), ["deaths", "lurk", "song", "sr"]);
+        assert_eq!(words(&matches(&list(), "SONG", Level::Everyone, &[Platform::Twitch])), ["song", "songrequest"]);
+        assert!(matches(&list(), "zzz", Level::Broadcaster, &[Platform::Twitch]).is_empty());
+        assert!(matches(&[], "", Level::Broadcaster, &[Platform::Twitch]).is_empty());
     }
 
     #[test]
     fn at_most_eight() {
-        let many: Vec<Command> = (0..20).map(|i| Command { name: format!("c{i:02}"), aliases: vec![], about: String::new(), level: Level::Everyone }).collect();
-        assert_eq!(matches(&many, "c", Level::Everyone).len(), MAX);
+        let many: Vec<Command> =
+            (0..20).map(|i| Command { name: format!("c{i:02}"), aliases: vec![], about: String::new(), level: Level::Everyone, platforms: None }).collect();
+        assert_eq!(matches(&many, "c", Level::Everyone, &[Platform::Twitch]).len(), MAX);
     }
 
     #[tokio::test]

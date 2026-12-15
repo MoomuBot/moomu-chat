@@ -88,8 +88,8 @@ pub struct Suggest {
     /// Where the ":" or "!" is, in chars, and what follows it.
     start: usize,
     query: String,
-    /// The list is chat bot commands, not emotes.
-    commands: bool,
+    /// Changing the recipient or role updates an open list, even without typing.
+    command_context: Option<(Level, Vec<Platform>)>,
     items: Vec<Pick>,
     /// Includes empty searches so a miss is only computed once per word.
     searched: bool,
@@ -119,7 +119,7 @@ impl Suggest {
 
     /// The row Enter would take is exactly the command typed, so Enter sends it.
     fn typed_exactly(&self) -> bool {
-        self.commands && matches!(self.items.get(self.i), Some(Pick::Command(m)) if m.word.eq_ignore_ascii_case(&self.query))
+        self.command_context.is_some() && matches!(self.items.get(self.i), Some(Pick::Command(m)) if m.word.eq_ignore_ascii_case(&self.query))
     }
 }
 
@@ -697,6 +697,14 @@ impl App {
         let focused = ctx.memory(|m| m.has_focus(id));
         self.normalize_composer(&ctx, id);
 
+        // A feed update can arrive on the same frame as Tab. Never accept a
+        // stale suggestion before this frame's text edit updates the list.
+        if self.suggest.command_context.as_ref().is_some_and(|(level, selected)| {
+            self.suggest.from != self.bot_commands.version || *level != self.command_level() || *selected != self.recipients(&targets)
+        }) {
+            self.suggest = Suggest::default();
+        }
+
         // Keys the text field would otherwise take. With the list open, the arrows move
         // through it, Tab and Enter take the one shown, Esc closes it. Otherwise Tab completes
         // and Up and Down walk history.
@@ -1035,26 +1043,30 @@ impl App {
         }
         self.suggest.closed_at = None;
         let from = if command { self.bot_commands.version } else { 0 };
-        let same = self.suggest.start == start && self.suggest.commands == command && self.suggest.query == query && self.suggest.from == from;
+        let command_context = command.then(|| (self.command_level(), self.recipients(&self.send_targets_for(self.room()))));
+        let same = self.suggest.start == start && self.suggest.command_context == command_context && self.suggest.query == query && self.suggest.from == from;
         if same && self.suggest.searched {
             return;
         }
         let keep = self.suggest.items.get(self.suggest.i).map(Pick::insert);
-        self.suggest.items = if command { self.command_suggestions(&query) } else { self.suggestions(&query) };
+        self.suggest.items = match &command_context {
+            Some((level, targets)) => self.command_suggestions(&query, *level, targets),
+            None => self.suggestions(&query),
+        };
         self.suggest.i = keep.and_then(|k| self.suggest.items.iter().position(|c| c.insert() == k)).unwrap_or(0);
         self.suggest.start = start;
-        self.suggest.commands = command;
+        self.suggest.command_context = command_context;
         self.suggest.query = query;
         self.suggest.from = from;
         self.suggest.searched = true;
     }
 
     /// The open chat's bot commands that start with `query`, by name or alias.
-    fn command_suggestions(&self, query: &str) -> Vec<Pick> {
+    fn command_suggestions(&self, query: &str, level: Level, targets: &[Platform]) -> Vec<Pick> {
         let Some(list) = self.commands_login().and_then(|l| self.bot_commands.get(&l)) else {
             return Vec::new();
         };
-        commands::matches(&list, query, self.command_level()).into_iter().map(Pick::Command).collect()
+        commands::matches(&list, query, level, targets).into_iter().map(Pick::Command).collect()
     }
 
     /// Emotes whose name starts with `query` come first, then ones that only hold it, then emoji
@@ -1658,6 +1670,47 @@ impl App {
 mod tests {
     use super::*;
     use Platform::*;
+
+    #[test]
+    fn changing_destinations_and_replies_refilters_an_open_command_list() {
+        // Keep network tasks parked while running the editor's real suggestion cache.
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = App::new(&cc, rt.handle().clone());
+        app.workspace = Some(crate::moomu::Me { key: "kick:42".into(), name: "Maple".into(), handle: None });
+        let mut room = Room::new("kick:maple".into());
+        room.broadcaster = true;
+        app.rooms.push(room);
+        let list = commands::parse(&serde_json::json!({"commands":[
+            {"name":"clip","platforms":["twitch"]},
+            {"name":"music","platforms":["youtube","kick"]},
+            {"name":"rules"}
+        ]}));
+        app.bot_commands.by_login.insert("owner:kick:42".into(), Known { list: Arc::new(list), asked: Instant::now(), waiting: None });
+        app.composer = "!".into();
+        let id = Id::unique("commands-editor");
+        let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let ctx = ui.ctx();
+            ctx.memory_mut(|m| m.request_focus(id));
+            set_cursor_end(ctx, id, &app.composer);
+            let rows = |app: &mut App| {
+                app.update_suggestions(ctx, id, false);
+                app.suggest.items.iter().map(Pick::insert).collect::<Vec<_>>()
+            };
+            app.send_pick = Some(vec![Twitch]);
+            assert_eq!(rows(&mut app), ["!clip", "!rules"]);
+            app.send_pick = Some(vec![Kick]);
+            assert_eq!(rows(&mut app), ["!music", "!rules"]);
+            app.typed_targets = Some(vec![Twitch, Kick, YouTube]);
+            assert_eq!(rows(&mut app), ["!rules"]);
+            app.reply = Some(("yt:message".into(), "viewer".into()));
+            assert_eq!(rows(&mut app), ["!music", "!rules"]);
+            app.bot_commands.invalidate_owner();
+            assert!(rows(&mut app).is_empty());
+        });
+        frame.textures_delta.clear();
+    }
 
     #[test]
     fn explicit_selection_never_falls_back_after_a_disconnect() {
