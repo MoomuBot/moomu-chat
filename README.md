@@ -2,6 +2,12 @@
 
 [Moomu Chat](https://github.com/MoomuBot/moomu-chat/releases/latest) puts Twitch, Kick and YouTube in one native desktop window. Sign in with Moomu, then manage connected channels in Settings → Accounts. A channel can have its own tab, or you can read your own chats together.
 
+## Your channel and Control
+
+Chat uses a channel you own. If you also manage someone else's channel, their sign-ins stay private. In **Settings → Accounts**, check which accounts are live, reconnect an expired sign-in, or open the matching channel on moomu.live to edit commands, timers and moderation. Changes to your commands refresh the `!` suggestions across your own chats.
+
+If Chat is using Control's sign-in, changing accounts or signing out in Control ends that Chat session. Signing out in Chat leaves Control signed in. You can also sign in to Chat separately.
+
 ## Sending a message
 
 Check the destination above the message field before you send. New installations start with one destination. You can select multiple services, and a reply goes to the service the message came from. A YouTube reply uses an @mention. If only some destinations accept a message, retry sends to the ones that missed it.

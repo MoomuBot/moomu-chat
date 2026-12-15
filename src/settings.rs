@@ -120,6 +120,8 @@ pub struct Settings {
     pub channels: Option<Vec<String>>,
     /// The tab that was open last.
     pub active_channel: String,
+    /// Stable owner key last used with Moomu. Memberships never become sending accounts.
+    pub owner_channel: String,
     /// A dot on tabs with messages you haven't seen.
     pub unread_dots: bool,
     // Platforms
@@ -137,6 +139,7 @@ impl Default for Settings {
         Self {
             channels: None,
             active_channel: String::new(),
+            owner_channel: String::new(),
             unread_dots: true,
             merge_own: true,
             send_everywhere: false,

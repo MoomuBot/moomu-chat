@@ -1,7 +1,8 @@
 //! A channel's chat bot commands, for the message box: typing `!so` lists `!so`, `!song` and
 //! the rest that start that way. The list is Moomu's public one, the same the channel's
 //! commands page shows, so it needs no sign-in and works in any channel that runs Moomu's bot.
-//! API: `GET /v1/public/{login}/commands` in MoomuBot/moomu-app.
+//! The owner uses authenticated GET /v1/channels/{key}/commands. Other rooms
+//! use the public GET /v1/public/{login}/commands response in the same format.
 
 use serde_json::Value;
 

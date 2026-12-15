@@ -3,6 +3,7 @@
 
 use super::widgets::{self, Tone};
 use super::*;
+use crate::moomu::Page;
 use crate::platform::Platform;
 use crate::settings::{Pattern, Settings};
 
@@ -671,6 +672,7 @@ enum WinAsk {
     MoomuIn,
     MoomuCancel,
     MoomuOut,
+    Dashboard(Page),
 }
 
 /// One account in a settings panel, 56 tall as in Moomu Control: a 32 tile, the account's name,
@@ -736,6 +738,15 @@ impl AccountRow<'_> {
 }
 
 impl App {
+    pub(super) fn open_dashboard(&mut self, ctx: &egui::Context, page: Page) {
+        let Some(url) = self.workspace.as_ref().and_then(|owner| page.url(&owner.key)) else {
+            return self.report(ctx, "Sign in with the channel owner to open Moomu.", true);
+        };
+        if open::that_detached(url).is_err() {
+            self.report(ctx, "Couldn’t open your browser. Visit moomu.live to manage this channel.", true);
+        }
+    }
+
     /// How your platforms share your own tab.
     fn platforms(&self, ui: &mut egui::Ui, s: &mut Settings, q: &str, asks: &mut Vec<WinAsk>) {
         let mut g = Group::new("Platforms", q);
@@ -771,13 +782,22 @@ impl App {
                 ("Signing in to Moomu".into(), format!("Approve {code} on the page that opened"), false, ("Cancel", Tone::Plain, WinAsk::MoomuCancel))
             }
             MoomuState::On { name, control, live } => (
-                format!("Signed in as {name}"),
-                if !*live {
-                    "Moomu, connecting".into()
-                } else if *control {
-                    "Moomu, with Moomu Control's sign-in".into()
-                } else {
-                    "Moomu".into()
+                self.workspace.as_ref().map(|w| w.name.clone()).unwrap_or_else(|| name.clone()),
+                {
+                    let mut labels = Vec::new();
+                    if let Some(handle) = self.workspace.as_ref().and_then(|w| w.handle.as_ref()) {
+                        labels.push(format!("@{}", handle.trim_start_matches('@')));
+                    }
+                    if *control {
+                        labels.push("Signed in via Control".into());
+                    }
+                    if !*live {
+                        labels.push("Connecting to Moomu".into());
+                    }
+                    if labels.is_empty() {
+                        labels.push("Moomu".into());
+                    }
+                    labels.join(" · ")
                 },
                 false,
                 ("Sign out", Tone::QuietDanger, WinAsk::MoomuOut),
@@ -790,11 +810,48 @@ impl App {
         }
         // Kick, Twitch and YouTube in the same order as everywhere else; none of them comes first.
         for plat in [Platform::Kick, Platform::Twitch, Platform::YouTube] {
+            let check = self.checks.as_ref().and_then(|snapshot| snapshot.get(plat));
+            let acc = self.accounts.get(&plat).cloned().unwrap_or_default();
+            let waiting = acc.state == AccountState::Waiting;
+            let connected =
+                if plat == Platform::Twitch { self.me.as_ref().is_some_and(|me| !me.login.is_empty()) } else { matches!(acc.state, AccountState::On { .. }) };
+            let local_error = plat == Platform::Twitch && self.problem.is_some();
+            if let Some(current) = check.filter(|_| !waiting) {
+                let label = plat.name();
+                let title = if current.name.is_empty() { label.into() } else { current.name.clone() };
+                let row = if current.off() {
+                    Some((format!("{label} · Off in Connections"), false, Some(("Manage", Page::Connections))))
+                } else if current.needs_link() {
+                    Some((format!("{label} · Access expired"), true, Some(("Reconnect", Page::Connection(plat)))))
+                } else if current.state != "connected" && !local_error {
+                    let detail = if let Some(at) = current.retry_at.and_then(chrono::DateTime::from_timestamp_millis) {
+                        format!("Retry after {}", at.with_timezone(&chrono::Local).format("%H:%M"))
+                    } else {
+                        current.detail.clone()
+                    };
+                    Some((format!("{label} · {detail}"), false, Some(("Review", Page::Connection(plat)))))
+                } else if !local_error && connected {
+                    let state = if current.live { "Live now" } else { "Connected" };
+                    Some((format!("{label} · {state}"), false, None))
+                } else if !local_error && !matches!(acc.state, AccountState::Failed(_)) {
+                    Some((format!("{label} · Connecting"), false, None))
+                } else {
+                    None
+                };
+                if let Some((status, alert, action)) = row {
+                    let key = action.map(|(label, _)| (label, Tone::Plain, true));
+                    if (AccountRow { tile: Tile::Mark(plat.mark()), title, status, alert, key }).show(ui, &mut g, Id::unique(("acc-plat", label))) {
+                        if let Some((_, page)) = action {
+                            asks.push(WinAsk::Dashboard(page));
+                        }
+                    }
+                    continue;
+                }
+            }
             if plat == Platform::Twitch {
                 self.twitch_row(ui, &mut g, moomu_on, asks);
                 continue;
             }
-            let acc = self.accounts.get(&plat).cloned().unwrap_or_default();
             let pname = plat.name();
             let (title, status, alert, key): (String, String, bool, Option<RowKey>) = match &acc.state {
                 AccountState::Off => (pname.into(), "Not linked".into(), false, Some(("Link", Tone::Plain, moomu_on, WinAsk::PlatformIn(plat)))),
@@ -820,6 +877,26 @@ impl App {
             note(ui, if moomu_on { "Signing out of Chat leaves Moomu Control signed in." } else { "Sign in to Moomu to link streaming accounts." });
         }
         self.platforms(ui, s, q, asks);
+        if self.workspace.is_some() {
+            let mut g = Group::new("On moomu.live", q);
+            for (title, page) in [
+                ("Connections", Page::Connections),
+                ("Stream check", Page::Checks),
+                ("Chat commands and timers", Page::Commands),
+                ("Moderation", Page::Moderation),
+                ("Connected apps", Page::Apps),
+            ] {
+                g.row(ui, title, None, |ui| {
+                    let w = widgets::small_key_width(ui, "Open");
+                    let (r, _) = ui.allocate_exact_size(vec2(w, KEY), Sense::hover());
+                    let r = Rect::from_center_size(r.center(), vec2(w, 32.0));
+                    if widgets::small_key_at(ui, r, Id::unique(("dashboard", title)), "Open", Tone::Plain, true).clicked() {
+                        asks.push(WinAsk::Dashboard(page));
+                    }
+                });
+            }
+            g.end(ui);
+        }
     }
 
     /// Twitch's row: kept by Moomu, signed in here, or linked on Moomu like the others.
@@ -831,12 +908,12 @@ impl App {
         let (status, alert, key): (&str, bool, Option<(&str, Tone, WinAsk)>) = match (&self.me, &self.problem, self.retrying) {
             (None, ..) if moomu_on => ("Waiting for Moomu", false, None),
             (None, ..) => ("Not linked", false, None),
-            _ if unlinked => ("Not linked", false, moomu_on.then_some(("Link", Tone::Plain, WinAsk::TwitchLink))),
             (_, _, true) => ("Reconnecting", false, None),
             (_, Some((Problem::Rejected, _)), _) => ("Moomu needs you to sign in again", true, Some(("Sign in again", Tone::Primary, WinAsk::Reconnect))),
             (_, Some((Problem::Scopes, _)), _) => ("Needs more permissions", true, Some(("Sign in again", Tone::Plain, WinAsk::Reconnect))),
             (_, Some((Problem::Allow, _)), _) => ("Needs your OK on Twitch", true, Some(("Allow on Twitch", Tone::Primary, WinAsk::Allow))),
             (_, Some((Problem::Offline, _)), _) => ("Can't reach Twitch", true, None),
+            _ if unlinked => ("Not linked", false, moomu_on.then_some(("Link", Tone::Plain, WinAsk::TwitchLink))),
             _ if lent => ("Kept signed in by Moomu", false, None),
             _ => ("Signed in on this computer", false, Some(("Sign out", Tone::Quiet, WinAsk::SignOut))),
         };
@@ -1102,6 +1179,7 @@ impl App {
         }
         for a in asks {
             match a {
+                WinAsk::Dashboard(page) => self.open_dashboard(&ctx, page),
                 WinAsk::Reconnect => self.reconnect_account(),
                 WinAsk::Allow => {
                     if let Some(url) = self.allow_url.clone() {
@@ -1156,6 +1234,90 @@ impl App {
         let esc = ctx.input(|i| i.key_pressed(Key::Escape)) && ctx.memory(|m| m.focused().is_none());
         if close || esc {
             self.settings_open = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui_events::{AccountState, MoomuState};
+
+    // A current-thread runtime that is never entered keeps background sign-in,
+    // network, and updater work parked. Only the local paint pass runs here.
+    #[test]
+    fn account_rows_and_actions_fit_both_layouts() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = App::new(&cc, rt.handle().clone());
+        app.moomu = MoomuState::On { name: "Old".into(), live: true, control: true };
+        app.workspace = Some(crate::moomu::Me { key: "kick:42".into(), name: "Maple".into(), handle: Some("maple".into()) });
+        app.checks = Some(
+            serde_json::from_value(serde_json::json!({"connections":[
+                {"platform":"kick","name":"Maple K","enabled":true,"state":"connected","detail":"Linked","live":true},
+                {"platform":"twitch","name":"Maple T","enabled":false,"state":"off","detail":"Disabled"},
+                {"platform":"youtube","name":"Maple Y","enabled":true,"state":"relink","detail":"Expired"}
+            ]}))
+            .unwrap(),
+        );
+        app.accounts.entry(Platform::Kick).or_default().state = AccountState::On { name: "Maple".into(), avatar: String::new(), moomu: true };
+        for dark in [true, false] {
+            theme::apply(&ctx, dark);
+            for width in [480., 670., 800.] {
+                let bounds = Rect::from_min_size(Pos2::ZERO, vec2(width, 1400.));
+                app.settings_open = Some(Section::Account);
+                let mut frame = ctx.run_ui(egui::RawInput { screen_rect: Some(bounds), ..Default::default() }, |ui| {
+                    app.settings_ui(ui, egui::ViewportClass::Root);
+                });
+                frame.textures_delta.clear();
+                let labels: Vec<_> = frame
+                    .shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        egui::Shape::Text(t) => Some((t.galley.text(), t.visual_bounding_rect())),
+                        _ => None,
+                    })
+                    .collect();
+                let find =
+                    |needle: &str| labels.iter().find(|(text, _)| *text == needle).unwrap_or_else(|| panic!("Missing {needle} at {width}: {labels:?}")).1;
+                for label in [
+                    "Maple",
+                    "Kick · Live now",
+                    "Twitch · Off in Connections",
+                    "YouTube · Access expired",
+                    "Connected apps",
+                    "Chat commands and timers",
+                    "Moderation",
+                ] {
+                    let rect = find(label);
+                    assert!(bounds.expand(1.).contains_rect(rect), "{label} at {width} is outside: {rect:?}");
+                }
+                let manage = find("Manage");
+                let reconnect = find("Reconnect");
+                assert!((manage.center().y - find("Maple T").center().y).abs() <= 12.);
+                assert!((reconnect.center().y - find("Maple Y").center().y).abs() <= 12.);
+                assert!(find("Twitch · Off in Connections").right() < manage.left());
+                assert!(find("YouTube · Access expired").right() < reconnect.left());
+            }
+            for (width, permission) in [(300., false), (420., true)] {
+                let bounds = Rect::from_min_size(Pos2::ZERO, vec2(width, 640.));
+                app.problem = permission.then(|| (Problem::Allow, "Allow access".into()));
+                let mut frame = ctx.run_ui(egui::RawInput { screen_rect: Some(bounds), ..Default::default() }, |ui| {
+                    app.no_channels(ui, bounds);
+                });
+                frame.textures_delta.clear();
+                let key = if permission { "Allow on Twitch" } else { "Open Connections" };
+                let mut found = false;
+                for s in frame.shapes {
+                    if let egui::Shape::Text(t) = s.shape {
+                        assert!(bounds.expand(1.).contains_rect(t.visual_bounding_rect()), "{} outside {width}", t.galley.text());
+                        found |= t.galley.text() == key;
+                    }
+                }
+                assert!(found, "Missing {key} at {width}");
+            }
+            app.problem = None;
         }
     }
 }

@@ -2,9 +2,9 @@
 //! your own tab when your chats are joined there, and into your own Kick tab when it's open.
 
 use super::Backend;
-use crate::moomu::{self, Broker, Feed, LendError, MeError};
+use crate::moomu::{self, Broker, Checks, Feed, LendError, Me, MeError};
+use crate::platform::Platform;
 use crate::secrets::{self, MoomuSource};
-use crate::twitch::TwitchClient;
 use crate::ui_events::{MoomuState, Notify, Ui};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -12,16 +12,16 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-enum TwitchStart {
-    Ready(Arc<TwitchClient>),
-    Unlinked,
-    Allow(String),
-}
-
 struct Prepared {
     broker: Arc<Broker>,
-    name: String,
-    twitch: TwitchStart,
+    me: Me,
+}
+
+fn interval(seconds: u64) -> tokio::time::Interval {
+    let period = Duration::from_secs(seconds);
+    let mut poll = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+    poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    poll
 }
 
 impl Backend {
@@ -51,41 +51,38 @@ impl Backend {
         (self.notify)(Ui::Moomu(s));
     }
 
-    /// Rebuild each attempt from the saved sign-in. Never hold a broker read
-    /// lock over network IO or the write that publishes the new session.
+    /// Retry only this saved identity. A different sign-in from Control should
+    /// never change the sender while Chat is waiting for the network.
     pub(super) async fn restore_moomu(self: &Arc<Self>) {
-        if self.resume_saved().await {
-            let b = self.clone();
-            let session = self.session.read().await.clone();
-            tokio::spawn(async move {
-                b.in_session(async {
-                    if !session.is_cancelled() {
-                        b.retry_saved().await;
-                    }
-                })
-                .await;
-            });
+        match secrets::load_moomu() {
+            Ok(Some((token, source))) => {
+                if self.connect_moomu(&token, source, false).await {
+                    self.retry_saved(&token, source).await;
+                }
+            }
+            Ok(None) => {
+                self.show_sign_in(MoomuState::Off);
+            }
+            Err(e) => {
+                self.show_sign_in(MoomuState::Failed(e));
+            }
         }
     }
 
-    async fn retry_saved(self: &Arc<Self>) {
+    async fn retry_saved(self: &Arc<Self>, token: &str, source: MoomuSource) {
         let until = tokio::time::Instant::now() + Duration::from_secs(30 * 60);
         while tokio::time::Instant::now() < until {
             tokio::time::sleep(Duration::from_secs(20)).await;
-            if !self.resume_saved().await {
+            let saved = tokio::task::spawn_blocking(secrets::load_moomu).await;
+            if !matches!(saved, Ok(Ok(Some((value,current)))) if value==token && current==source) {
+                self.show_sign_in(MoomuState::Failed("Your saved sign-in changed. Sign in again to reconnect chat.".into()));
+                return;
+            }
+            if !self.connect_moomu(token, source, false).await {
                 return;
             }
         }
         self.tell_moomu(MoomuState::Failed("Couldn't reach your chats. Check your connection and try again.".into()));
-    }
-
-    /// True only for a connection failure that should be retried automatically.
-    async fn resume_saved(self: &Arc<Self>) -> bool {
-        match secrets::load_moomu() {
-            Ok(Some((token, source))) => self.connect_moomu(token, source, false).await,
-            Ok(None) => self.show_sign_in(MoomuState::Off),
-            Err(e) => self.show_sign_in(MoomuState::Failed(e)),
-        }
     }
 
     fn show_sign_in(&self, state: MoomuState) -> bool {
@@ -94,13 +91,12 @@ impl Backend {
         false
     }
 
-    async fn connect_moomu(self: &Arc<Self>, token: String, source: MoomuSource, fresh: bool) -> bool {
-        // The time limit covers both account discovery and the first Twitch
-        // request. Nothing is installed until both have an answer.
+    async fn connect_moomu(self: &Arc<Self>, token: &str, source: MoomuSource, fresh: bool) -> bool {
+        // Provider requests are deliberately outside the account discovery deadline.
         let prepare = async {
             let http = moomu::http_client().map_err(MeError::Other)?;
             let base = moomu::reachable_base(&http).await;
-            self.prepare_moomu(&http, base, &token).await
+            self.prepare_moomu(&http, base, token).await
         };
         let result = tokio::time::timeout(Duration::from_secs(12), prepare).await.unwrap_or_else(|_| Err(MeError::Other("Connection timed out".into())));
         if fresh {
@@ -111,7 +107,7 @@ impl Backend {
                 return false;
             }
             if !matches!(result, Err(MeError::SignedOut)) {
-                if let Err(e) = secrets::save_moomu(&token) {
+                if let Err(e) = secrets::save_moomu(token) {
                     return self.show_sign_in(MoomuState::Failed(e));
                 }
             }
@@ -120,13 +116,13 @@ impl Backend {
     }
 
     async fn prepare_moomu(&self, http: &reqwest::Client, base: &str, token: &str) -> Result<Prepared, MeError> {
-        let me = moomu::me(http, base, token).await?;
+        let me = moomu::me(http, base, token, &crate::settings::get().owner_channel).await?;
         let notify = self.session_notify().await;
         let broker = Arc::new(
             Broker::new(
                 base,
                 token.into(),
-                me.key,
+                me.key.clone(),
                 Box::new(move |platform: &str, url: &str, message: &str| {
                     if platform == "twitch" {
                         notify(Ui::Allow { url: url.to_string(), text: message.to_string() });
@@ -135,18 +131,48 @@ impl Backend {
             )
             .map_err(MeError::Other)?,
         );
-        let twitch = match self.lend_twitch(&broker).await {
-            Ok(c) => TwitchStart::Ready(c),
-            Err(LendError::Needs { code, .. }) if code == "platform_off" || code == "not_linked" => TwitchStart::Unlinked,
-            Err(LendError::Needs { url, .. }) => TwitchStart::Allow(url),
-            Err(LendError::SignedOut) => return Err(MeError::SignedOut),
-            Err(LendError::Other(e)) => return Err(MeError::Other(e)),
+        Ok(Prepared { broker, me })
+    }
+
+    pub async fn own_commands(&self, key: &str) -> Result<Vec<crate::commands::Command>, String> {
+        let broker = self.broker.read().await.clone().filter(|b| b.key() == key).ok_or("Channel changed")?;
+        broker.commands().await
+    }
+
+    async fn initial_connections(&self, broker: &Arc<Broker>, checks: Option<&Checks>) {
+        let twitch = async {
+            if !Checks::should_try(checks, Platform::Twitch) {
+                return None;
+            }
+            match tokio::time::timeout(Duration::from_secs(4), self.lend_twitch(broker)).await {
+                Ok(Ok(c)) => Some(c),
+                Ok(Err(LendError::Needs { .. } | LendError::SignedOut)) => None,
+                result => {
+                    if let Ok(Err(e)) = result {
+                        log::info!("Twitch sign-in: {e}");
+                    }
+                    (self.notify)(Ui::Problem {
+                        kind: crate::ui_events::Problem::Offline,
+                        text: "Couldn’t reach Twitch. Chat will retry automatically.".into(),
+                    });
+                    None
+                }
+            }
         };
-        Ok(Prepared { broker, name: me.name, twitch })
+        let (twitch, (), ()) = tokio::join!(twitch, self.initial_platform(Platform::Kick, checks), self.initial_platform(Platform::YouTube, checks));
+        if broker.revoked.is_cancelled() {
+            return;
+        }
+        if let Some(client) = twitch {
+            *self.twitch.write().await = Some(client);
+            self.start_chat().await;
+        } else {
+            self.set_platform_home().await;
+        }
     }
 
     async fn finish_moomu(self: &Arc<Self>, result: Result<Prepared, MeError>, source: MoomuSource, fresh: bool) -> bool {
-        let Prepared { broker, name, twitch } = match result {
+        let Prepared { broker, me } = match result {
             Ok(ready) => ready,
             Err(MeError::SignedOut) => {
                 if source == MoomuSource::Chat && !fresh {
@@ -156,45 +182,103 @@ impl Backend {
                 }
                 return self.show_sign_in(MoomuState::Failed("Your Moomu session ended. Sign in again.".into()));
             }
-            Err(MeError::NoChannel) => return self.show_sign_in(MoomuState::Failed("This Moomu account has no channel yet.".into())),
+            Err(MeError::NoChannel) => return self.show_sign_in(MoomuState::Failed("Chat needs a channel you own. Sign in with its owner account.".into())),
             Err(MeError::Other(e)) => {
                 log::warn!("connecting chats: {e}");
                 self.show_sign_in(MoomuState::Failed("Couldn't connect your chats. Retrying in the background.".into()));
                 return true;
             }
         };
-        self.start_feed(broker, name, source).await;
-        match twitch {
-            TwitchStart::Ready(c) => {
-                *self.twitch.write().await = Some(c);
-                self.start_chat().await;
-                self.lend_platforms().await;
+        *self.broker.write().await = Some(Arc::clone(&broker));
+        let checks = match broker.checks().await {
+            Ok(checks) => Some(checks),
+            Err(MeError::Other(e)) => {
+                log::warn!("Checking channels: {e}");
+                None
             }
-            TwitchStart::Unlinked => self.start_without_twitch().await,
-            TwitchStart::Allow(url) => {
-                (self.notify)(Ui::SignedOut { allow: Some(url) });
-                if fresh {
-                    self.wait_for_allow().await;
+            Err(e) => {
+                self.broker.write().await.take();
+                if matches!(e, MeError::SignedOut) && source == MoomuSource::Chat {
+                    if let Err(e) = secrets::clear_moomu() {
+                        self.note(e, true);
+                    }
                 }
+                return self.show_sign_in(MoomuState::Failed("Channel access ended. Sign in with the owner account.".into()));
             }
+        };
+        (self.notify)(Ui::Workspace(me.clone()));
+        if let Some(current) = &checks {
+            (self.notify)(Ui::Checks(current.clone()));
         }
+        self.tell_moomu(MoomuState::On { name: me.name.clone(), control: source == MoomuSource::Control, live: false });
+        self.initial_connections(&broker, checks.as_ref()).await;
+        self.start_feed(broker, me, checks, source).await;
         false
     }
 
-    async fn start_feed(self: &Arc<Self>, broker: Arc<Broker>, name: String, source: MoomuSource) {
-        *self.broker.write().await = Some(Arc::clone(&broker));
+    /// Only the original borrowed credential may keep this session alive. An
+    /// account switch in Control requires an explicit sign-in here.
+    async fn watch_control(broker: &Broker) {
+        let mut timer = interval(10);
+        loop {
+            let saved = tokio::task::spawn_blocking(secrets::load_moomu).await;
+            if !matches!(saved, Ok(Ok(Some((token,MoomuSource::Control)))) if broker.uses(&token)) {
+                return;
+            }
+            timer.tick().await;
+        }
+    }
+
+    /// Network requests run apart from feed delivery so a slow provider cannot
+    /// hold Kick messages, moderation or command updates behind an HTTP request.
+    async fn monitor(&self, broker: &Broker, mut last: Option<Checks>, mut updates: mpsc::Receiver<()>) {
+        let mut poll = interval(45);
+        let mut refresh_profile = tokio::time::Instant::now() + Duration::from_secs(300);
+        loop {
+            let refresh = tokio::select! {
+                Some(())=updates.recv()=>true,
+                _=poll.tick()=>tokio::time::Instant::now()>=refresh_profile
+            };
+            if refresh {
+                match broker.identity().await {
+                    Ok(me) => {
+                        (self.notify)(Ui::Workspace(me));
+                        refresh_profile = tokio::time::Instant::now() + Duration::from_secs(300);
+                    }
+                    Err(MeError::SignedOut) => return broker.revoked.cancel(),
+                    Err(MeError::NoChannel) => return,
+                    Err(MeError::Other(e)) => log::info!("Checking channel owner: {e}"),
+                }
+            }
+            match broker.checks().await {
+                Ok(checks) => {
+                    if last.as_ref() != Some(&checks) {
+                        (self.notify)(Ui::Checks(checks.clone()));
+                    }
+                    self.reconcile(last.as_ref(), &checks).await;
+                    last = Some(checks);
+                }
+                Err(MeError::SignedOut) => return broker.revoked.cancel(),
+                Err(MeError::NoChannel) => return,
+                Err(MeError::Other(e)) => log::info!("Checking connections: {e}"),
+            }
+        }
+    }
+
+    async fn start_feed(self: &Arc<Self>, broker: Arc<Broker>, me: Me, checks: Option<Checks>, source: MoomuSource) {
+        let name = me.name;
         let cancel = CancellationToken::new();
         if let Some(old) = self.moomu_feed.lock().await.replace(cancel.clone()) {
             old.cancel();
         }
         let control = source == MoomuSource::Control;
-        self.tell_moomu(MoomuState::On { name: name.clone(), control, live: false });
         let (tx, mut rx) = mpsc::channel(128);
         let (client, stop) = (broker.clone(), cancel.clone());
         tokio::spawn(async move { moomu::run_feed(&client, tx, stop).await });
         let revoked = broker.revoked.clone();
         let b = Arc::clone(self);
         tokio::spawn(async move {
+            let (refresh, updates) = mpsc::channel(1);
             let consume = async {
                 let mut reconnecting = false;
                 while let Some(frame) = rx.recv().await {
@@ -203,15 +287,31 @@ impl Backend {
                             b.tell_moomu(MoomuState::On { name: name.clone(), control, live: true });
                             // Initial sign-in already loads every linked account.
                             if reconnecting {
-                                b.recheck_lent().await;
+                                reconnecting = false;
+                                (b.notify)(Ui::CommandsChanged);
+                                let _ = refresh.try_send(());
                             }
                         }
                         Feed::Reconnecting => {
+                            if !reconnecting {
+                                let _ = refresh.try_send(());
+                            }
                             reconnecting = true;
                             b.tell_moomu(MoomuState::On { name: name.clone(), control, live: false });
                         }
                         Feed::Gap => b.note("Some older events were unavailable after reconnecting. Kick chat may have a gap.", false),
-                        Feed::Event(ev) => b.relay(ev).await,
+                        Feed::Event(ev) => match ev["type"].as_str() {
+                            Some("profile" | "platforms") => {
+                                if ev["type"] == "platforms" && ev["linked"] == false {
+                                    if let Some(p) = ev["platform"].as_str() {
+                                        b.platform_changed(p, false).await;
+                                    }
+                                }
+                                let _ = refresh.try_send(());
+                            }
+                            Some("settings") if ev["section"] == "commands" => (b.notify)(Ui::CommandsChanged),
+                            _ => b.relay(ev).await,
+                        },
                     }
                 }
             };
@@ -220,23 +320,24 @@ impl Backend {
                     biased;
                     _ = cancel.cancelled() => {}
                     _ = revoked.cancelled() => {}
+                    _ = Self::watch_control(&broker), if control => {}
+                    _ = b.monitor(&broker,checks,updates)=>{}
                     _ = consume => {}
                 }
             })
             .await;
             // Release the session read guard before asking for exclusive cleanup.
-            if revoked.is_cancelled() {
-                b.end_session(Some((cancel, source))).await;
+            if !cancel.is_cancelled() {
+                // A removed owner role or a changed Control account does not revoke
+                // Chat's saved sign-in. Only an explicit refusal may erase it.
+                let clear = revoked.is_cancelled() && source == MoomuSource::Chat;
+                b.end_session(Some((cancel, clear))).await;
             }
         });
     }
 
     /// One event from Moomu's feed: a Kick chat line goes to the tabs that show your Kick chat.
     async fn relay(&self, ev: serde_json::Value) {
-        if ev["type"].as_str() == Some("platforms") {
-            let platform = ev["platform"].as_str().unwrap_or_default();
-            return self.platform_changed(platform, ev["linked"].as_bool().unwrap_or(false)).await;
-        }
         let Some((kind, raw)) = moomu::kick_chat(&ev) else {
             return;
         };
@@ -313,8 +414,8 @@ impl Backend {
         .await;
         match result {
             Ok(token) => {
-                if self.connect_moomu(token, MoomuSource::Chat, true).await {
-                    self.retry_saved().await;
+                if self.connect_moomu(&token, MoomuSource::Chat, true).await {
+                    self.retry_saved(&token, MoomuSource::Chat).await;
                 }
             }
             Err(e) => {
@@ -339,7 +440,8 @@ impl Backend {
         let current = self.twitch.read().await.clone();
         if !on {
             if current.as_ref().is_some_and(|c| c.is_lent()) {
-                self.start_without_twitch().await;
+                self.twitch.write().await.take();
+                self.set_platform_home().await;
             }
             return;
         }
@@ -354,8 +456,8 @@ impl Backend {
                     }
                 }
                 *self.twitch.write().await = Some(c);
+                (self.notify)(Ui::ProblemGone);
                 self.start_chat().await;
-                self.lend_platforms().await;
             }
             Err(e) => log::info!("twitch through moomu after switching on: {e}"),
         }
@@ -389,7 +491,7 @@ impl Backend {
     }
 
     /// A delayed refusal from an old feed must never clear the new sign-in.
-    async fn end_session(&self, revoked: Option<(CancellationToken, MoomuSource)>) {
+    async fn end_session(&self, revoked: Option<(CancellationToken, bool)>) {
         let mut pending = self.moomu_login.lock().await;
         if revoked.as_ref().is_some_and(|(old, _)| old.is_cancelled()) {
             return;
@@ -397,7 +499,7 @@ impl Backend {
         pending.take();
         self.reset_session().await;
         // Explicit sign-out records a local opt-out even when borrowing Control's token.
-        if !matches!(revoked, Some((_, MoomuSource::Control))) && !self.demo.load(Ordering::Relaxed) {
+        if !matches!(revoked, Some((_, false))) && !self.demo.load(Ordering::Relaxed) {
             if let Err(e) = secrets::clear_moomu() {
                 self.note(e, true);
             }
@@ -420,14 +522,19 @@ mod tests {
     use super::*;
     use crate::platform::Platform;
 
-    const ME: &str = r#"{"channels":[{"key":"maple","name":"Maple"}]}"#;
+    const ME: &str = r#"{"channels":[{"key":"kick:42","role":"owner","name":"Maple"}]}"#;
+
+    fn youtube_snapshot(id: &str, state: &str, linked: u64) -> Checks {
+        serde_json::from_value(serde_json::json!({"connections":[{
+            "platform":"youtube","enabled":state!="off","state":state,"id":id,"detail":"YouTube", "linkedAt":linked
+        }]}))
+        .unwrap()
+    }
 
     #[tokio::test]
     async fn account_relinked_while_offline_moves_home_and_reuses_unchanged_readers() {
         let (base, seen) = moomu::tests::canned(vec![
             (200, r#"{"accessToken":"first","userId":"A"}"#),
-            (409, r#"{"error":"not_linked"}"#),
-            (409, r#"{"error":"not_linked"}"#),
             (200, r#"{"accessToken":"second","userId":"B"}"#),
             (200, r#"{"accessToken":"renewal","userId":"B"}"#),
         ])
@@ -438,23 +545,26 @@ mod tests {
         b.platform_changed("youtube", true).await;
         let first = b.account(Platform::YouTube).await.unwrap();
         assert_eq!(b.own_login().await.as_deref(), Some("yt:A"));
-        tokio::time::timeout(Duration::from_secs(2), b.recheck_lent()).await.unwrap();
+        let old = youtube_snapshot("A", "connected", 1);
+        let changed = youtube_snapshot("B", "connected", 2);
+        tokio::time::timeout(Duration::from_secs(2), b.reconcile(Some(&old), &changed)).await.unwrap();
         let second = b.account(Platform::YouTube).await.unwrap();
         assert!(!Arc::ptr_eq(&first, &second));
         assert_eq!(b.own_login().await.as_deref(), Some("yt:B"));
-        b.platform_changed("youtube", true).await;
+        b.reconcile(Some(&changed), &changed).await;
+        assert_eq!(seen.lock().unwrap().len(), 2);
+        b.reconcile(Some(&changed), &youtube_snapshot("B", "connected", 3)).await;
         let renewed = b.account(Platform::YouTube).await.unwrap();
         assert!(Arc::ptr_eq(&second, &renewed));
         assert_eq!(renewed.tokens().await.access, "renewal");
-        b.platform_changed("youtube", false).await;
+        b.reconcile(Some(&changed), &youtube_snapshot("B", "off", 3)).await;
         assert!(b.own_login().await.is_none());
-        assert_eq!(seen.lock().unwrap().len(), 5);
+        assert_eq!(seen.lock().unwrap().len(), 3);
     }
 
     #[tokio::test]
     async fn temporary_failure_retries_without_a_live_feed_or_broker_lock() {
-        let (base, seen) =
-            moomu::tests::canned(vec![(200, ME), (503, "{}"), (200, ME), (409, r#"{"error":"needs_auth","url":"https://moomu.live/link"}"#)]).await;
+        let (base, seen) = moomu::tests::canned(vec![(503, "{}"), (200, ME)]).await;
         let (tx, mut rx) = mpsc::unbounded_channel();
         let b = Backend::new(Arc::new(move |ui| {
             tx.send(ui).unwrap();
@@ -470,16 +580,46 @@ mod tests {
         assert!(matches!(rx.try_recv().unwrap(), Ui::SignedOut { allow: None }));
         assert!(matches!(rx.try_recv().unwrap(), Ui::Moomu(MoomuState::Failed(_))));
         assert!(rx.try_recv().is_err());
-        assert!(!tokio::time::timeout(Duration::from_secs(2), attempt()).await.unwrap());
-        assert!(b.broker.read().await.is_some());
-        assert_eq!(seen.lock().unwrap().len(), 4);
-        assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|e| matches!(e, Ui::SignedOut { allow: Some(url) } if url == "https://moomu.live/link")));
-        b.moomu_feed.lock().await.take().unwrap().cancel();
+        assert!(tokio::time::timeout(Duration::from_secs(2), b.prepare_moomu(&http, &base, "test")).await.unwrap().is_ok());
+        assert_eq!(seen.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn twitch_permission_or_failure_never_signs_youtube_out() {
+        for status in [409, 503] {
+            let (base, seen) = moomu::tests::routed(vec![
+                ("/v1/me ", 200, ME),
+                ("/youtube/token ", 200, r#"{"userId":"UCabc","accessToken":"working","name":"Maple"}"#),
+                ("/twitch/token ", status, r#"{"error":"needs_permission","url":"https://other.invalid","message":"Allow access"}"#),
+            ])
+            .await;
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let b = Backend::new(Arc::new(move |ui| {
+                tx.send(ui).unwrap();
+            }));
+            let prepared = b.prepare_moomu(&moomu::http_client().unwrap(), &base, "test").await.unwrap();
+            *b.broker.write().await = Some(prepared.broker.clone());
+            let checks: Checks = serde_json::from_value(serde_json::json!({"connections":[
+                {"platform":"youtube","state":"connected","enabled":true,"detail":"Ready"},
+                {"platform":"twitch","state":"connected","enabled":true,"detail":"Ready"},
+                {"platform":"kick","state":"off","enabled":false,"detail":"Off"}
+            ]}))
+            .unwrap();
+            b.initial_connections(&prepared.broker, Some(&checks)).await;
+            assert_eq!(b.own_login().await.as_deref(), Some("yt:UCabc"));
+            let events: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+            assert!(events.iter().any(|e| matches!(e, Ui::SignedIn(user) if user.home=="yt:UCabc")));
+            assert!(!events.iter().any(|e| matches!(e, Ui::SignedOut { .. })));
+            if status == 409 {
+                assert!(events.iter().any(|e| matches!(e,Ui::Allow{url,..} if url=="https://moomu.live/app/reconnect?for=apps&channel=kick%3A42")));
+            }
+            assert_eq!(seen.lock().unwrap().len(), 3);
+        }
     }
 
     #[tokio::test]
     async fn revoked_and_unconfigured_accounts_do_not_retry() {
-        let (base, _) = moomu::tests::canned(vec![(401, "{}"), (200, ME), (403, "{}"), (200, r#"{"channels":[]}"#)]).await;
+        let (base, _) = moomu::tests::canned(vec![(401, "{}"), (403, "{}"), (200, r#"{"channels":[]}"#)]).await;
         let b = Backend::new(Arc::new(|_| {}));
         let http = moomu::http_client().unwrap();
         for _ in 0..3 {
@@ -539,7 +679,7 @@ mod tests {
         });
         ready.await.unwrap();
         // A borrowed sign-in must never write the operating system's keyring.
-        tokio::time::timeout(Duration::from_secs(2), backend.end_session(Some((feed.clone(), MoomuSource::Control)))).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), backend.end_session(Some((feed.clone(), false)))).await.unwrap();
         request.await.unwrap();
         assert!(pending.is_cancelled() && feed.is_cancelled());
         assert!(backend.home.read().await.is_empty());
@@ -549,7 +689,7 @@ mod tests {
 
         *backend.home.write().await = "youtube:other".into();
         old_notify(Ui::ProblemGone);
-        backend.end_session(Some((feed, MoomuSource::Control))).await;
+        backend.end_session(Some((feed, false))).await;
         assert!(rx.try_recv().is_err());
         assert_eq!(*backend.home.read().await, "youtube:other");
         backend.session_notify().await(Ui::ProblemGone);

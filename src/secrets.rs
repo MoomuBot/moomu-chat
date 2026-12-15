@@ -10,8 +10,9 @@ const SERVICE: &str = "app.moomu.chat";
 const LEGACY_SERVICE: &str = "app.sylva.chat";
 /// Where older versions kept their own Twitch sign-in.
 const TWITCH: &str = "twitch-tokens";
-/// Moomu Control's stores, newest first, read only to share its Moomu sign-in.
-const DESKTOP_SERVICES: [&str; 2] = ["app.moomu.control", "app.pine.desktop"];
+/// Use the same credential entry that Control signs out of. A second, stale
+/// entry must not keep a borrowed session alive when Control disconnects.
+const DESKTOP_SERVICE: &str = "app.pine.desktop";
 
 fn entry(service: &str, name: &str) -> Result<keyring::Entry, String> {
     keyring::Entry::new(service, name).map_err(|e| format!("credential store unavailable: {e}"))
@@ -98,7 +99,7 @@ pub fn load_moomu() -> Result<Option<(String, MoomuSource)>, String> {
         Some(t) => return Ok(Some((t, MoomuSource::Chat))),
         None => {}
     }
-    Ok(DESKTOP_SERVICES.iter().find_map(|svc| read_raw(svc, DESKTOP_MOOMU).ok().flatten().filter(|t| !t.is_empty())).map(|t| (t, MoomuSource::Control)))
+    Ok(read_raw(DESKTOP_SERVICE, DESKTOP_MOOMU)?.filter(|t| !t.is_empty()).map(|t| (t, MoomuSource::Control)))
 }
 
 pub fn save_moomu(token: &str) -> Result<(), String> {

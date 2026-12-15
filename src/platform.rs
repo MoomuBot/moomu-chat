@@ -31,6 +31,14 @@ impl Platform {
         }
     }
 
+    pub fn service(self) -> &'static str {
+        match self {
+            Self::Kick => "kick",
+            Self::Twitch => "twitch",
+            Self::YouTube => "youtube",
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Platform::Twitch => "Twitch",

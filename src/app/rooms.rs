@@ -552,13 +552,30 @@ impl App {
         let c = p();
         let painter = ui.painter_at(rect);
         let w = 288.0_f32.min(rect.width() - 32.0).max(1.0);
-        let title = painter.layout_no_wrap("You aren't in any chats".into(), text_m(14.0), c.ink);
-        let mut job = LayoutJob::single_section("Join your own channel or any other to read and talk in its chat.".into(), fmt(theme::text(13.0), c.muted));
+        let mine = self.me.as_ref().map(|m| m.home.clone()).unwrap_or_default();
+        let needs_platform = mine.is_empty() && self.workspace.is_some();
+        let twitch_permission = needs_platform && matches!(self.problem, Some((Problem::Allow, _)));
+        let (heading, message) = if twitch_permission {
+            ("Allow Twitch chat", "Moomu needs permission to read and send messages in your Twitch chat.")
+        } else if needs_platform {
+            ("Connect a chat", "Choose a streaming account in Moomu. Its chat will open here when it’s ready.")
+        } else {
+            ("You aren't in any chats", "Join your own channel or any other to read and talk in its chat.")
+        };
+        let title = painter.layout_no_wrap(heading.into(), text_m(14.0), c.ink);
+        let mut job = LayoutJob::single_section(message.into(), fmt(theme::text(13.0), c.muted));
         job.wrap.max_width = w;
         job.halign = egui::Align::Center;
         let body = painter.layout_job(job);
-        let mine = self.me.as_ref().map(|m| m.home.clone()).unwrap_or_default();
-        let label = if mine.is_empty() { "Join a chat".to_string() } else { format!("Join {}", crate::platform::bare(&mine).trim_start_matches('@')) };
+        let label = if twitch_permission {
+            "Allow on Twitch".to_string()
+        } else if needs_platform {
+            "Open Connections".to_string()
+        } else if mine.is_empty() {
+            "Join a chat".to_string()
+        } else {
+            format!("Join {}", crate::platform::bare(&mine).trim_start_matches('@'))
+        };
         let kw = widgets::key_width(ui, &label, None);
         let h = 40.0 + 8.0 + 20.0 + body.size().y + 16.0 + KEY;
         let top = rect.center().y - h / 2.0;
@@ -570,7 +587,14 @@ impl App {
         painter.galley(pos2(rect.center().x, by), body.clone(), c.muted);
         let kr = Rect::from_min_size(pos2(rect.center().x - kw / 2.0, by + body.size().y + 16.0), vec2(kw, KEY));
         if widgets::key_at(ui, kr, Id::unique("join-own"), &label, None, Tone::Primary, true).clicked() {
-            if mine.is_empty() {
+            if twitch_permission {
+                if let Some(url) = self.allow_url.clone() {
+                    let b = self.backend.clone();
+                    self.spawn(async move { b.allow_on_twitch(url).await });
+                }
+            } else if needs_platform {
+                self.open_dashboard(ui.ctx(), crate::moomu::Page::Connections);
+            } else if mine.is_empty() {
                 self.join_box.open = true;
                 self.join_box.focus = true;
             } else if let Err(e) = self.join_channel(&mine) {

@@ -10,6 +10,7 @@ use crate::backend::{Backend, PickEmote};
 use crate::icons;
 use crate::images::Images;
 use crate::lines::{ChatEvent, Part};
+use crate::platform::Platform;
 use crate::theme::{self, *};
 use crate::ui_events::{Problem, Profile, Ui as Event, User};
 use eframe::egui::text::{LayoutJob, TextFormat};
@@ -1087,6 +1088,8 @@ pub struct App {
     notices: notices::Notices,
     /// Moomu, which brings your own Kick chat in.
     moomu: crate::ui_events::MoomuState,
+    workspace: Option<crate::moomu::Me>,
+    checks: Option<crate::moomu::Checks>,
     update: Option<String>,
     updating: bool,
     /// When the person last pressed Check now, in egui seconds.
@@ -1223,6 +1226,8 @@ impl App {
             recent_names: Vec::new(),
             notices: notices::Notices::default(),
             moomu: crate::ui_events::MoomuState::Off,
+            workspace: None,
+            checks: None,
             update: None,
             updating: false,
             checked_at: None,
@@ -1336,12 +1341,67 @@ impl App {
     fn drain_events(&mut self, ctx: &egui::Context) {
         while let Ok(ev) = self.rx.try_recv() {
             match ev {
+                Event::Workspace(owner) => {
+                    let mut settings = crate::settings::get().as_ref().clone();
+                    if settings.owner_channel != owner.key {
+                        if !settings.owner_channel.is_empty() {
+                            // A different account must not inherit another streamer's tabs.
+                            settings.channels = None;
+                            settings.active_channel.clear();
+                        }
+                        settings.owner_channel = owner.key.clone();
+                        crate::settings::set(settings);
+                    }
+                    self.workspace = Some(owner);
+                }
+                Event::CommandsChanged => self.bot_commands.invalidate_owner(),
+                Event::Checks(checks) => {
+                    for p in [Platform::Kick, Platform::Twitch, Platform::YouTube] {
+                        let key = format!("connection:{}", p.name());
+                        let state = checks.get(p);
+                        if let Some(c) = state.filter(|c| !c.off() && c.needs_link()) {
+                            self.post_notice(
+                                key,
+                                format!("{} needs to be reconnected. {}", p.name(), c.detail),
+                                notices::Weight::NeedsYou,
+                                Some(("Settings", notices::NoticeAction::OpenSettings)),
+                            );
+                        } else {
+                            self.drop_notice(&key);
+                        }
+                        if p == Platform::Twitch && state.is_none_or(|c| c.off() || c.needs_link()) {
+                            self.problem = None;
+                            self.allow_url = None;
+                            self.drop_notice("account:Twitch");
+                        }
+                    }
+                    self.checks = Some(checks);
+                }
                 Event::SignedIn(user) => {
                     if !user.login.is_empty() && std::env::var_os("MOOMU_CHAT_DEMO").is_none() {
                         let (b, login) = (self.backend.clone(), user.login.clone());
                         self.spawn(async move { b.load_profile(String::new(), login).await });
                     }
-                    let channels = rooms::saved_channels(&user.home);
+                    self.save_draft();
+                    let mut channels = rooms::saved_channels(&user.home);
+                    if let Some(previous) = self.me.as_ref().filter(|me| me.home != user.home && !me.home.is_empty()) {
+                        if let Some(i) = channels.iter().position(|c| *c == previous.home) {
+                            if !user.home.is_empty() && !channels.contains(&user.home) {
+                                channels[i] = user.home.clone();
+                            } else {
+                                channels.remove(i);
+                            }
+                        }
+                    }
+                    if self.workspace.is_some() {
+                        channels.retain(|channel| match Platform::of(channel) {
+                            Platform::Twitch => !user.login.is_empty(),
+                            p => self.accounts.get(&p).is_some_and(|a| matches!(a.state, crate::ui_events::AccountState::On { .. })),
+                        });
+                        if channels.is_empty() && !user.home.is_empty() && !crate::settings::get().channels.as_ref().is_some_and(|list| list.is_empty()) {
+                            channels.push(user.home.clone());
+                        }
+                    }
                     self.me = Some(user);
                     self.me_profile = None;
                     self.screen = Screen::Chat;
@@ -1349,7 +1409,20 @@ impl App {
                     self.ctx_menu = None;
                     self.sel = None;
                     self.reply = None;
-                    self.rooms = channels.iter().cloned().map(Room::new).collect();
+                    let mut previous = std::mem::take(&mut self.rooms);
+                    self.rooms = channels
+                        .iter()
+                        .map(|login| {
+                            if let Some(i) = previous.iter().position(|room| room.login == *login) {
+                                let mut room = previous.swap_remove(i);
+                                room.moderator = false;
+                                room.broadcaster = false;
+                                room
+                            } else {
+                                Room::new(login.clone())
+                            }
+                        })
+                        .collect();
                     let last = crate::settings::get().active_channel.clone();
                     self.active = self.room_index(&last).unwrap_or(0);
                     self.restore_draft();
@@ -1397,14 +1470,24 @@ impl App {
                 }
                 Event::ProblemGone => {
                     self.retrying = false;
+                    self.allow_url = None;
+                    self.drop_notice("account:Twitch");
                     if self.problem.as_ref().is_some_and(|(k, _)| matches!(k, Problem::Offline | Problem::Allow)) {
                         self.problem = None;
                     }
                 }
                 Event::Allow { url, text } => {
+                    if self.workspace.is_some() && self.me.as_ref().is_none_or(|me| me.login.is_empty()) {
+                        self.post_notice(
+                            "account:Twitch",
+                            "Allow Twitch access to join Twitch chat.",
+                            notices::Weight::NeedsYou,
+                            Some(("Settings", notices::NoticeAction::OpenSettings)),
+                        );
+                    }
                     self.allow_url = Some(url.clone());
                     match &mut self.screen {
-                        Screen::SignIn { allow, .. } => *allow = Some(url),
+                        Screen::SignIn { allow, .. } if self.workspace.is_none() => *allow = Some(url),
                         _ => {
                             if self.problem.as_ref().is_none_or(|(k, _)| matches!(k, Problem::Offline | Problem::Scopes | Problem::Allow)) {
                                 self.problem = Some((Problem::Allow, text));
@@ -1414,6 +1497,8 @@ impl App {
                 }
                 Event::SignedOut { allow } => {
                     self.accounts.clear();
+                    self.workspace = None;
+                    self.checks = None;
                     self.recent_names.clear();
                     self.recent_picks.clear();
                     self.avatars.clear();
@@ -1526,7 +1611,14 @@ impl App {
                             room.catalog.clear(platform);
                         }
                     }
+                    let rejoin = a.state != state && matches!(state, crate::ui_events::AccountState::On { .. });
                     a.state = state;
+                    if rejoin && self.me.is_some() {
+                        for room in self.rooms.iter().filter(|r| Platform::of(&r.login) == platform) {
+                            let (b, login) = (self.backend.clone(), room.login.clone());
+                            self.spawn(async move { b.join(login).await });
+                        }
+                    }
                 }
                 Event::Delivery { room, attempt, result, failed } => self.delivery(ctx, &room, attempt, result, failed),
                 Event::Note { text, bad } => self.report(ctx, text, bad),
@@ -1771,11 +1863,15 @@ impl App {
     /// permission is missing. Returns the height it takes.
     fn notice(&mut self, ui: &mut egui::Ui, rect: Rect) -> f32 {
         let c = p();
+        // Optional Twitch permissions must not cover a working Kick or YouTube chat.
+        if self.me.as_ref().is_some_and(|me| me.login.is_empty()) {
+            return 0.0;
+        }
         let (icon, ink, title, body, keys): (&str, Color32, &str, String, &[(&str, u8)]) = match (&self.problem, self.retrying) {
             (_, true) => ("refresh", Hue::Grey.text(), "Reconnecting to Twitch", "Chat comes back by itself once Twitch answers.".into(), &[]),
             (Some((Problem::Offline, t)), _) => ("warn", p().danger, "Can't reach Twitch", t.clone(), &[("Reconnect chat", 0), ("Sign out", 1)]),
             (Some((Problem::Rejected, t)), _) => ("alert", c.danger, "Sign in to Moomu again", t.clone(), &[("Sign in again", 2), ("Sign out", 1)]),
-            (Some((Problem::Allow, t)), _) => ("info", theme::accent_text(), "Stay signed in for good", t.clone(), &[("Allow on Twitch", 4), ("Dismiss", 3)]),
+            (Some((Problem::Allow, t)), _) => ("info", theme::accent_text(), "Twitch needs permission", t.clone(), &[("Allow on Twitch", 4), ("Dismiss", 3)]),
             (Some((Problem::Scopes, t)), _) => {
                 ("info", theme::accent_text(), "Moomu Chat needs more permissions", t.clone(), &[("Sign in again", 2), ("Sign out", 1), ("Dismiss", 3)])
             }

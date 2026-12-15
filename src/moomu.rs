@@ -3,6 +3,7 @@
 //! Moomu Chat use Moomu Control's sign-in on this computer. API: docs/api.md in
 //! MoomuBot/moomu-app.
 
+use crate::platform::Platform;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -108,12 +109,122 @@ pub async fn finish_sign_in(http: &reqwest::Client, base: &str, code: &DeviceCod
     }
 }
 
-/// The signed-in account's own channel.
+/// A chat session belongs to an owner. Team roles have no personal provider credentials.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Me {
     pub key: String,
     pub name: String,
+    pub handle: Option<String>,
 }
 
+fn channel_key(key: &str) -> bool {
+    let Some((platform, id)) = key.split_once(':') else { return false };
+    match platform {
+        "kick" | "twitch" => (1..=32).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit()),
+        "youtube" => (3..=40).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')),
+        _ => false,
+    }
+}
+
+fn owner(v: &Value, preferred: &str) -> Option<Me> {
+    let channels = v["channels"].as_array()?;
+    let mut owned = channels.iter().filter(|ch| ch["role"].as_str() == Some("owner") && ch["key"].as_str().is_some_and(channel_key));
+    let first = owned.next()?;
+    let ch = if first["key"] == preferred { first } else { owned.find(|ch| ch["key"] == preferred).unwrap_or(first) };
+    let key = ch["key"].as_str()?;
+    let name = [&ch["profile"]["name"], &ch["name"], &ch["login"]].into_iter().filter_map(Value::as_str).find(|n| !n.trim().is_empty()).unwrap_or(key);
+    let handle = ch["profile"]["handle"].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+    Some(Me { key: key.into(), name: name.into(), handle })
+}
+
+/// All dashboard navigation is constructed locally from the canonical origin and a typed target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    Connection(Platform),
+    Connections,
+    Emotes,
+    Checks,
+    Commands,
+    Moderation,
+    Allow,
+    Apps,
+}
+
+impl Page {
+    pub fn url(self, key: &str) -> Option<String> {
+        if !channel_key(key) {
+            return None;
+        }
+        if self == Self::Emotes {
+            let next = format!("/app?allowed=1&channel={}", key.replace(':', "%3A"));
+            let mut url = reqwest::Url::parse(&format!("{BASE}/auth/twitch/start")).ok()?;
+            url.query_pairs_mut().append_pair("scopes", "apps").append_pair("next", &next);
+            return Some(url.into());
+        }
+        let path = match self {
+            Self::Connection(_) | Self::Connections => "/app/platforms",
+            Self::Emotes => unreachable!(),
+            Self::Checks => "/app/checks",
+            Self::Commands => "/app/commands",
+            Self::Moderation => "/app/moderation",
+            Self::Allow => "/app/reconnect?for=apps",
+            Self::Apps => "/app/settings?section=apps",
+        };
+        let mut url = reqwest::Url::parse(&format!("{BASE}{path}")).ok()?;
+        if let Self::Connection(p) = self {
+            url.query_pairs_mut().append_pair("connect", p.service());
+        }
+        url.query_pairs_mut().append_pair("channel", key);
+        Some(url.into())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Connection {
+    pub platform: String,
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub linked_at: u64,
+    pub enabled: bool,
+    pub state: String,
+    pub detail: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub live: bool,
+    pub action: Option<String>,
+    pub retry_at: Option<i64>,
+}
+
+impl Connection {
+    pub fn off(&self) -> bool {
+        !self.enabled || self.state == "off"
+    }
+    pub fn needs_link(&self) -> bool {
+        self.state == "relink"
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Checks {
+    pub connections: Vec<Connection>,
+}
+
+impl Checks {
+    /// Legacy servers may not supply a snapshot. In that case ask the token
+    /// endpoints independently instead of assuming everything is disabled.
+    pub fn should_try(checks: Option<&Self>, p: Platform) -> bool {
+        checks.is_none_or(|all| all.get(p).is_some_and(|c| !c.off() && matches!(c.state.as_str(), "connected" | "attention")))
+    }
+
+    pub fn get(&self, p: Platform) -> Option<&Connection> {
+        self.connections.iter().find(|c| c.platform == p.service())
+    }
+}
+
+#[derive(Debug)]
 pub enum MeError {
     /// Moomu no longer takes this token.
     SignedOut,
@@ -121,22 +232,26 @@ pub enum MeError {
     Other(String),
 }
 
-pub async fn me(http: &reqwest::Client, base: &str, token: &str) -> Result<Me, MeError> {
-    let resp = http.get(format!("{base}/v1/me")).bearer_auth(token).send().await.map_err(|e| MeError::Other(format!("Could not reach Moomu: {e}")))?;
-    if matches!(resp.status().as_u16(), 401 | 403) {
-        return Err(MeError::SignedOut);
+pub async fn me(http: &reqwest::Client, base: &str, token: &str, preferred: &str) -> Result<Me, MeError> {
+    let resp = http
+        .get(format!("{base}/v1/me"))
+        .bearer_auth(token)
+        .header("X-Moomu-Version", env!("CARGO_PKG_VERSION"))
+        .header("X-Moomu-OS", std::env::consts::OS)
+        .header("X-Moomu-Client", "Moomu Chat")
+        .send()
+        .await
+        .map_err(|e| MeError::Other(format!("Could not reach Moomu: {e}")))?;
+    match resp.status().as_u16() {
+        401 => return Err(MeError::SignedOut),
+        403 => return Err(MeError::NoChannel),
+        _ => {}
     }
     if !resp.status().is_success() {
         return Err(MeError::Other(said(resp).await));
     }
     let v: Value = resp.json().await.map_err(|e| MeError::Other(e.to_string()))?;
-    let ch = &v["channels"][0];
-    let key = ch["key"].as_str().unwrap_or_default().to_string();
-    if key.is_empty() {
-        return Err(MeError::NoChannel);
-    }
-    let name = ch["name"].as_str().or(ch["login"].as_str()).unwrap_or(&key).to_string();
-    Ok(Me { key, name })
+    owner(&v, preferred).ok_or(MeError::NoChannel)
 }
 
 /// A Twitch or Kick sign-in that Moomu keeps and renews for the apps.
@@ -190,6 +305,52 @@ pub struct Broker {
 }
 
 impl Broker {
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    pub fn uses(&self, token: &str) -> bool {
+        self.token == token
+    }
+
+    pub async fn identity(&self) -> Result<Me, MeError> {
+        let me = me(&self.http, &self.base, &self.token, &self.key).await?;
+        if me.key != self.key {
+            return Err(MeError::NoChannel);
+        }
+        Ok(me)
+    }
+
+    async fn get(&self, path: &str) -> Result<reqwest::Response, MeError> {
+        let resp = self
+            .http
+            .get(format!("{}/v1/channels/{}/{}", self.base, self.key, path))
+            .bearer_auth(&self.token)
+            .timeout(Duration::from_secs(8))
+            .send()
+            .await
+            .map_err(|e| MeError::Other(e.to_string()))?;
+        match resp.status().as_u16() {
+            401 => {
+                self.revoked.cancel();
+                Err(MeError::SignedOut)
+            }
+            403 => Err(MeError::NoChannel),
+            200 => Ok(resp),
+            status => Err(MeError::Other(format!("Moomu answered {status}"))),
+        }
+    }
+
+    pub async fn checks(&self) -> Result<Checks, MeError> {
+        self.get("checks").await?.json().await.map_err(|e| MeError::Other(e.to_string()))
+    }
+
+    pub async fn commands(&self) -> Result<Vec<crate::commands::Command>, String> {
+        let res = self.get("commands").await.map_err(|_| "Couldn't load this channel’s commands.")?;
+        let value: Value = res.json().await.map_err(|e| e.to_string())?;
+        Ok(crate::commands::parse(&value))
+    }
+
     /// The owner's app-only chat feed. Never send the Google credential to this endpoint.
     pub(crate) fn youtube_feed(&self) -> reqwest::RequestBuilder {
         self.http.get(format!("{}/v1/channels/{}/platforms/youtube/chat", self.base, self.key)).bearer_auth(&self.token)
@@ -223,12 +384,21 @@ impl Broker {
                 }
                 Ok(lent)
             }
-            401 | 403 => {
+            403 => Err(LendError::Other("Only the channel owner can use that sign-in.".into())),
+            401 => {
                 self.revoked.cancel();
                 Err(LendError::SignedOut)
             }
             409 => {
-                let (url, message, code) = (text("url"), text("message"), text("error"));
+                let (message, code) = (text("message"), text("error"));
+                let page = match platform {
+                    "twitch" if code == "needs_permission" || code == "needs_auth" => Page::Allow,
+                    "twitch" => Page::Connection(Platform::Twitch),
+                    "kick" => Page::Connection(Platform::Kick),
+                    "youtube" => Page::Connection(Platform::YouTube),
+                    _ => return Err(LendError::Other("Unknown service.".into())),
+                };
+                let url = page.url(&self.key).unwrap_or_default();
                 // A platform the channel never linked, or switched off, is a choice, not a step
                 // left to do.
                 if code != "not_linked" && code != "platform_off" {
@@ -263,7 +433,7 @@ pub async fn run_feed(broker: &Broker, tx: mpsc::Sender<Feed>, cancel: Cancellat
             r = session(broker, &mut last_seq, &tx, &mut backoff) => r,
         };
         match r {
-            Err(Some(401 | 403)) => return broker.revoked.cancel(),
+            Err(Some(401)) => return broker.revoked.cancel(),
             Err(_) | Ok(()) => {
                 if tx.send(Feed::Reconnecting).await.is_err() {
                     return;
@@ -369,7 +539,12 @@ async fn session(broker: &Broker, last_seq: &mut Option<u64>, tx: &mpsc::Sender<
                 let Some(Ok(msg)) = msg else { return Ok(()) };
                 heard = tokio::time::Instant::now();
                 let Message::Text(text) = msg else {
-                    if let Message::Close(_) = msg { return Ok(()); }
+                    if let Message::Close(frame) = msg {
+                        if frame.is_some_and(|f| u16::from(f.code)==4003 && f.reason=="app revoked") {
+                            return Err(Some(401));
+                        }
+                        return Ok(());
+                    }
                     continue;
                 };
                 let Ok(frame) = serde_json::from_str::<Value>(&text) else { continue };
@@ -385,8 +560,7 @@ async fn session(broker: &Broker, last_seq: &mut Option<u64>, tx: &mpsc::Sender<
                         tx.send(Feed::Live).await.map_err(|_| None)?;
                     }
                     Some("event") => deliver(frame, last_seq, tx).await?,
-                    // A platform was linked or unlinked on moomu.live.
-                    Some("platforms") => tx.send(Feed::Event(frame)).await.map_err(|_| None)?,
+                    Some("platforms" | "profile" | "settings") => tx.send(Feed::Event(frame)).await.map_err(|_| None)?,
                     _ => {}
                 }
             }
@@ -407,6 +581,51 @@ pub fn kick_chat(ev: &Value) -> Option<(&str, &Value)> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn owner_selection_ignores_team_roles_and_preserves_the_last_owner() {
+        let team = json!({"key":"kick:1","role":"moderator","name":"Team"});
+        assert_eq!(owner(&json!({"channels":[team.clone()]}), "kick:1"), None);
+        let info = json!({"channels":[team,{"key":"youtube:UCabc","role":"owner","name":"First"},
+            {"key":"kick:22","role":"owner","name":"Old","profile":{"name":"New","handle":"maple"}}]});
+        assert_eq!(owner(&info, "kick:1").unwrap().key, "youtube:UCabc");
+        assert_eq!(owner(&info, "kick:22"), Some(Me { key: "kick:22".into(), name: "New".into(), handle: Some("maple".into()) }));
+    }
+
+    #[test]
+    fn dashboard_only_opens_canonical_channel_scoped_pages() {
+        assert_eq!(Page::Connection(Platform::YouTube).url("kick:42").unwrap(), "https://moomu.live/app/platforms?connect=youtube&channel=kick%3A42");
+        assert_eq!(Page::Apps.url("youtube:UC_account-1").unwrap(), "https://moomu.live/app/settings?section=apps&channel=youtube%3AUC_account-1");
+        for key in ["", "twitch:../", "kick:1&next=bad", "youtube:bad?x", "kick:123/"] {
+            assert_eq!(Page::Commands.url(key), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn profile_reports_the_device_and_commands_use_the_owner_without_a_public_login() {
+        let (base, seen) = canned(vec![
+            (200, r#"{"channels":[{"key":"kick:42","role":"owner","name":"Maple"}]}"#),
+            (200, r#"{"commands":[{"name":"!discord","text":"Join us"}]}"#),
+            (403, "{}"),
+            (401, "{}"),
+        ])
+        .await;
+        let b = Broker::new(&base, "token".into(), "kick:42".into(), Box::new(|_, _, _| {})).unwrap();
+        assert_eq!(b.identity().await.unwrap().name, "Maple");
+        assert_eq!(b.commands().await.unwrap()[0].name, "discord");
+        assert!(matches!(b.lend("kick", false).await, Err(LendError::Other(_))));
+        assert!(!b.revoked.is_cancelled());
+        assert!(matches!(b.checks().await, Err(MeError::SignedOut)));
+        assert!(b.revoked.is_cancelled());
+        let seen = seen.lock().unwrap();
+        let headers = seen[0].to_lowercase();
+        assert!(headers.contains("x-moomu-client: moomu chat"));
+        assert!(headers.contains(&format!("x-moomu-version: {}", env!("CARGO_PKG_VERSION"))));
+        assert!(headers.contains(&format!("x-moomu-os: {}", std::env::consts::OS)));
+        assert!(seen[1].starts_with("GET /v1/channels/kick:42/commands HTTP"));
+        assert!(seen[1].to_lowercase().contains("authorization: bearer token"));
+        assert!(!seen[1].to_lowercase().contains("x-moomu-"));
+    }
 
     #[test]
     fn picks_kick_chat_only() {
@@ -432,23 +651,60 @@ pub(crate) mod tests {
 
     /// Answers each request with the next canned reply, and keeps what was asked.
     pub(crate) async fn canned(replies: Vec<(u16, &'static str)>) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        routed(replies.into_iter().map(|(s, b)| ("", s, b)).collect()).await
+    }
+
+    pub(crate) async fn routed(mut replies: Vec<(&'static str, u16, &'static str)>) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let log = seen.clone();
         tokio::spawn(async move {
-            for (status, body) in replies {
+            while !replies.is_empty() {
                 let (mut s, _) = l.accept().await.unwrap();
                 let mut buf = vec![0u8; 4096];
                 let n = s.read(&mut buf).await.unwrap();
-                log.lock().unwrap().push(String::from_utf8_lossy(&buf[..n]).to_string());
+                let request = String::from_utf8_lossy(&buf[..n]).to_string();
+                let index = replies.iter().position(|(path, ..)| request.contains(path)).expect("unexpected request");
+                let (_, status, body) = replies.remove(index);
+                log.lock().unwrap().push(request);
                 let reply =
                     format!("HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
                 s.write_all(reply.as_bytes()).await.unwrap();
             }
         });
         (base, seen)
+    }
+
+    #[tokio::test]
+    async fn account_settings_stream_and_exact_app_revocation_are_delivered() {
+        use tokio_tungstenite::tungstenite::protocol::{frame::coding::CloseCode, CloseFrame};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let b = Broker::new(&base, "test".into(), "kick:42".into(), Box::new(|_, _, _| {})).unwrap();
+        let server = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(sock).await.unwrap();
+            assert!(matches!(ws.next().await, Some(Ok(Message::Text(_)))));
+            for frame in [
+                json!({"type":"ready","headSeq":0}),
+                json!({"type":"profile"}),
+                json!({"type":"settings","section":"commands"}),
+                json!({"type":"platforms","platform":"kick","linked":false}),
+            ] {
+                ws.send(Message::Text(frame.to_string())).await.unwrap();
+            }
+            ws.close(Some(CloseFrame { code: CloseCode::Library(4003), reason: "app revoked".into() })).await.unwrap();
+        });
+        let (tx, mut rx) = mpsc::channel(8);
+        tokio::time::timeout(Duration::from_secs(3), run_feed(&b, tx, CancellationToken::new())).await.unwrap();
+        server.await.unwrap();
+        assert!(b.revoked.is_cancelled());
+        assert!(matches!(rx.try_recv().unwrap(), Feed::Live));
+        for expected in ["profile", "settings", "platforms"] {
+            assert!(matches!(rx.try_recv().unwrap(),Feed::Event(v) if v["type"]==expected));
+        }
     }
 
     #[tokio::test]
@@ -503,7 +759,7 @@ pub(crate) mod tests {
         let lent = b.lend("twitch", false).await.unwrap();
         assert_eq!((lent.access.as_str(), lent.client_id.as_str(), lent.user_id.as_str(), lent.expires_at), ("abc", "cid", "42", 99));
         assert!(matches!(b.lend("twitch", true).await, Err(LendError::Needs { .. })));
-        assert_eq!(told.lock().unwrap().as_slice(), ["twitch https://moomu.live/app/reconnect?for=apps"]);
+        assert_eq!(told.lock().unwrap().as_slice(), ["twitch https://moomu.live/app/reconnect?for=apps&channel=twitch%3A42"]);
         assert!(matches!(b.lend("kick", false).await, Err(LendError::SignedOut)));
         assert!(b.revoked.is_cancelled());
         let seen = seen.lock().unwrap();

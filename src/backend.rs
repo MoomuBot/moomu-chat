@@ -146,7 +146,7 @@ impl Backend {
         };
         let t = client.tokens().await;
         let mut chats = self.chats.lock().await;
-        if chats.contains_key(&login) {
+        if chats.contains_key(&login) || !self.twitch.read().await.as_ref().is_some_and(|active| Arc::ptr_eq(active, &client)) {
             return;
         }
         let own = id == t.user_id;
@@ -287,8 +287,9 @@ impl Backend {
         self.in_session(async {
             // /app/reconnect only renews missing or expired grants. An older
             // valid apps grant needs a fresh consent screen for optional emotes.
-            if open::that_detached(format!("{}/auth/twitch/start?scopes=apps&next=%2Fapp%3Fallowed%3D1", crate::moomu::BASE)).is_err() {
-                return self.note("Open moomu.live/auth/twitch/start?scopes=apps to connect your Twitch emotes.", true);
+            let url = self.broker.read().await.as_ref().and_then(|b| crate::moomu::Page::Emotes.url(b.key()));
+            if url.is_none_or(|target| open::that_detached(target).is_err()) {
+                return self.note("Couldn’t open Twitch permissions. Check your Moomu sign-in and try again.", true);
             }
             self.wait_for_twitch(true).await;
         })
@@ -349,7 +350,6 @@ impl Backend {
                         *self.twitch.write().await = Some(c);
                         self.start_chat().await;
                     }
-                    self.lend_platforms().await;
                     return;
                 }
                 Err(crate::moomu::LendError::SignedOut) => return,
@@ -569,22 +569,19 @@ impl Backend {
         self.sync_merged().await;
     }
 
-    /// Signed in to Moomu with a channel that has no Twitch: chat on Kick and YouTube, with your
-    /// own Kick chat as your own tab, or your YouTube chat when there is no Kick.
-    async fn start_without_twitch(&self) {
-        self.twitch.write().await.take();
-        self.lend_platforms().await;
-        self.set_platform_home().await;
-    }
-
     /// A linked platform may have changed identity while the feed was offline.
     async fn set_platform_home(&self) {
         let mut home = String::new();
         if let Ok(acct) = self.account(Platform::Kick).await {
-            match crate::kick::channel(&acct, None).await {
-                Ok(Some(ch)) if !ch.slug.is_empty() => home = format!("{}{}", crate::platform::KICK, ch.slug.to_lowercase()),
-                Ok(_) => {}
-                Err(e) => log::warn!("own kick channel: {e}"),
+            let key = format!("{}{}", crate::platform::KICK, acct.tokens().await.login);
+            if let Some(room) = crate::platform::room_key(&key) {
+                home = room;
+            } else {
+                match crate::kick::channel(&acct, None).await {
+                    Ok(Some(ch)) if !ch.slug.is_empty() => home = format!("{}{}", crate::platform::KICK, ch.slug.to_lowercase()),
+                    Ok(_) => {}
+                    Err(e) => log::warn!("own kick channel: {e}"),
+                }
             }
         }
         if home.is_empty() {

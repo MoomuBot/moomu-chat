@@ -130,7 +130,7 @@ struct Known {
     waiting: Option<mpsc::Receiver<Result<Vec<commands::Command>, String>>>,
 }
 
-/// Each channel's chat bot commands, by Twitch login. Asked for when a channel opens, again
+/// Commands by authenticated owner key or by public Twitch login. Asked for on open, again
 /// every few minutes, and sooner when "!" is typed, so a command added on the dashboard shows
 /// up here within half a minute.
 #[derive(Default)]
@@ -146,24 +146,34 @@ const COMMANDS_FRESH: Duration = Duration::from_secs(300);
 const COMMANDS_TYPING: Duration = Duration::from_secs(30);
 
 impl BotCommands {
+    pub(super) fn invalidate_owner(&mut self) {
+        // Dropping any old receivers prevents in-flight responses restoring stale commands.
+        self.by_login.retain(|key, _| !key.starts_with("owner:"));
+        self.version += 1;
+    }
+
     fn get(&self, login: &str) -> Option<Arc<Vec<commands::Command>>> {
         self.by_login.get(login).map(|k| Arc::clone(&k.list))
     }
 
     /// Asks Moomu for `login`'s commands, unless a list younger than `fresh` is here or an
     /// answer is on its way.
-    fn want(&mut self, rt: &tokio::runtime::Handle, ctx: &egui::Context, login: &str, fresh: Duration) {
+    fn want(&mut self, rt: &tokio::runtime::Handle, ctx: &egui::Context, backend: &Arc<crate::backend::Backend>, login: &str, fresh: Duration) {
         if let Some(k) = self.by_login.get(login) {
             if k.waiting.is_some() || k.asked.elapsed() < fresh {
                 return;
             }
         }
         let (tx, rx) = mpsc::channel();
-        let (c, who) = (ctx.clone(), login.to_string());
+        let (c, who, b) = (ctx.clone(), login.to_string(), backend.clone());
         rt.spawn(async move {
-            let got = match crate::moomu::http_client() {
-                Ok(http) => commands::fetch(&http, &who).await,
-                Err(e) => Err(e),
+            let got = if let Some(key) = who.strip_prefix("owner:") {
+                b.own_commands(key).await
+            } else {
+                match crate::moomu::http_client() {
+                    Ok(http) => commands::fetch(&http, &who).await,
+                    Err(e) => Err(e),
+                }
             };
             let _ = tx.send(got);
             c.request_repaint();
@@ -452,6 +462,7 @@ impl App {
         }
         for p in to {
             if !available.contains(p)
+                || (*p == Platform::Twitch && self.me.as_ref().is_none_or(|me| me.login.is_empty()))
                 || (*p != Platform::Twitch && !self.accounts.get(p).is_some_and(|a| matches!(a.state, crate::ui_events::AccountState::On { .. })))
             {
                 return Some(format!("{} disconnected", p.name()));
@@ -957,10 +968,15 @@ impl App {
         });
     }
 
-    /// The Twitch channel whose bot answers in the open chat: the chat's own, or yours in your
-    /// own Kick or YouTube chat, where Moomu's bot answers too.
+    /// The owner's commands are shared across platforms, even without a Twitch login.
+    /// Other people's public commands remain separate from the account's private endpoint.
     fn commands_login(&self) -> Option<String> {
         let room = self.rooms.get(self.active)?;
+        if room.broadcaster || self.me.as_ref().is_some_and(|me| me.home == room.login) {
+            if let Some(owner) = &self.workspace {
+                return Some(format!("owner:{}", owner.key));
+            }
+        }
         match crate::platform::Platform::of(&room.login) {
             crate::platform::Platform::Twitch if !room.login.is_empty() => Some(room.login.clone()),
             _ if room.broadcaster => self.me.as_ref().map(|m| m.login.clone()).filter(|l| !l.is_empty()),
@@ -971,7 +987,7 @@ impl App {
     /// Keeps the open chat's bot commands at hand.
     pub(super) fn keep_commands(&mut self, ctx: &egui::Context) {
         if let Some(login) = self.commands_login() {
-            self.bot_commands.want(&self.rt, ctx, &login, COMMANDS_FRESH);
+            self.bot_commands.want(&self.rt, ctx, &self.backend, &login, COMMANDS_FRESH);
         }
     }
 
@@ -1010,7 +1026,7 @@ impl App {
         };
         if command {
             if let Some(login) = self.commands_login() {
-                self.bot_commands.want(&self.rt, ctx, &login, COMMANDS_TYPING);
+                self.bot_commands.want(&self.rt, ctx, &self.backend, &login, COMMANDS_TYPING);
             }
         }
         if self.suggest.closed_at == Some(start) {

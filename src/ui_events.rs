@@ -104,6 +104,9 @@ pub enum Ui {
     },
     /// The Moomu sign-in, or its live feed, changed.
     Moomu(MoomuState),
+    Workspace(crate::moomu::Me),
+    Checks(crate::moomu::Checks),
+    CommandsChanged,
     /// A Kick or YouTube sign-in changed. `client_id` is the app it uses or would use, and
     /// `has_secret` says whether its secret is saved.
     Account {

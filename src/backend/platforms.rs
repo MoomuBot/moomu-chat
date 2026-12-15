@@ -13,13 +13,6 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
-fn service(p: Platform) -> &'static str {
-    match p {
-        Platform::Kick => "kick",
-        _ => "youtube",
-    }
-}
-
 fn provider(p: Platform) -> &'static oauth::Provider {
     match p {
         Platform::Kick => &kick::PROVIDER,
@@ -71,16 +64,18 @@ impl Backend {
         }
     }
 
-    /// Kick and YouTube through Moomu, where they are linked there.
-    pub(super) async fn lend_platforms(&self) {
-        for p in [Platform::Kick, Platform::YouTube] {
-            if self.unlent(p).load(Ordering::Relaxed) {
-                continue;
-            }
-            if let Err(e) = self.lend_platform(p, false).await {
-                log::info!("{} through moomu: {e}", service(p));
-            }
+    pub(super) async fn initial_platform(&self, p: Platform, checks: Option<&crate::moomu::Checks>) {
+        if !crate::moomu::Checks::should_try(checks, p) || self.unlent(p).load(Ordering::Relaxed) {
+            return;
         }
+        let attempt = tokio::time::timeout(std::time::Duration::from_secs(6), self.lend_platform(p, false)).await;
+        let error = match attempt {
+            Ok(Ok(())) | Ok(Err(LendError::SignedOut)) => return,
+            Ok(Err(LendError::Needs { code, .. })) if matches!(code.as_str(), "platform_off" | "not_linked") => return,
+            Ok(Err(e)) => e.to_string(),
+            Err(_) => "Connection timed out. Retrying automatically.".into(),
+        };
+        self.tell_account(p, AccountState::Failed(error), &Tokens::default());
     }
 
     /// Uses the sign-in Moomu keeps for `p`: Moomu renews it, so nothing here runs out. It
@@ -89,7 +84,7 @@ impl Backend {
         let Some(broker) = self.broker.read().await.clone() else {
             return Err(LendError::SignedOut);
         };
-        let lent = broker.lend(service(p), false).await?;
+        let lent = broker.lend(p.service(), false).await?;
         self.install_platform(p, broker, lent, update_home).await
     }
 
@@ -112,7 +107,7 @@ impl Backend {
             provider(p),
             tokens.clone(),
             broker,
-            service(p),
+            p.service(),
             Box::new(move || {
                 notify(Ui::Account {
                     platform: p,
@@ -248,7 +243,7 @@ impl Backend {
         if key == "twitch" {
             return self.twitch_changed(linked).await;
         }
-        let Some(p) = [Platform::Kick, Platform::YouTube].into_iter().find(|p| service(*p) == key) else {
+        let Some(p) = [Platform::Kick, Platform::YouTube].into_iter().find(|p| p.service() == key) else {
             return;
         };
         if !linked {
@@ -264,53 +259,38 @@ impl Backend {
                     c.cancel();
                 }
             }
-            Err(e) => log::info!("{} through moomu after linking: {e}", service(p)),
+            Err(e) => log::info!("{} through moomu after linking: {e}", p.service()),
         }
     }
 
-    /// After Moomu's feed comes back: picks up a platform linked meanwhile, and lets go of one
-    /// that was unlinked.
-    pub(super) async fn recheck_lent(&self) {
-        let Some(broker) = self.broker.read().await.clone() else { return };
-        // Twitch switched off or on meanwhile.
-        let twitch = self.twitch.read().await.clone();
-        match broker.lend("twitch", false).await {
-            Ok(lent) => {
-                let changed = match twitch {
-                    Some(c) => c.tokens().await.user_id != lent.user_id,
-                    None => true,
-                };
-                if changed {
-                    self.twitch_changed(true).await;
+    /// The readers' identities matter more than the last received snapshot: a link
+    /// could have changed while the app was asleep or a token request failed.
+    pub(super) async fn reconcile(&self, previous: Option<&crate::moomu::Checks>, checks: &crate::moomu::Checks) {
+        for p in [Platform::Kick, Platform::YouTube, Platform::Twitch] {
+            let id = match p {
+                Platform::Twitch => match self.twitch.read().await.clone() {
+                    Some(c) => Some(c.tokens().await.user_id),
+                    None => None,
+                },
+                _ => match self.account(p).await {
+                    Ok(c) => Some(c.tokens().await.user_id),
+                    Err(_) => None,
+                },
+            };
+            let Some(next) = checks.get(p).filter(|c| !c.off() && !c.needs_link()) else {
+                if id.is_some() {
+                    self.platform_changed(p.service(), false).await;
                 }
-            }
-            Err(LendError::Needs { code, .. }) if code == "platform_off" || code == "not_linked" => self.twitch_changed(false).await,
-            _ => {}
-        }
-        for p in [Platform::Kick, Platform::YouTube] {
-            if self.unlent(p).load(Ordering::Relaxed) {
                 continue;
+            };
+            let replaced = id.as_ref().is_some_and(|current| !next.id.is_empty() && *current != next.id);
+            if replaced {
+                // Never keep the old sender active if obtaining the replacement fails.
+                self.platform_changed(p.service(), false).await;
             }
-            let current = self.account_slot(p).read().await.clone();
-            match broker.lend(service(p), false).await {
-                Ok(lent) => {
-                    let changed = match current {
-                        Some(c) => c.tokens().await.user_id != lent.user_id,
-                        None => true,
-                    };
-                    if changed {
-                        match self.install_platform(p, broker.clone(), lent, true).await {
-                            Ok(()) => {
-                                if let Some(c) = self.platform_login.lock().await.remove(&p) {
-                                    c.cancel();
-                                }
-                            }
-                            Err(e) => log::info!("{} through moomu after reconnect: {e}", service(p)),
-                        }
-                    }
-                }
-                Err(LendError::Needs { .. }) if current.is_some() => self.platform_changed(service(p), false).await,
-                _ => {}
+            let relinked = previous.and_then(|old| old.get(p)).is_some_and(|old| next.linked_at != old.linked_at);
+            if (id.is_none() || replaced || relinked) && crate::moomu::Checks::should_try(Some(checks), p) {
+                self.platform_changed(p.service(), true).await;
             }
         }
     }
