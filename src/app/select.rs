@@ -28,6 +28,17 @@ pub fn item_len(it: &Item) -> usize {
     }
 }
 
+/// egui measures cursor stops from the left edge. For a shaped right-to-left
+/// word the first logical character is at the opposite end. This conversion
+/// also maps the logical selection back to the rectangle to highlight.
+fn cursor_index(text: &str, index: usize) -> usize {
+    if !text.is_ascii() && unicode_bidi::get_base_direction(text) == unicode_bidi::Direction::Rtl {
+        text.chars().count().saturating_sub(index)
+    } else {
+        index
+    }
+}
+
 /// The spot under the pointer in a row, or None if the row has nothing to select.
 pub fn point_at(seq: u64, l: &Layout, rrect: Rect, p: Pos2) -> Option<SelPoint> {
     let mut best: Option<(f32, usize, Rect)> = None;
@@ -60,13 +71,14 @@ pub fn point_at(seq: u64, l: &Layout, rrect: Rect, p: Pos2) -> Option<SelPoint> 
     let len = item_len(it);
     let ch = match &it.kind {
         ItemKind::Galley(g) => {
-            if p.x <= r.left() {
+            let visual = if p.x <= r.left() {
                 0
             } else if p.x >= r.right() {
                 len
             } else {
                 g.cursor_from_pos(p - r.min).index.0.min(len)
-            }
+            };
+            cursor_index(g.text(), visual)
         }
         _ => (p.x > r.center().x) as usize,
     };
@@ -86,6 +98,8 @@ pub fn span(range: (Pos, Pos), ri: usize, ii: usize, len: usize) -> Option<(usiz
 
 /// Boxes behind the selected characters of a word or line of text, relative to the galley.
 pub fn galley_boxes(g: &Galley, lo: usize, hi: usize) -> Vec<Rect> {
+    let (a, b) = (cursor_index(g.text(), lo), cursor_index(g.text(), hi));
+    let (lo, hi) = (a.min(b), a.max(b));
     let ra = g.pos_from_cursor(CCursor::new(lo));
     let rb = g.pos_from_cursor(CCursor::new(hi));
     if (ra.min.y - rb.min.y).abs() < 1.0 {
@@ -98,6 +112,15 @@ pub fn galley_boxes(g: &Galley, lo: usize, hi: usize) -> Vec<Rect> {
     }
     v.push(Rect::from_min_max(pos2(0.0, rb.min.y), pos2(rb.min.x, rb.max.y)));
     v
+}
+
+#[test]
+fn maps_rtl_cursor_stops_back_to_the_original_text() {
+    assert_eq!(cursor_index("שלום", 0), 4);
+    assert_eq!(cursor_index("שלום", 4), 0);
+    assert_eq!(cursor_index("سلام", 1), 3);
+    assert_eq!(cursor_index("한국어", 1), 1);
+    assert_eq!(cursor_index("123", 0), 0);
 }
 
 impl App {

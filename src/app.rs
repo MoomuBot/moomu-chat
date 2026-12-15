@@ -22,6 +22,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 
 mod band;
+mod bidi;
 mod card;
 mod catalog;
 mod chrome;
@@ -370,6 +371,8 @@ struct Flow<'a> {
     x: f32,
     y: f32,
     line: Vec<Item>,
+    // The message can read right to left. Its timestamp, badges and author stay put.
+    body: Option<(usize, unicode_bidi::Level)>,
     items: Vec<Item>,
     provisional: Vec<String>,
     dim: bool,
@@ -377,11 +380,15 @@ struct Flow<'a> {
 
 impl<'a> Flow<'a> {
     fn new(painter: &'a egui::Painter, images: &'a Images, left: f32, right: f32, y: f32) -> Self {
-        Self { painter, images, left, right, x: left, y, line: Vec::new(), items: Vec::new(), provisional: Vec::new(), dim: false }
+        Self { painter, images, left, right, x: left, y, line: Vec::new(), body: None, items: Vec::new(), provisional: Vec::new(), dim: false }
     }
 
     /// Allow a small optical overhang for emotes, while keeping adjacent rows separate.
     fn break_line(&mut self) {
+        if let Some((start, level)) = &mut self.body {
+            bidi::position(&mut self.line[*start..], *level);
+            *start = 0;
+        }
         let h = self
             .line
             .iter()
@@ -447,6 +454,21 @@ impl<'a> Flow<'a> {
     }
 
     fn word(&mut self, word: String, format: &TextFormat, width: f32, hit: Option<Hit>) {
+        // A space between two scripts can have a different bidi level from
+        // either word. Keep it selectable and let it move independently.
+        if self.body.is_some() {
+            if let Some(run) = word.strip_suffix(' ') {
+                if !run.is_empty() {
+                    self.word(run.to_owned(), format, width, hit.clone());
+                }
+                let mut job = LayoutJob::single_section(" ".into(), format.clone());
+                job.keep_trailing_whitespace = true;
+                let g = self.painter.layout_job(job);
+                let w = g.size().x.min((self.right - self.x).max(0.0));
+                self.place(vec2(w, g.size().y), ItemKind::Galley(g), hit, 0.0);
+                return;
+            }
+        }
         let mut job = LayoutJob::single_section(word, format.clone());
         job.wrap.max_width = width.max(1.0);
         job.wrap.break_anywhere = true;
@@ -527,6 +549,7 @@ fn name_color(hex: &str) -> Color32 {
 }
 
 fn layout_parts(flow: &mut Flow, parts: &[Part], color: Color32, gone: bool, cx: &LayoutCx) {
+    flow.body = bidi::direction(parts).map(|level| (flow.line.len(), level));
     let c = p();
     let prefs = crate::settings::get();
     let text_color = if gone { c.muted } else { color };
