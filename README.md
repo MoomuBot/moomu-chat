@@ -22,7 +22,7 @@ Open the smile button or type `:` followed by a name. Pick a result with **Tab**
 - Right-click a message for **Pin for me**. A local pin stays in your window. Authorized Twitch moderators can also pin and unpin publicly. Chat reads the current [Twitch pin](https://dev.twitch.tv/docs/api/reference/chat#get-pinned-chat-message) when you join and periodically while connected. Kick gifts respect the timer in the gift event. Ordinary Kick moderator pins are unavailable.
 - Open a chatter's card for message history and available moderation actions. Moderator permissions are checked by each service.
 - Twitch uses IRC and EventSub. Recent Twitch history comes from [recent-messages.robotty.de](https://recent-messages.robotty.de). Kick sends messages from the connected channel through Moomu's webhooks. Other Kick tabs are send-only.
-- YouTube tabs for the same live chat share a reader. Chat waits for the requested polling interval, backs off on temporary throttling and distinguishes an exhausted project quota. The Moomu bot's server-side reader operates separately.
+- Your linked YouTube broadcast uses Moomu’s existing chat reader. The bot, merged chat and separate tabs share that connection. Other broadcasts have their own reader, shared by all tabs for that live chat. Moomu pauses on temporary limits and reconnects after the daily allowance resets at midnight Pacific. A direct video link also works when channel searches are limited.
 
 ## Develop
 

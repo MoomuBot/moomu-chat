@@ -55,7 +55,27 @@ impl ApiError {
         self.status == 401
     }
 
+    pub(crate) fn quota_exceeded(&self) -> bool {
+        matches!(self.reason.as_str(), "quotaExceeded" | "dailyLimitExceeded" | "DAILY_LIMIT_EXCEEDED" | "QUOTA_EXCEEDED")
+    }
+
+    pub(crate) fn throttled(&self) -> bool {
+        !self.quota_exceeded()
+            && (self.status == 429
+                || matches!(
+                    self.reason.as_str(),
+                    "rateLimitExceeded" | "userRateLimitExceeded" | "userRequestsExceedRateLimit" | "RATE_LIMIT_EXCEEDED" | "RESOURCE_EXHAUSTED"
+                ))
+    }
+
+    pub(crate) fn invalid_page_token(&self) -> bool {
+        matches!(self.reason.as_str(), "pageTokenInvalid" | "invalidPageToken" | "INVALID_PAGE_TOKEN")
+    }
+
     pub(crate) fn from_body(status: StatusCode, v: &Value, service: &str) -> Self {
+        // Google transcodes a streamed method to a JSON array even when the
+        // HTTP request fails. A terminal error may follow successful pages.
+        let v = v.as_array().and_then(|a| a.iter().rev().find(|x| x.get("error").is_some())).unwrap_or(v);
         let message = v["error"]["message"]
             .as_str()
             .or_else(|| v["message"].as_str())
@@ -64,15 +84,8 @@ impl ApiError {
             .filter(|m| !m.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| format!("{service} answered {}", status.as_u16()));
-        let error = &v["error"];
-        let reason = [&error["errors"], &error["details"]]
-            .into_iter()
-            .flat_map(|list| list.as_array().into_iter().flatten())
-            .filter_map(|detail| detail["reason"].as_str())
-            .find(|reason| !reason.is_empty())
-            .or_else(|| error["status"].as_str())
-            .unwrap_or_default()
-            .to_string();
+        let error = v.get("error").filter(|e| e.is_object()).unwrap_or(v);
+        let reason = google_reason(error);
         let retry_after = error["details"]
             .as_array()
             .into_iter()
@@ -83,6 +96,50 @@ impl ApiError {
             .max();
         Self { status: status.as_u16(), message, reason, retry_after }
     }
+}
+
+/// YouTube can return a generic "forbidden" alongside a precise ErrorInfo.
+/// A quota's period matters more than the outer 403 or 429 status.
+fn google_reason(error: &Value) -> String {
+    let reasons = [&error["errors"], &error["details"]]
+        .into_iter()
+        .flat_map(|list| list.as_array().into_iter().flatten())
+        .filter_map(|d| d["reason"].as_str())
+        .filter(|s| !s.is_empty());
+    let mut reason = "";
+    for r in reasons {
+        if matches!(r, "dailyLimitExceeded" | "DAILY_LIMIT_EXCEEDED") {
+            return r.to_owned();
+        }
+        if reason.is_empty()
+            || matches!(reason, "forbidden" | "badRequest" | "invalidValue" | "PERMISSION_DENIED" | "RESOURCE_EXHAUSTED")
+            || matches!(
+                r,
+                "rateLimitExceeded" | "userRateLimitExceeded" | "userRequestsExceedRateLimit" | "RATE_LIMIT_EXCEEDED" | "quotaExceeded" | "QUOTA_EXCEEDED"
+            )
+        {
+            reason = r;
+        }
+    }
+    for detail in error["details"].as_array().into_iter().flatten() {
+        let metadata = &detail["metadata"];
+        let limit = metadata["quota_limit"].as_str().unwrap_or_default().to_ascii_lowercase();
+        let unit = metadata["quota_unit"].as_str().unwrap_or_default().split('/').nth(1);
+        if matches!(unit, Some("d" | "day")) || limit.contains("perday") {
+            return "dailyLimitExceeded".into();
+        }
+        if matches!(unit, Some("s" | "min" | "h")) || limit.contains("perminute") || limit.contains("persecond") {
+            return "rateLimitExceeded".into();
+        }
+    }
+    if reason.is_empty() {
+        reason = error["status"].as_str().unwrap_or_default();
+    }
+    reason.to_owned()
+}
+
+pub(crate) fn server_delay(response: &reqwest::Response) -> Option<Duration> {
+    response.headers().get(reqwest::header::RETRY_AFTER).and_then(|h| h.to_str().ok()).and_then(retry_after)
 }
 
 fn retry_after(header: &str) -> Option<Duration> {
@@ -151,6 +208,10 @@ pub struct Account {
 }
 
 impl Account {
+    pub(crate) fn youtube_broker(&self) -> Option<&crate::moomu::Broker> {
+        self.lent.as_ref().filter(|(_, p)| *p == "youtube").map(|(broker, _)| broker.as_ref())
+    }
+
     /// A sign-in Moomu keeps and renews. Nothing about it is saved here.
     pub fn lent(
         provider: &'static Provider,
@@ -257,28 +318,41 @@ impl Account {
         url: &str,
         query: &[(&str, String)],
         body: Option<&Value>,
+        refreshed: &mut bool,
     ) -> Result<reqwest::Response, ApiError> {
-        let mut r = self.send(client, &method, url, query, body, false).await?;
-        if r.status() == StatusCode::UNAUTHORIZED {
-            r = self.send(client, &method, url, query, body, true).await?;
-            if r.status() == StatusCode::UNAUTHORIZED {
-                (self.rejected)();
+        let shared_quota = self.provider.name == "YouTube" && !url.ends_with("/search");
+        if shared_quota {
+            if let Some(wait) = self.readers.quota_wait() {
+                return Err(ApiError { status: 403, reason: "quotaExceeded".into(), message: "YouTube daily limit".into(), retry_after: Some(wait) });
             }
+        }
+        // A streaming endpoint can reject the token at the HTTP layer or
+        // later inside a page. Both use one renewal budget per request.
+        let mut r = self.send(client, &method, url, query, body, *refreshed).await?;
+        if r.status() == StatusCode::UNAUTHORIZED && !*refreshed {
+            *refreshed = true;
+            r = self.send(client, &method, url, query, body, true).await?;
+        }
+        if r.status() == StatusCode::UNAUTHORIZED {
+            (self.rejected)();
         }
         if r.status().is_success() {
             return Ok(r);
         }
         let status = r.status();
-        let wait = r.headers().get(reqwest::header::RETRY_AFTER).and_then(|h| h.to_str().ok()).and_then(retry_after);
+        let wait = server_delay(&r);
         let v: Value = r.json().await.unwrap_or(Value::Null);
         let mut error = ApiError::from_body(status, &v, self.provider.name);
         error.retry_after = error.retry_after.max(wait);
+        if shared_quota && error.quota_exceeded() {
+            self.readers.pause_quota(error.retry_after);
+        }
         Err(error)
     }
 
     /// One call to the service's API, answered as JSON (null when the answer is empty).
     pub async fn call(&self, method: Method, url: &str, query: &[(&str, String)], body: Option<&Value>) -> Result<Value, ApiError> {
-        let r = self.checked(&self.http, method, url, query, body).await?;
+        let r = self.checked(&self.http, method, url, query, body, &mut false).await?;
         let bytes = r.bytes().await.map_err(|e| ApiError::new(0, e.to_string()))?;
         if bytes.iter().all(u8::is_ascii_whitespace) {
             return Ok(Value::Null);
@@ -287,8 +361,12 @@ impl Account {
     }
 
     /// A GET whose answer stays open and arrives in pieces.
-    pub async fn stream(&self, url: &str, query: &[(&str, String)]) -> Result<reqwest::Response, ApiError> {
-        self.checked(&self.stream_http, Method::GET, url, query, None).await
+    pub async fn stream(&self, url: &str, query: &[(&str, String)], refreshed: &mut bool) -> Result<reqwest::Response, ApiError> {
+        self.checked(&self.stream_http, Method::GET, url, query, None, refreshed).await
+    }
+
+    pub(crate) fn stream_rejected(&self) {
+        (self.rejected)();
     }
 }
 
@@ -302,9 +380,17 @@ pub struct ObjectScanner {
     escaped: bool,
     start: usize,
     pos: usize,
+    invalid: bool,
 }
 
 impl ObjectScanner {
+    pub fn invalid(&self) -> bool {
+        self.invalid
+    }
+    pub fn incomplete(&self) -> bool {
+        self.depth > 0
+    }
+
     pub fn push(&mut self, chunk: &[u8]) -> Vec<Value> {
         self.buf.extend_from_slice(chunk);
         let mut out = Vec::new();
@@ -328,8 +414,13 @@ impl ObjectScanner {
             } else if c == b'}' && self.depth > 0 {
                 self.depth -= 1;
                 if self.depth == 0 {
-                    if let Ok(v) = serde_json::from_slice::<Value>(&self.buf[self.start..=self.pos]) {
-                        out.push(v);
+                    match serde_json::from_slice::<Value>(&self.buf[self.start..=self.pos]) {
+                        Ok(v) => out.push(v),
+                        Err(_) => {
+                            // Don't silently jump the resume token past a malformed page.
+                            self.invalid = true;
+                            break;
+                        }
                     }
                     self.buf.drain(..=self.pos);
                     self.pos = 0;
@@ -346,7 +437,7 @@ impl ObjectScanner {
         }
         // An object that never ends is not worth holding on to.
         if self.buf.len() > 8 * 1024 * 1024 {
-            *self = Self::default();
+            *self = Self { invalid: true, ..Default::default() };
         }
         out
     }
@@ -367,6 +458,48 @@ mod tests {
         assert_eq!(account.tokens().await.access, "old");
         assert!(account.take_lent(&Tokens { access: "renewed".into(), ..initial }).await);
         assert_eq!(account.tokens().await.access, "renewed");
+    }
+
+    #[test]
+    fn google_distinguishes_daily_limits_from_short_throttles() {
+        let cases = [
+            ("quotaExceeded", "RATE_LIMIT_EXCEEDED", "QueriesPerDayPerProject", true),
+            ("userRateLimitExceeded", "RATE_LIMIT_EXCEEDED", "QueriesPerMinutePerUser", false),
+            ("forbidden", "QUOTA_EXCEEDED", "QueriesPerMinutePerProject", false),
+            ("forbidden", "RATE_LIMIT_EXCEEDED", "", false),
+            ("quotaExceeded", "", "", true),
+        ];
+        for (legacy, reason, limit, daily) in cases {
+            let body = serde_json::json!([{"error":{
+                "code": 403, "status": "PERMISSION_DENIED",
+                "errors": [{"reason":legacy}],
+                "details":[
+                    {"reason":reason,"metadata":{"quota_limit":limit}},
+                    {"retryDelay":"3s"}, {"retryDelay":"42.25s"}
+                ]
+            }}]);
+            let e = ApiError::from_body(StatusCode::FORBIDDEN, &body, "YouTube");
+            assert_eq!(e.throttled(), !daily, "{legacy} {reason} {limit}");
+            assert_eq!(e.quota_exceeded(), daily, "{legacy} {reason} {limit}");
+            assert_eq!(e.retry_after, Some(Duration::from_millis(42250)));
+        }
+        let body = serde_json::json!({"error":{"status":"RESOURCE_EXHAUSTED",
+            "details":[{"reason":"RATE_LIMIT_EXCEEDED", "metadata":{"quota_unit":"1/d/{project}"}}]}});
+        let e = ApiError::from_body(StatusCode::TOO_MANY_REQUESTS, &body, "YouTube");
+        assert!(e.quota_exceeded());
+        assert!(!e.throttled());
+    }
+
+    #[test]
+    fn both_expired_page_token_spellings_are_recoverable() {
+        for reason in ["pageTokenInvalid", "invalidPageToken"] {
+            let body = serde_json::json!([{"error":{"code":400,"errors":[{"reason":reason}]}}]);
+            assert!(ApiError::from_body(StatusCode::BAD_REQUEST, &body, "YouTube").invalid_page_token());
+        }
+        let body = serde_json::json!({"error":{"code":403,"errors":[{"reason":"liveChatDisabled"}]}});
+        let e = ApiError::from_body(StatusCode::FORBIDDEN, &body, "YouTube");
+        assert_eq!(e.reason, "liveChatDisabled");
+        assert!(!e.invalid_page_token() && !e.throttled() && !e.quota_exceeded());
     }
 
     #[test]

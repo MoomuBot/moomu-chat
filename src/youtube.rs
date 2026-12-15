@@ -5,12 +5,16 @@
 //! Every call counts against the Google project's daily quota (10,000 units unless Google
 //! raised it): reading costs 5 a call, sending 20, a ban 200.
 
+mod discover;
 mod emotes;
+mod relay;
+mod stream;
 pub use emotes::{global_emotes, picker_emotes};
+use stream::stream_once;
 
 use crate::lines::{self, ChatEvent};
 use crate::live::{Choice, Live, Poll};
-use crate::oauth::{Account, ApiError, ObjectScanner, Provider};
+use crate::oauth::{Account, ApiError, Provider};
 use crate::platform::{mark, Platform, YT};
 use crate::ui_events::{Notify, Ui};
 use reqwest::Method;
@@ -71,7 +75,7 @@ pub async fn find(acct: &Account, key: &str, me: &str) -> Result<Option<Found>, 
     if let Some(video) = rest.strip_prefix("v:") {
         return Ok(video_chat(acct, video).await?.map(|(f, chat)| Found { chat_id: chat, ..f }));
     }
-    let mut q = vec![("part", "snippet".to_string())];
+    let mut q = vec![("part", "snippet,contentDetails".to_string())];
     if rest.starts_with('@') {
         q.push(("forHandle", rest.to_string()));
     } else {
@@ -82,6 +86,7 @@ pub async fn find(acct: &Account, key: &str, me: &str) -> Result<Option<Found>, 
     let Some(id) = ch["id"].as_str().filter(|i| !i.is_empty()) else {
         return Ok(None);
     };
+    acct.readers.discovery.remember_uploads(id, ch);
     let mut found = Found { channel_id: id.into(), name: ch["snippet"]["title"].as_str().unwrap_or(id).to_string(), chat_id: None };
     found.chat_id = live_chat(acct, &found.channel_id, me).await?;
     Ok(Some(found))
@@ -92,13 +97,7 @@ pub async fn live_chat(acct: &Account, channel_id: &str, me: &str) -> Result<Opt
     if channel_id == me {
         return own_live(acct).await;
     }
-    let q =
-        [("part", "id".to_string()), ("channelId", channel_id.to_string()), ("eventType", "live".into()), ("type", "video".into()), ("maxResults", "1".into())];
-    let v = acct.call(Method::GET, &format!("{API}/search"), &q, None).await?;
-    let Some(video) = v["items"][0]["id"]["videoId"].as_str() else {
-        return Ok(None);
-    };
-    Ok(video_chat(acct, video).await?.and_then(|(_, chat)| chat))
+    discover::other_live(acct, channel_id).await
 }
 
 /// Who the signed-in channel is, for telling when a line mentions or answers them.
@@ -333,6 +332,9 @@ impl Seen {
 
 #[derive(Default)]
 pub(crate) struct Readers {
+    discovery: discover::Cache,
+    relay: relay::Cache,
+    quota_until: std::sync::atomic::AtomicI64,
     feeds: Mutex<HashMap<String, std::sync::Weak<Publisher>>>,
     own: tokio::sync::Mutex<Option<(std::time::Instant, Option<String>)>>,
 }
@@ -355,6 +357,9 @@ enum Stop {
 }
 
 async fn run(notify: Notify, acct: Arc<Account>, me: Me, s: Start, shared: Arc<Shared>) {
+    if relay::is_home(&s, &me) && relay::follow(&notify, &acct, &me, &s, &shared, None).await {
+        return;
+    }
     let say = |text: &str| notify(Ui::Chat { channel: s.route.clone(), batch: vec![ChatEvent::Sys { text: text.into() }] });
     let mut emote_lookup = tokio::task::JoinSet::new();
     let mut announced = false;
@@ -386,7 +391,7 @@ async fn run(notify: Notify, acct: Arc<Account>, me: Me, s: Start, shared: Arc<S
                     say(if quota(&e) { DAILY_NOTICE } else { "YouTube asked Chat to slow down. Checking again automatically." });
                 }
                 delayed = true;
-                let rest = if quota(&e) { Duration::from_secs(3600) } else { retry_wait(&e, backoff) };
+                let rest = if quota(&e) { acct.readers.pause_quota(e.retry_after) } else { retry_wait(&e, backoff) };
                 backoff = (rest * 2).min(Duration::from_secs(300));
                 tokio::time::sleep(rest).await;
                 continue;
@@ -404,6 +409,13 @@ async fn run(notify: Notify, acct: Arc<Account>, me: Me, s: Start, shared: Arc<S
         };
         delayed = false;
         backoff = Duration::from_secs(5);
+        if !relay::is_home(&s, &me) && found.channel_id == me.channel_id {
+            // A video opened explicitly must never switch to another simultaneous broadcast.
+            let video = s.key.starts_with("yt:v:");
+            if (!video || found.chat_id.is_some()) && relay::follow(&notify, &acct, &me, &s, &shared, found.chat_id.as_deref().filter(|_| video)).await {
+                return;
+            }
+        }
         emotes::set_channel(&mut emote_lookup, &shared, &notify, &s.route, &found.channel_id);
         let own = !me.channel_id.is_empty() && found.channel_id == me.channel_id;
         if !announced && !s.merged {
@@ -447,7 +459,7 @@ async fn run(notify: Notify, acct: Arc<Account>, me: Me, s: Start, shared: Arc<S
             Stop::Quota => {
                 say(DAILY_NOTICE);
                 delayed = true;
-                tokio::time::sleep(Duration::from_secs(3600)).await;
+                tokio::time::sleep(acct.readers.quota_wait().unwrap_or(POLL_FLOOR)).await;
             }
             Stop::SignedOut => return,
         }
@@ -522,7 +534,7 @@ impl Seen {
     }
 }
 
-const DAILY_NOTICE: &str = "YouTube’s daily project quota is exhausted. Chat will retry automatically after the quota resets.";
+const DAILY_NOTICE: &str = "Moomu reached YouTube’s daily limit. Chat will reconnect automatically after midnight Pacific. You can still use YouTube Studio.";
 
 fn stop_for(e: &ApiError) -> Option<Stop> {
     match e.reason.as_str() {
@@ -535,11 +547,11 @@ fn stop_for(e: &ApiError) -> Option<Stop> {
 }
 
 fn quota(e: &ApiError) -> bool {
-    matches!(e.reason.as_str(), "quotaExceeded" | "dailyLimitExceeded" | "DAILY_LIMIT_EXCEEDED" | "QUOTA_EXCEEDED")
+    e.quota_exceeded()
 }
 
 fn throttled(e: &ApiError) -> bool {
-    e.status == 429 || matches!(e.reason.as_str(), "rateLimitExceeded" | "userRateLimitExceeded" | "RATE_LIMIT_EXCEEDED" | "RESOURCE_EXHAUSTED")
+    e.throttled()
 }
 
 // Measure from the response, not the request. Never shorten a server delay,
@@ -677,6 +689,15 @@ async fn pump(acct: &Account, chat_id: &str, tx: &Publisher) -> Stop {
                 wait.max(POLL_FLOOR)
             }
             Err(e) => {
+                if quota(&e) {
+                    acct.readers.pause_quota(e.retry_after);
+                }
+                if e.invalid_page_token() && token.take().is_some() {
+                    // A new baseline is history, not a burst of new alerts.
+                    *tx.history.lock().unwrap_or_else(|p| p.into_inner()) = History::default();
+                    tokio::time::sleep(retry_wait(&e, backoff)).await;
+                    continue;
+                }
                 if let Some(stop) = stop_for(&e) {
                     return stop;
                 }
@@ -689,7 +710,8 @@ async fn pump(acct: &Account, chat_id: &str, tx: &Publisher) -> Stop {
                 rest
             }
         };
-        tokio::time::sleep(rest).await;
+        let floor = if streaming { POLL_FLOOR } else { Duration::from_secs(20) };
+        tokio::time::sleep(rest.max(floor)).await;
     }
 }
 
@@ -743,50 +765,8 @@ fn deliver(notify: &Notify, me: &Me, route: &str, page: &Value, seen: &mut Seen,
     }
 }
 
-async fn stream_once(acct: &Account, q: &[(&str, String)], tx: &Publisher, token: &mut Option<String>) -> Result<Read, ApiError> {
-    let mut r = match acct.stream(&format!("{API}/liveChat/messages/stream"), q).await {
-        Ok(r) => r,
-        Err(e) if supports_fallback(&e) => return Ok(Read::NoStream),
-        Err(e) => return Err(e),
-    };
-    let mut scan = ObjectScanner::default();
-    let mut got = false;
-    let mut wait = POLL_FLOOR;
-    loop {
-        let chunk = match r.chunk().await {
-            Ok(Some(c)) => c,
-            Ok(None) => break,
-            Err(e) => {
-                if got {
-                    break;
-                }
-                return Err(ApiError { retry_after: None, status: 0, message: e.to_string(), reason: String::new() });
-            }
-        };
-        for v in scan.push(&chunk) {
-            if v.get("error").is_some() {
-                let code = v["error"]["code"]
-                    .as_u64()
-                    .and_then(|n| u16::try_from(n).ok())
-                    .and_then(|n| reqwest::StatusCode::from_u16(n).ok())
-                    .unwrap_or(reqwest::StatusCode::BAD_GATEWAY);
-                return Err(ApiError::from_body(code, &v, "YouTube"));
-            }
-            got = true;
-            match publish(tx, v, false, token) {
-                Read::Again(duration) => wait = duration,
-                end => return Ok(end),
-            }
-        }
-    }
-    if !got {
-        return Ok(Read::NoStream);
-    }
-    Ok(Read::Again(wait))
-}
-
 fn chat_of(shared: &Shared) -> Result<String, String> {
-    shared.chat_id().ok_or_else(|| "This YouTube channel isn't live, so its chat is closed.".to_string())
+    shared.chat_id().ok_or_else(|| "YouTube chat isn’t available right now.".to_string())
 }
 
 pub async fn send(acct: &Account, shared: &Shared, text: &str) -> Result<(), String> {
@@ -837,7 +817,8 @@ fn said(e: &ApiError) -> String {
         _ if quota(e) => "YouTube’s daily project quota is exhausted. Try again after midnight Pacific.".into(),
         _ if throttled(e) => format!("YouTube asked Chat to slow down. Try again in {} seconds.", retry_wait(e, POLL_FLOOR).as_secs()),
         "forbidden" | "insufficientPermissions" => "YouTube says this account may not do that here.".into(),
-        "liveChatEnded" => "That YouTube stream has ended.".into(),
+        "liveChatDisabled" => "Chat is turned off for this YouTube broadcast.".into(),
+        "liveChatEnded" | "liveChatNotFound" => "That YouTube chat has ended.".into(),
         _ => format!("YouTube said: {e}"),
     }
 }

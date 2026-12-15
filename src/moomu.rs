@@ -190,6 +190,11 @@ pub struct Broker {
 }
 
 impl Broker {
+    /// The owner's app-only chat feed. Never send the Google credential to this endpoint.
+    pub(crate) fn youtube_feed(&self) -> reqwest::RequestBuilder {
+        self.http.get(format!("{}/v1/channels/{}/platforms/youtube/chat", self.base, self.key)).bearer_auth(&self.token)
+    }
+
     pub fn new(base: &str, token: String, key: String, needs: NeedsHook) -> Result<Self, String> {
         Ok(Self { http: http_client()?, base: base.to_string(), token, key, needs, revoked: CancellationToken::new() })
     }
