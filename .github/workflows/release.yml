@@ -30,12 +30,13 @@ jobs:
             os: windows-latest
             target: x86_64-pc-windows-msvc
             formats: nsis
+          # Cross-compile Apple Silicon on Intel while the hosted ARM pool is saturated.
           - name: macOS (Apple Silicon)
-            os: macos-latest
+            os: macos-15-intel
             target: aarch64-apple-darwin
             formats: app,dmg
           - name: macOS (Intel)
-            os: macos-latest
+            os: macos-15-intel
             target: x86_64-apple-darwin
             formats: app,dmg
           - name: Linux
@@ -69,6 +70,10 @@ jobs:
           # cargo-packager reads the app from target/release.
           mkdir -p target/release
           exe=moomu-chat; [ "$RUNNER_OS" = Windows ] && exe=moomu-chat.exe
+          if [ "$RUNNER_OS" = macOS ]; then
+            arch=x86_64; [ "${{ matrix.target }}" = aarch64-apple-darwin ] && arch=arm64
+            lipo -verify_arch "$arch" "target/${{ matrix.target }}/release/$exe"
+          fi
           cp "target/${{ matrix.target }}/release/$exe" "target/release/$exe"
       - name: Fetch AppImage's AppRun readable by everyone
         if: runner.os == 'Linux'
