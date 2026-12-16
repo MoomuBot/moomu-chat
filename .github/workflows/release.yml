@@ -72,7 +72,7 @@ jobs:
           exe=moomu-chat; [ "$RUNNER_OS" = Windows ] && exe=moomu-chat.exe
           if [ "$RUNNER_OS" = macOS ]; then
             arch=x86_64; [ "${{ matrix.target }}" = aarch64-apple-darwin ] && arch=arm64
-            lipo -verify_arch "$arch" "target/${{ matrix.target }}/release/$exe"
+            lipo "target/${{ matrix.target }}/release/$exe" -verify_arch "$arch"
           fi
           cp "target/${{ matrix.target }}/release/$exe" "target/release/$exe"
       - name: Fetch AppImage's AppRun readable by everyone
