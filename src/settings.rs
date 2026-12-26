@@ -55,9 +55,11 @@ pub const SCALES: [u8; 5] = [90, 100, 110, 125, 150];
 pub struct Settings {
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub(crate) owners: HashMap<String, OwnerPrefs>,
-    /// 0 JetBrains Mono, 1 Inter, 2 system sans. Reading family 0 follows UI.
+    /// 0 follows Moomu's default (Inter + Jakarta), 1 Inter, 2 system sans,
+    /// 3 JetBrains Mono. 0.27.0–1 saved 0 even for untouched preferences.
     pub ui_font: u8,
     pub ui_scale: u8,
+    /// 0 follows UI, 1 JetBrains Mono, 2 Inter, 3 system sans.
     pub read_font: u8,
     pub read_size: u32,
     pub read_bold: bool,
@@ -322,8 +324,18 @@ impl Settings {
         SCALES.get(self.ui_scale as usize).copied().unwrap_or(100) as f32 / 100.
     }
 
+    /// Body face index. Retain the original reading IDs so an explicitly
+    /// selected message font survives changes to the interface default.
+    pub fn interface_font(&self) -> u8 {
+        match self.ui_font {
+            3 => 0,
+            2 => 2,
+            _ => 1,
+        }
+    }
+
     pub fn resolved_font(&self) -> u8 {
-        self.read_font.checked_sub(1).unwrap_or(self.ui_font).min(2)
+        self.read_font.checked_sub(1).unwrap_or_else(|| self.interface_font()).min(2)
     }
 
     pub fn reading_size(&self) -> f32 {
@@ -551,6 +563,19 @@ mod tests {
     }
 
     #[test]
+    fn interface_default_upgrades_to_inter_and_explicit_fonts_survive() {
+        for json in ["{}", r#"{"ui_font":0,"read_font":0}"#, r#"{"ui_font":1,"read_font":0}"#] {
+            let s: Settings = serde_json::from_str(json).unwrap();
+            assert_eq!((s.interface_font(), s.resolved_font()), (1, 1));
+        }
+        for (ui, read, expected) in [(0, 1, (1, 0)), (2, 0, (2, 2)), (2, 2, (2, 1)), (1, 3, (1, 2)), (3, 0, (0, 0))] {
+            let s = Settings { ui_font: ui, read_font: read, ..Default::default() };
+            let restored: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+            assert_eq!((restored.interface_font(), restored.resolved_font()), expected);
+        }
+    }
+
+    #[test]
     fn reading_and_interface_preferences_are_independent_and_bounded() {
         let mut s = Settings { ui_font: 2, read_font: 0, ui_scale: 4, read_size: 80, leading: 90, reduce_motion: true, ..Settings::default() };
         assert_eq!(s.resolved_font(), 2);
@@ -567,7 +592,7 @@ mod tests {
         s.reset_reading();
         assert_eq!(s.resolved_font(), 2);
         s.reset_type();
-        assert_eq!(s.resolved_font(), 0);
+        assert_eq!(s.resolved_font(), 1);
         assert_eq!(s.scale(), 1.);
         assert!(s.reduce_motion);
     }

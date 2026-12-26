@@ -39,7 +39,16 @@ fn key_colors(ui: &egui::Ui, id: Id, resp: &Response, tone: Tone, enabled: bool)
             (if pressed { mix(fill, Color32::BLACK, 0.16) } else { mix(fill, Color32::WHITE, t * 0.05) }, theme::ON_ACCENT)
         }
         Tone::Danger => (if pressed { mix(c.red, Color32::BLACK, 0.2) } else { mix(c.red, mix(c.red, Color32::BLACK, 0.12), t) }, ON_RED),
-        Tone::Toggle(true) => (if pressed { c.barp } else { mix(c.steel, theme::accent_text(), t * 0.08) }, theme::accent_text()),
+        Tone::Toggle(true) => (if pressed { c.barp } else { selected_fill(t) }, theme::accent_text()),
+    }
+}
+
+fn selected_fill(hover: f32) -> Color32 {
+    let c = p();
+    if c.dark {
+        mix(c.steel, c.barh, hover)
+    } else {
+        mix(c.steel, theme::accent_text(), hover * 0.08)
     }
 }
 
@@ -87,7 +96,7 @@ pub fn key_at(ui: &mut egui::Ui, rect: Rect, id: Id, label: &str, icon: Option<&
     key_font_at(ui, rect, id, label, icon, theme::text_m(14.0), tone, enabled)
 }
 
-/// A key filling `rect` with its label in `font`, such as mono for durations.
+/// A key filling `rect` with its label in `font`.
 #[allow(clippy::too_many_arguments)]
 pub fn key_font_at(ui: &mut egui::Ui, rect: Rect, id: Id, label: &str, icon: Option<&str>, font: egui::FontId, tone: Tone, enabled: bool) -> Response {
     let resp = ui.interact(rect, id, if enabled { Sense::click() } else { Sense::hover() });
@@ -166,7 +175,9 @@ pub fn switch(ui: &mut egui::Ui, rect: Rect, id: Id, on: bool) -> Response {
     let resp = ui.interact(rect, id, Sense::click());
     let track = Rect::from_center_size(rect.center(), vec2(34.0, 20.0));
     let t = ui.ctx().animate_bool_with_time(id.with("knob"), on, if reduce_motion() { 0.0 } else { COLOR_TIME });
-    ui.painter().rect_filled(track, CornerRadius::same(12), mix(c.edge, theme::accent(), t));
+    // The switch needs more contrast than a divider against a dark panel.
+    let off = if c.dark { Color32::from_gray(116) } else { c.edge };
+    ui.painter().rect_filled(track, CornerRadius::same(12), mix(off, theme::accent(), t));
     let knob = pos2(track.left() + 10.0 + 14.0 * t, track.center().y);
     ui.painter().circle_filled(knob, 7.0, theme::ON_ACCENT);
     focus_ring(ui, track, &resp, CornerRadius::same(12));
@@ -286,7 +297,7 @@ pub fn segmented(ui: &mut egui::Ui, id: Id, choices: &[&str], value: &mut u8) ->
         let chosen = *value as usize == i;
         let t = hover_t(ui.ctx(), rid.with("h"), resp.hovered());
         let fill = if chosen {
-            mix(c.steel, theme::accent_text(), t * 0.08)
+            selected_fill(t)
         } else if resp.is_pointer_button_down_on() {
             c.barp
         } else {
@@ -377,11 +388,11 @@ pub fn dropdown(ui: &mut egui::Ui, id: Id, choices: &[&str], value: &mut u8) -> 
     changed
 }
 
-/// − and + keys around a mono value with its unit. Returns true when it changed.
+/// − and + keys around a value with its unit. Returns true when it changed.
 pub fn stepper(ui: &mut egui::Ui, id: Id, value: &mut u32, min: u32, max: u32, step: u32, unit: &str) -> bool {
     let c = p();
     let text = format!("{value} {unit}");
-    let g = ui.painter().layout_no_wrap(text, mono(13.0), c.ink);
+    let g = ui.painter().layout_no_wrap(text, theme::text(13.0), c.ink);
     let mid = g.size().x.max(56.0) + 16.0;
     let (rect, _) = ui.allocate_exact_size(vec2(KEY * 2.0 + mid, KEY), Sense::hover());
     let minus = Rect::from_min_size(rect.min, vec2(KEY, KEY));

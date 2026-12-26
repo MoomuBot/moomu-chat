@@ -200,7 +200,7 @@ impl App {
                 let tw = title.size().x;
                 ui.painter().galley(pos2(head_rect.left() + 16.0, head_rect.center().y - title.size().y / 2.0), title, c.ink);
                 if needs > 0 {
-                    let g = ui.painter().layout_no_wrap(needs.to_string(), mono_m(12.0), c.danger);
+                    let g = ui.painter().layout_no_wrap(needs.to_string(), text_m(12.0), c.danger);
                     let pill =
                         Rect::from_min_size(pos2(head_rect.left() + 16.0 + tw + 8.0, head_rect.center().y - 10.0), vec2((g.size().x + 12.0).max(20.0), 20.0));
                     ui.painter().rect_filled(pill, R_SM, c.danger.gamma_multiply(0.16));
@@ -252,7 +252,7 @@ impl App {
                             _ => ("info", c.ink2),
                         };
                         let tile = Rect::from_min_size(pos2(row.left() + 16.0, row.top() + 12.0), vec2(32.0, 32.0));
-                        let fill = if tint == c.ink2 { c.bar } else { tint.gamma_multiply(0.16) };
+                        let fill = if tint == c.ink2 || (c.dark && tint == theme::accent_text()) { c.bar } else { tint.gamma_multiply(0.16) };
                         ui.painter().rect_filled(tile, R_SM, fill);
                         icons::paint(ui.painter(), icon, tile.center(), 16.0, tint);
                         let tx = row.left() + text_x;

@@ -241,6 +241,10 @@ impl Tint {
 
     /// Keep attention on the message, with extra contrast when hovered.
     fn wash(self, hover: bool) -> Color32 {
+        // Keep the accent on the edge and label. The row itself is charcoal.
+        if is_dark() && self == Tint::Accent {
+            return if hover { p().bar } else { p().panel };
+        }
         let base = match self.hue() {
             None => TWITCH_RED,
             Some(Hue::Grey) => p().edge,
@@ -848,7 +852,11 @@ fn layout_row(row: &Row, width: f32, painter: &egui::Painter, images: &Images, c
         }
         ChatEvent::Event { head: title, login, name, color, parts, kind, amount, .. } => {
             let (hue, icon) = activity_look(kind, login);
-            let (fill, ink) = hue.map_or((c.bar, c.ink2), |h| (theme::mix(c.panel, h.text(), 0.12), h.text()));
+            let (fill, ink) = match hue {
+                Some(Hue::Accent) if c.dark => (c.bar, theme::accent_text()),
+                Some(h) => (theme::mix(c.panel, h.text(), 0.12), h.text()),
+                None => (c.bar, c.ink2),
+            };
             let platform = crate::platform::Platform::of(login);
             let brand_icon = match platform {
                 crate::platform::Platform::Kick => "p-kick",

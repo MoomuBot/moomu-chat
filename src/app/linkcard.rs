@@ -27,7 +27,7 @@ pub fn build_card(painter: &egui::Painter, p: &Preview, s: &crate::settings::Set
     let text_x = if side { 8.0 + 56.0 + 8.0 } else { 16.0 };
     // 16 on the right, then the 8 point strip.
     let text_w = w - text_x - 16.0 - 8.0;
-    let site = widgets::one_line(painter, p.site.clone(), mono(12.0), c.muted, text_w);
+    let site = widgets::one_line(painter, p.site.clone(), theme::text(12.0), c.muted, text_w);
     let title_text = if p.title.trim().is_empty() { p.site.clone() } else { p.title.clone() };
     let title = widgets::one_line(painter, title_text, text_m(14.0), c.ink, text_w);
     let desc = show_desc.then(|| widgets::one_line(painter, p.description.clone(), theme::text(13.0), c.ink2, text_w));

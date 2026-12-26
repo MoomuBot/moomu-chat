@@ -10,7 +10,7 @@ If Chat is using Control's sign-in, changing accounts or signing out in Control 
 
 ## Reading and catching up
 
-Open **Settings → Appearance** to change the interface font, scale, theme or motion. JetBrains Mono is the default. **Settings → Reading** can follow that font or use its own. Adjust the size, weight, line spacing and padding against the sample message. You can reset typography without clearing accounts or moderation rules.
+Open **Settings → Appearance** to change the interface font, scale, theme or motion. The default pairs Inter with Plus Jakarta Sans for headings. JetBrains Mono keeps timestamps, countdowns, login codes and regular expressions aligned. **Settings → Reading** can follow that font or use its own. Adjust the size, weight, line spacing and padding against the sample message. You can reset typography without clearing accounts or moderation rules.
 
 Use **Ctrl+F** to find a name or a phrase in the current tab’s recent messages. Narrow the results by source and message type. **Back to live** or **Ctrl+End** returns to the newest messages. Press **F1** for keyboard help.
 
@@ -52,4 +52,4 @@ On Linux you need `libxkbcommon-dev libgl1-mesa-dev libwayland-dev libx11-dev li
 
 Bump `version` in `Cargo.toml`, then run the Release workflow (or push a tag `v<version>`). It builds installers with [cargo-packager](https://github.com/crabnebula-dev/cargo-packager). With the `TAURI_SIGNING_PRIVATE_KEY` secret set, it signs the update files and publishes `latest.json`, and installed copies offer "Restart to update" in a toast and in Settings > About. The matching public key is `UPDATE_PUBKEY` in `src/backend.rs`.
 
-The desktop UI uses Inter, Plus Jakarta Sans and Geist Mono. Font licenses are in [assets/fonts](assets/fonts). The application icon source is [assets/logo.svg](assets/logo.svg).
+The desktop UI uses Inter, Plus Jakarta Sans and JetBrains Mono. Font licenses are in [assets/fonts](assets/fonts). The application icon source is [assets/logo.svg](assets/logo.svg).

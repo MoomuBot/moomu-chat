@@ -260,9 +260,12 @@ impl App {
             None if n == 0 => "No matches".to_string(),
             None => format!("{n} messages"),
         };
-        let span = range.map_or_else(|| "Recent chat".into(), |(a, b)| format!("{}–{}", clock(a), clock(b)));
-        for (y, line) in [(76., summary), (91., span)] {
-            let g = widgets::one_line(ui.painter(), line, mono(11.), c.ink2, w - 146.);
+        let (span, span_font) = match range {
+            Some((a, b)) => (format!("{}–{}", clock(a), clock(b)), mono(11.)),
+            None => ("Recent chat".into(), theme::text(11.)),
+        };
+        for (y, line, font) in [(76., summary, theme::text(11.)), (91., span, span_font)] {
+            let g = widgets::one_line(ui.painter(), line, font, c.ink2, w - 146.);
             ui.painter().galley(rect.min + vec2(10., y), g, c.ink2);
         }
         self.room_mut().find = find;

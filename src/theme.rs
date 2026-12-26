@@ -71,25 +71,25 @@ pub const LIGHT: Palette = Palette {
 
 pub const DARK: Palette = Palette {
     dark: true,
-    paper: rgb(0x00060f),
-    surface: rgb(0x0a1018),
-    sunk: rgb(0x141a22),
-    raised: rgb(0x0e1520),
-    bar: rgb(0x141a22),
-    barh: rgb(0x202c3b),
-    barp: rgb(0x2f3e55),
-    line: rgb(0x1f242c),
-    edge: rgb(0x777e8e),
-    ink: rgb(0xffffff),
-    ink2: rgb(0xc7cad3),
-    muted: rgb(0x8f9296),
-    steel: rgb(0x0f2544),
+    paper: rgb(0x121212),
+    surface: rgb(0x1c1c1c),
+    sunk: rgb(0x252525),
+    raised: rgb(0x1c1c1c),
+    bar: rgb(0x252525),
+    barh: rgb(0x2c2c2c),
+    barp: rgb(0x323232),
+    line: rgb(0x323232),
+    edge: rgb(0x484848),
+    ink: rgb(0xf5f5f5),
+    ink2: rgb(0xcacaca),
+    muted: rgb(0xa3a3a3),
+    steel: rgb(0x252525),
     red: rgb(0xac302d),
     danger: rgb(0xff867c),
     focusbar: rgb(0x4d94ff),
-    side: rgb(0x0a1018),
-    pane: rgb(0x00060f),
-    panel: rgb(0x0a1018),
+    side: rgb(0x1c1c1c),
+    pane: rgb(0x121212),
+    panel: rgb(0x1c1c1c),
     shade: rgba(0, 0, 0, 0.48),
     selection: rgba(104, 128, 255, 0.32),
 };
@@ -227,7 +227,7 @@ fn fam(name: &str) -> FontFamily {
 }
 
 // The base UI, composer and message body can each use the same family without
-// tying the reading size to the window scale. Numbers stay fixed-width.
+// tying the reading size to the window scale. Clocks and codes stay fixed-width.
 const FACES: [[&str; 4]; 3] = [
     ["jet-400", "jet-500", "jet-600", "jet-700"],
     ["inter-400", "inter-500", "inter-600", "inter-700"],
@@ -239,25 +239,33 @@ fn face(size: f32, family: u8, weight: usize) -> FontId {
 }
 
 pub fn text(size: f32) -> FontId {
-    face(size, crate::settings::get().ui_font, 0)
+    face(size, crate::settings::get().interface_font(), 0)
 }
 pub fn text_m(size: f32) -> FontId {
-    face(size, crate::settings::get().ui_font, 1)
+    face(size, crate::settings::get().interface_font(), 1)
 }
 pub fn text_sb(size: f32) -> FontId {
-    face(size, crate::settings::get().ui_font, 2)
+    face(size, crate::settings::get().interface_font(), 2)
 }
 pub fn text_b(size: f32) -> FontId {
-    face(size, crate::settings::get().ui_font, 3)
+    face(size, crate::settings::get().interface_font(), 3)
 }
 pub fn head(size: f32) -> FontId {
     text_m(size)
 }
 pub fn head_m(size: f32) -> FontId {
-    text_sb(size)
+    if crate::settings::get().ui_font == 0 {
+        FontId::new(size, fam("jakarta-600"))
+    } else {
+        text_sb(size)
+    }
 }
 pub fn notch(size: f32) -> FontId {
-    text_b(size)
+    if crate::settings::get().ui_font == 0 {
+        FontId::new(size, fam("jakarta-700"))
+    } else {
+        text_b(size)
+    }
 }
 pub fn mono(size: f32) -> FontId {
     face(size, 0, 0)
@@ -415,7 +423,7 @@ fn system_faces() -> &'static [Option<Arc<FontData>>; 4] {
 pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     let s = crate::settings::get();
-    let system = (s.ui_font == 2 || s.resolved_font() == 2).then(system_faces);
+    let system = (s.interface_font() == 2 || s.resolved_font() == 2).then(system_faces);
     let fallback = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
     macro_rules! bundle {
         ($name:literal, $i:expr) => {
@@ -443,7 +451,16 @@ pub fn install_fonts(ctx: &egui::Context) {
         order.extend(fallback.iter().cloned());
         fonts.families.insert(fam(key), order);
     }
-    for (family, key) in [(FontFamily::Proportional, FACES[s.ui_font.min(2) as usize][0]), (FontFamily::Monospace, FACES[0][0])] {
+    for (key, bytes, weight) in [
+        ("jakarta-600", include_bytes!("../assets/fonts/PlusJakartaSans-SemiBold.ttf").as_slice(), 2),
+        ("jakarta-700", include_bytes!("../assets/fonts/PlusJakartaSans-Bold.ttf").as_slice(), 3),
+    ] {
+        fonts.font_data.insert(key.into(), Arc::new(FontData::from_static(bytes)));
+        let mut order = fonts.families[&fam(FACES[1][weight])].clone();
+        order.insert(0, key.into());
+        fonts.families.insert(fam(key), order);
+    }
+    for (family, key) in [(FontFamily::Proportional, FACES[s.interface_font() as usize][0]), (FontFamily::Monospace, FACES[0][0])] {
         fonts.families.insert(family, fonts.families[&fam(key)].clone());
     }
     ctx.set_fonts(fonts);
@@ -503,6 +520,32 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dark_surfaces_and_type_are_neutral_and_readable() {
+        let c = DARK;
+        for surface in [c.paper, c.surface, c.sunk, c.raised, c.bar, c.barh, c.barp, c.side, c.pane, c.panel, c.steel] {
+            assert_eq!(surface, Color32::from_gray(surface.r()));
+            for ink in [c.ink, c.ink2, c.muted] {
+                assert_eq!(ink, Color32::from_gray(ink.r()));
+                assert!(contrast(ink, surface) >= 4.5);
+            }
+        }
+        for color in [c.edge, c.line, c.shade] {
+            assert_eq!((color.r(), color.g()), (color.g(), color.b()));
+        }
+    }
+
+    #[test]
+    fn default_body_titles_and_fixed_width_have_distinct_roles() {
+        assert_eq!(text(14.).family, fam("inter-400"));
+        assert_eq!(reading_font().family, fam("inter-400"));
+        assert_eq!(reading_name(true).family, fam("inter-600"));
+        assert_eq!(head_m(14.).family, fam("jakarta-600"));
+        assert_eq!(notch(22.).family, fam("jakarta-700"));
+        assert_eq!(mono(11.).family, fam("jet-400"));
+        assert_eq!(mono_m(12.).family, fam("jet-500"));
+    }
 
     #[test]
     fn lifted_names_clear_both_backgrounds() {

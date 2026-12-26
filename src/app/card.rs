@@ -260,7 +260,7 @@ impl App {
         let label = painter.layout_no_wrap("Messages".into(), text_sb(14.0), c.ink);
         painter.galley(pos2(lx, y + (24.0 - label.size().y) / 2.0), label, c.ink);
         let visible = card.rows.iter().filter(|r| !r.hidden(&prefs)).count();
-        let n = painter.layout_no_wrap(visible.to_string(), mono(13.0), c.muted);
+        let n = painter.layout_no_wrap(visible.to_string(), theme::text(13.0), c.muted);
         painter.galley(pos2(rx - n.size().x, y + (24.0 - n.size().y) / 2.0), n, c.muted);
         y += 24.0 + 8.0;
         // The rows run to the window's edge, as in the main chat.
@@ -748,7 +748,7 @@ fn card_moderation(ui: &mut egui::Ui, who: &Who, armed: bool, left: f32, top: f3
         let keys = TIMEOUTS
             .iter()
             .filter(|(_, secs, _)| who.plat == crate::platform::Platform::Twitch || *secs >= 60)
-            .map(|(label, secs, tip)| CardKey { font: Some(mono_m(14.0)), ..CardKey::new(*label, None, *tip, Ask::Moderate("timeout", Some(*secs))) })
+            .map(|(label, secs, tip)| CardKey { font: Some(text_m(14.0)), ..CardKey::new(*label, None, *tip, Ask::Moderate("timeout", Some(*secs))) })
             .collect();
         // Six even keys in one row: these are narrow enough to always fit.
         y = even_row(ui, "timeout", keys, left, y, w, 4.0, asks) + 16.0;

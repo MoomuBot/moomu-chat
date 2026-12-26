@@ -276,7 +276,7 @@ fn name_list(ui: &mut egui::Ui, items: &[String], key: &str, empty: &str) -> Opt
         if i > 0 {
             ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, c.line));
         }
-        let g = widgets::one_line(ui.painter(), b.clone(), mono(13.0), c.ink, w - kw - 16.0);
+        let g = widgets::one_line(ui.painter(), b.clone(), theme::text(13.0), c.ink, w - kw - 16.0);
         ui.painter().galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g, c.ink);
         if widgets::key_at(
             ui,
@@ -379,7 +379,7 @@ fn typography(ui: &mut egui::Ui, s: &mut Settings, q: &str, images: &Images, rea
         g.switch(ui, "Semibold messages", None, &mut s.read_bold);
         g.switch(ui, "Emphasize names", None, &mut s.name_bold);
     } else {
-        g.choice(ui, "Interface font", &["JetBrains Mono", "Inter", "System sans"], &mut s.ui_font);
+        g.choice(ui, "Interface font", &["Inter + Jakarta", "Inter", "System sans", "JetBrains Mono"], &mut s.ui_font);
         g.choice(ui, "Interface scale", &["90%", "100%", "110%", "125%", "150%"], &mut s.ui_scale);
     }
     if reading || q.is_empty() {
@@ -1031,7 +1031,7 @@ impl App {
         ] {
             shortcuts.row(ui, label, None, |ui| {
                 let key = if cfg!(target_os = "macos") { key.replace("Ctrl", "Cmd") } else { key.into() };
-                let g = ui.painter().layout_no_wrap(key, mono_m(13.), c.ink2);
+                let g = ui.painter().layout_no_wrap(key, text_m(13.), c.ink2);
                 let (r, _) = ui.allocate_exact_size(vec2(g.size().x, KEY), Sense::hover());
                 ui.painter().galley(pos2(r.left(), r.center().y - g.size().y / 2.), g, c.ink2);
             });
@@ -1039,7 +1039,7 @@ impl App {
         shortcuts.end(ui);
         let mut g = Group::new("Moomu Chat", q);
         g.row(ui, "Version", None, |ui| {
-            let g = ui.painter().layout_no_wrap(env!("CARGO_PKG_VERSION").to_string(), mono(13.0), c.muted);
+            let g = ui.painter().layout_no_wrap(env!("CARGO_PKG_VERSION").to_string(), theme::text(13.0), c.muted);
             let (r, _) = ui.allocate_exact_size(vec2(g.size().x, KEY), Sense::hover());
             ui.painter().galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g, c.muted);
         });
@@ -1089,9 +1089,11 @@ impl App {
         g.switch(ui, "Update when Moomu Chat closes", Some("Download and install available updates when you close Chat."), &mut s.auto_update);
         g.end(ui);
         let mut licenses = Group::new("Font licenses", q);
-        for (family, license) in
-            [("JetBrains Mono", include_str!("../../assets/fonts/LICENSE-JetBrainsMono.txt")), ("Inter", include_str!("../../assets/fonts/LICENSE-Inter.txt"))]
-        {
+        for (family, license) in [
+            ("Inter", include_str!("../../assets/fonts/LICENSE-Inter.txt")),
+            ("Plus Jakarta Sans", include_str!("../../assets/fonts/LICENSE-PlusJakartaSans.txt")),
+            ("JetBrains Mono", include_str!("../../assets/fonts/LICENSE-JetBrainsMono.txt")),
+        ] {
             licenses.custom(ui, family, |ui| {
                 egui::CollapsingHeader::new(egui::RichText::new(family).font(text_m(14.))).show(ui, |ui| {
                     ui.add(egui::Label::new(egui::RichText::new(license).font(theme::text(13.))).wrap().selectable(true));
