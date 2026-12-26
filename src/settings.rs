@@ -84,6 +84,8 @@ pub struct Settings {
     pub deleted_len: u32,
     pub reply_context: bool,
     pub shared_badge: bool,
+    /// Display Twitch polls above chat. YouTube polls have their own source.
+    pub show_twitch_polls: bool,
     // Names
     /// 0 softened viewer colors, 1 original, 2 monochrome.
     pub name_tone: u8,
@@ -193,6 +195,7 @@ impl Default for Settings {
             deleted_len: 50,
             reply_context: true,
             shared_badge: true,
+            show_twitch_polls: false,
             name_tone: 0,
             bold_mentions: true,
             color_mentions: true,
@@ -292,6 +295,7 @@ impl Settings {
             deleted_len,
             reply_context,
             shared_badge,
+            show_twitch_polls,
             name_tone,
             bold_mentions,
             color_mentions,
@@ -530,6 +534,20 @@ mod tests {
         s.patterns.push(Pattern { pattern: r"^!\w+".into(), regex: true, ..Pattern::default() });
         assert!(apply_patterns(&s, "!lurk now").1);
         assert!(!apply_patterns(&s, "hello !lurk").1);
+    }
+
+    #[test]
+    fn twitch_polls_are_opt_in_for_new_and_existing_installs() {
+        assert!(!Settings::default().show_twitch_polls);
+        let mut upgraded: Settings = serde_json::from_str(r#"{"timestamps":false,"owner_channel":"twitch:42"}"#).unwrap();
+        assert!(!upgraded.show_twitch_polls);
+        assert!(!upgraded.timestamps);
+        upgraded.show_twitch_polls = true;
+        let mut saved: Settings = serde_json::from_str(&serde_json::to_string(&upgraded).unwrap()).unwrap();
+        assert!(saved.show_twitch_polls);
+        saved.reset_reading();
+        assert!(!saved.show_twitch_polls);
+        assert_eq!(saved.owner_channel, "twitch:42");
     }
 
     #[test]

@@ -30,7 +30,7 @@ Open the smile button or type `:` followed by a name. Pick a result with **Tab**
 
 ## While streaming
 
-- Follow Twitch polls, predictions, hype trains and Shared Chat. YouTube polls appear separately, with results only when available.
+- Twitch polls are hidden by default. Turn on **Settings → Reading → Live events → Show Twitch polls** to see an active poll above chat. YouTube polls, Twitch predictions, hype trains and Shared Chat stay visible independently. YouTube results appear only when available.
 - Right-click a message for **Pin for me**. A local pin stays in your window. Authorized Twitch moderators can also pin and unpin publicly. Chat reads the current [Twitch pin](https://dev.twitch.tv/docs/api/reference/chat#get-pinned-chat-message) when you join and periodically while connected. Kick gifts respect the timer in the gift event. Ordinary Kick moderator pins are unavailable.
 - Open a chatter's card for message history and available moderation actions. Moderator permissions are checked by each service.
 - Twitch uses IRC and EventSub. Recent Twitch history comes from [recent-messages.robotty.de](https://recent-messages.robotty.de). Kick sends messages from the connected channel through Moomu's webhooks. Other Kick tabs are send-only.

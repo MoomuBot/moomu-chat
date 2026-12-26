@@ -411,6 +411,11 @@ fn general(ui: &mut egui::Ui, s: &mut Settings, q: &str, images: &Images) {
 fn chat_options(ui: &mut egui::Ui, s: &mut Settings, q: &str, images: &Images) {
     let q = if q.eq_ignore_ascii_case("chat") { "" } else { q };
     typography(ui, s, q, images, true);
+
+    let mut g = Group::new("Live events", q);
+    g.switch(ui, "Show Twitch polls", Some("Show polls above chat. YouTube polls and Twitch predictions are separate."), &mut s.show_twitch_polls);
+    g.end(ui);
+
     let mut g = Group::new("Messages", q);
     g.switch(ui, "Show timestamps", None, &mut s.timestamps);
     if s.timestamps || !q.is_empty() {
@@ -1355,6 +1360,20 @@ impl App {
 mod tests {
     use super::*;
     use crate::ui_events::{AccountState, MoomuState};
+
+    #[test]
+    fn search_finds_twitch_poll_switch_from_other_sections() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = App::new(&cc, rt.handle().clone());
+        app.settings_open = Some(Section::General);
+        app.settings_query = "TWITCH POLLS".into();
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(480., 600.))), ..Default::default() };
+        let mut frame = ctx.run_ui(input, |ui| app.settings_ui(ui, egui::ViewportClass::Root));
+        frame.textures_delta.clear();
+        assert!(frame.shapes.iter().any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="Show Twitch polls")));
+    }
 
     // A current-thread runtime that is never entered keeps background sign-in,
     // network, and updater work parked. Only the local paint pass runs here.

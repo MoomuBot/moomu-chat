@@ -290,7 +290,7 @@ impl App {
         }
     }
 
-    fn band_items(&mut self, now: u64) -> (Vec<Item>, bool) {
+    fn band_items(&mut self, now: u64, show_twitch_polls: bool) -> (Vec<Item>, bool) {
         let c = p();
         let can_unpin = self.room().moderator;
         let l = &mut self.room_mut().live;
@@ -367,7 +367,8 @@ impl App {
             timed |= *until != u64::MAX || item.time_left.is_some();
             items.push(item);
         }
-        if let Some((po, until)) = &l.poll {
+        // Continue receiving and expiring hidden polls so opting in needs no reconnect.
+        if let Some((po, until)) = l.poll.as_ref().filter(|_| show_twitch_polls) {
             timed |= *until != u64::MAX;
             items.push(results(po, now, false, false));
         }
@@ -585,7 +586,7 @@ impl App {
     /// Draws the band and returns the height it takes.
     pub(super) fn band(&mut self, ui: &mut egui::Ui, rect: Rect) -> f32 {
         let now = wall_ms();
-        let (items, timed) = self.band_items(now);
+        let (items, timed) = self.band_items(now, crate::settings::get().show_twitch_polls);
         if items.is_empty() {
             return 0.0;
         }
@@ -724,6 +725,36 @@ mod tests {
             ended: false,
             terminated: false,
         }
+    }
+
+    #[test]
+    fn twitch_poll_visibility_preserves_current_events_and_other_sources() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = App::new(&cc, rt.handle().clone());
+        app.rooms.push(Room::new("maple".into()));
+        app.live_event(0, Live::Poll(poll()));
+        let (items, timed) = app.band_items(500, false);
+        assert!(items.is_empty() && !timed);
+        app.live_event(0, Live::YoutubePoll(Some(poll()), true));
+        app.live_event(
+            0,
+            Live::Prediction(Prediction {
+                id: "p".into(),
+                title: "Next round".into(),
+                outcomes: vec![],
+                locks_ms: 7000,
+                locked: false,
+                ended: false,
+                canceled: false,
+                winner: None,
+            }),
+        );
+        let keys = |app: &mut App, now, show| app.band_items(now, show).0.into_iter().map(|item| item.key).collect::<Vec<_>>();
+        assert_eq!(keys(&mut app, 500, false), ["pred:p", "ytpoll:1"]);
+        assert_eq!(keys(&mut app, 500, true), ["pred:p", "poll:1", "ytpoll:1"]);
+        assert_eq!(keys(&mut app, 500, false), ["pred:p", "ytpoll:1"]);
+        assert_eq!(keys(&mut app, 161_000, true), ["pred:p", "ytpoll:1"]);
     }
 
     #[test]
