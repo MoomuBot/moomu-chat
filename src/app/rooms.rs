@@ -83,7 +83,7 @@ impl Room {
         if !self.at_bottom {
             self.unseen += self.held.len();
         }
-        self.rows.extend(self.held.drain(..));
+        self.rows.append(&mut self.held);
         while self.rows.len() > MAX_ROWS {
             if let Some(r) = self.rows.pop_front() {
                 self.trim_px.set(self.trim_px.get() + r.layout.as_ref().map_or(0.0, |l| l.height));
