@@ -577,9 +577,9 @@ fn layout_parts(flow: &mut Flow, parts: &[Part], color: Color32, gone: bool, cx:
                 flow.text(v, strike(fmt(font, col)), Some(Hit::Name(login.clone())))
             }
             Part::Link { v, url } => {
-                let blue = theme::accent_text();
-                let mut f = fmt(theme::reading_font(), if gone { c.muted } else { blue });
-                f.underline = Stroke::new(1.0, if gone { c.muted } else { blue.gamma_multiply(0.6) });
+                let link = theme::accent_text();
+                let mut f = fmt(theme::reading_font(), if gone { c.muted } else { link });
+                f.underline = Stroke::new(1.0, if gone { c.muted } else { link.gamma_multiply(0.6) });
                 flow.text(v, strike(f), Some(Hit::Link(url.clone())));
             }
             Part::Emote { code, e, layers } => {

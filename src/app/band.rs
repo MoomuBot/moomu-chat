@@ -166,7 +166,7 @@ fn result_ink(highlight: bool, inactive: bool) -> Color32 {
     if inactive {
         p().edge
     } else if highlight {
-        mix(theme::accent(), theme::accent_text(), 0.45)
+        theme::accent_text()
     } else {
         mix(p().edge, theme::accent_text(), 0.3)
     }

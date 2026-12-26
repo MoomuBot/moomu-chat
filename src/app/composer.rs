@@ -855,7 +855,7 @@ impl App {
             let painter = ui.painter().clone();
             painter.rect_filled(field_rect, R_MD, if focused { c.bar } else { c.sunk });
             if focused {
-                painter.rect_stroke(field_rect, R_MD, Stroke::new(1.0, mix(c.bar, c.focusbar, 0.57)), egui::StrokeKind::Inside);
+                painter.rect_stroke(field_rect, R_MD, Stroke::new(1.0, c.focusbar), egui::StrokeKind::Inside);
             }
             let te = Rect::from_min_max(pos2(field_rect.left() + 12.0, field_rect.top() + 6.0), pos2(key_rect.left() - 4.0, field_rect.bottom() - 6.0));
             let hint = if self.reply.is_some() { "Reply…" } else { "Message…" };

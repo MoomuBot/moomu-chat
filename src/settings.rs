@@ -122,7 +122,7 @@ pub struct Settings {
     pub history_limit: u32,
     pub usercard_limit: u32,
     // Highlights
-    /// A blue edge and tint on messages that mention you.
+    /// An accent edge and highlight on messages that mention you.
     pub hl_mention: bool,
     pub hl_first_stream: bool,
     pub hl_first_ever: bool,

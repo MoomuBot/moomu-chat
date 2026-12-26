@@ -58,15 +58,15 @@ pub const LIGHT: Palette = Palette {
     ink: rgb(0x0b0d12),
     ink2: rgb(0x373b48),
     muted: rgb(0x5a5f6b),
-    steel: rgb(0xe3efff),
+    steel: rgb(0xeaf8c7),
     red: rgb(0xba322c),
     danger: rgb(0xbf3028),
-    focusbar: rgb(0x165fcc),
+    focusbar: rgb(0x426000),
     side: rgb(0xf1f3f5),
     pane: rgb(0xffffff),
     panel: rgb(0xffffff),
     shade: rgba(25, 26, 28, 0.12),
-    selection: rgba(57, 79, 228, 0.17),
+    selection: rgba(187, 247, 20, 0.39),
 };
 
 pub const DARK: Palette = Palette {
@@ -86,12 +86,12 @@ pub const DARK: Palette = Palette {
     steel: rgb(0x252525),
     red: rgb(0xac302d),
     danger: rgb(0xff867c),
-    focusbar: rgb(0x4d94ff),
+    focusbar: LIME,
     side: rgb(0x1c1c1c),
     pane: rgb(0x121212),
     panel: rgb(0x1c1c1c),
     shade: rgba(0, 0, 0, 0.48),
-    selection: rgba(104, 128, 255, 0.32),
+    selection: rgba(187, 247, 20, 0.20),
 };
 
 static IS_DARK: AtomicBool = AtomicBool::new(true);
@@ -120,30 +120,19 @@ pub enum Hue {
     YouTube,
 }
 
-/// Separate ink and fill keep both small type and white icons legible.
-pub const ACCENT_LIGHT: Color32 = rgb(0x165fcc);
-pub const ACCENT_DARK: Color32 = rgb(0x165fcc);
-pub const ACCENT_TEXT_LIGHT: Color32 = rgb(0x165fcc);
-pub const ACCENT_TEXT_DARK: Color32 = rgb(0x4d94ff);
-/// Text on an accent fill.
-pub const ON_ACCENT: Color32 = rgb(0xffffff);
+/// Lime is the action fill in both themes. Text and focus rings use a
+/// darker green on light surfaces so they stay readable.
+const LIME: Color32 = rgb(0xbbf714);
+pub const ON_ACCENT: Color32 = rgb(0x121212);
 
 /// The accent fill for the theme in use.
 pub fn accent() -> Color32 {
-    if is_dark() {
-        ACCENT_DARK
-    } else {
-        ACCENT_LIGHT
-    }
+    LIME
 }
 
 /// The accent as text, links and focus on paper.
 pub fn accent_text() -> Color32 {
-    if is_dark() {
-        ACCENT_TEXT_DARK
-    } else {
-        ACCENT_TEXT_LIGHT
-    }
+    p().focusbar
 }
 
 impl Hue {
@@ -162,7 +151,8 @@ impl Hue {
         match self {
             Hue::Grey => p().ink,
             Hue::Kick => rgb(0x0b0e0f),
-            _ => ON_ACCENT,
+            Hue::Accent => ON_ACCENT,
+            Hue::Twitch | Hue::YouTube => Color32::WHITE,
         }
     }
     /// The hue as text on paper.
@@ -564,10 +554,18 @@ mod tests {
 
     #[test]
     fn accent_follows_the_theme() {
-        for (dark, fill, text) in [(false, ACCENT_LIGHT, ACCENT_TEXT_LIGHT), (true, ACCENT_DARK, ACCENT_TEXT_DARK)] {
-            let pal = if dark { &DARK } else { &LIGHT };
-            assert!(contrast(ON_ACCENT, fill) >= 4.5, "white on the accent, dark={dark}");
-            assert!(contrast(text, pal.paper) >= 4.5 && contrast(text, pal.bar) >= 4.5, "accent text, dark={dark}");
+        assert_eq!(Hue::Accent.bright(), rgb(0xbbf714));
+        assert_eq!(DARK.focusbar, LIME);
+        assert_eq!(LIGHT.focusbar, rgb(0x426000));
+        for fill in [LIME, mix(LIME, Color32::BLACK, 0.16), mix(LIME, Color32::WHITE, 0.05)] {
+            assert!(contrast(Hue::Accent.deep(), fill) >= 7.0);
         }
+        for pal in [&DARK, &LIGHT] {
+            for bg in [pal.paper, pal.panel, pal.bar, pal.barh, pal.barp, pal.steel] {
+                assert!(contrast(pal.focusbar, bg) >= 4.5, "accent on {bg:?}");
+            }
+        }
+        assert_eq!(Hue::Twitch.deep(), Color32::WHITE);
+        assert_eq!(Hue::YouTube.deep(), Color32::WHITE);
     }
 }

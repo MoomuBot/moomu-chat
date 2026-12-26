@@ -52,6 +52,13 @@ fn selected_fill(hover: f32) -> Color32 {
     }
 }
 
+// Lime needs a visible boundary against light panels.
+fn accent_outline(ui: &egui::Ui, rect: Rect, radius: CornerRadius) {
+    if !is_dark() {
+        ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, theme::accent_text()), egui::StrokeKind::Inside);
+    }
+}
+
 /// Keyboard focus stays visible without changing the hit area.
 pub fn focus_ring(ui: &egui::Ui, rect: Rect, resp: &Response, radius: CornerRadius) {
     if resp.has_focus() && !ui.ctx().input(|i| i.pointer.any_down()) {
@@ -105,6 +112,8 @@ pub fn key_font_at(ui: &mut egui::Ui, rect: Rect, id: Id, label: &str, icon: Opt
     ui.painter().rect_filled(rect, R_SM, fill);
     if matches!(tone, Tone::Plain | Tone::Toggle(false)) {
         ui.painter().rect_stroke(rect, R_SM, Stroke::new(1., p().line), egui::StrokeKind::Inside);
+    } else if enabled && matches!(tone, Tone::Primary) {
+        accent_outline(ui, rect, R_SM);
     }
     let isz = 16.0;
     let icon_w = if icon.is_some() { isz + if label.is_empty() { 0.0 } else { 8.0 } } else { 0.0 };
@@ -128,6 +137,9 @@ pub fn icon_key(ui: &mut egui::Ui, rect: Rect, id: Id, icon: &str, size: f32, ti
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip_text));
     let (fill, ink) = key_colors(ui, id, &resp, tone, true);
     ui.painter().rect_filled(rect, R_SM, fill);
+    if matches!(tone, Tone::Primary) {
+        accent_outline(ui, rect, R_SM);
+    }
     let ink = if matches!(tone, Tone::Quiet) && !resp.hovered() && !matches!(icon, "bell" | "cog") { p().ink2 } else { ink };
     icons::paint(ui.painter(), icon, rect.center(), size, ink);
     focus_ring(ui, rect, &resp, R_SM);
@@ -178,6 +190,9 @@ pub fn switch(ui: &mut egui::Ui, rect: Rect, id: Id, on: bool) -> Response {
     // The switch needs more contrast than a divider against a dark panel.
     let off = if c.dark { Color32::from_gray(116) } else { c.edge };
     ui.painter().rect_filled(track, CornerRadius::same(12), mix(off, theme::accent(), t));
+    if on {
+        accent_outline(ui, track, CornerRadius::same(12));
+    }
     let knob = pos2(track.left() + 10.0 + 14.0 * t, track.center().y);
     ui.painter().circle_filled(knob, 7.0, theme::ON_ACCENT);
     focus_ring(ui, track, &resp, CornerRadius::same(12));

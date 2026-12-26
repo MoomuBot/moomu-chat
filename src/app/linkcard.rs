@@ -15,7 +15,7 @@ pub struct CardLayout {
 }
 
 /// The slim card: a 56 point picture on the left (or a 96 tall banner when large), one line each of
-/// site, title and description, and an 8 point blue strip on the right edge. At most 320 wide.
+/// site, title and description, and an 8 point accent strip on the right edge. At most 320 wide.
 pub fn build_card(painter: &egui::Painter, p: &Preview, s: &crate::settings::Settings, max_w: f32) -> CardLayout {
     let c = theme::p();
     let size = s.link_size.min(2);
@@ -68,7 +68,7 @@ pub fn paint_card(painter: &egui::Painter, images: &Images, at: Pos2, card: &Car
     let rect = Rect::from_min_size(at, card.size);
     painter.rect_filled(rect, R_MD, c.raised);
     let strip = Rect::from_min_max(pos2(rect.right() - 8.0, rect.top()), rect.max);
-    painter.rect_filled(strip, CornerRadius { nw: 0, sw: 0, ne: 8, se: 8 }, Hue::Accent.bright());
+    painter.rect_filled(strip, CornerRadius { nw: 0, sw: 0, ne: 8, se: 8 }, theme::accent_text());
     let mut loading = false;
     if let Some((url, r)) = &card.image {
         let r = r.translate(off);
