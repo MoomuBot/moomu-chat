@@ -24,6 +24,8 @@ pub struct LiveState {
 }
 
 pub struct Pin {
+    pub id: String,
+    pub login: String,
     pub by: String,
     pub name: String,
     pub color: Color32,
@@ -270,7 +272,7 @@ impl App {
                     room.live.collapsed.retain(|k| !k.starts_with("twitch-pin:"));
                     room.live.touched.retain(|k| !k.starts_with("twitch-pin:"));
                 }
-                room.live.twitch_pin = pin;
+                room.live.twitch_pin = pin.filter(|p| !room.removed.contains(&p.id));
             }
             Live::YoutubePoll(poll, hidden) => {
                 room.live.youtube_poll = poll.map(|p| {

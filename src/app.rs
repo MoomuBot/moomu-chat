@@ -33,24 +33,25 @@ mod linkcard;
 mod menu;
 mod notices;
 mod rooms;
+mod search;
 mod select;
 mod settings_win;
 mod signin;
+mod visibility;
 mod widgets;
 
 use rooms::{JoinBox, Room, TabMenu};
 use select::{Sel, SelPoint};
 use widgets::Tone;
 
-const MAX_ROWS: usize = 600;
+const MAX_ROWS: usize = 800;
 const MAX_HELD: usize = 2000;
 const PAD_X: f32 = 16.0;
-const LINE_H: f32 = 20.0;
+
 const EMOTE_H: f32 = 28.0;
 const BADGE: f32 = 16.0;
 /// How tall a chat GIF is drawn, at the default emote size.
 const GIF_H: f32 = 112.0;
-const TEXT_SIZE: f32 = 14.0;
 
 // ---------- Layout of one line ----------
 
@@ -258,8 +259,8 @@ fn row_flags(row: &Row, prefs: &crate::settings::Settings) -> Vec<Flag> {
     let quiet = prefs.no_highlight.contains(login.as_str());
     let mut v = Vec::new();
     match row.mark {
-        Mark::Restricted => v.push(Flag::Restricted),
-        Mark::Suspicious => v.push(Flag::Suspicious),
+        Mark::Restricted if prefs.hl_suspicious => v.push(Flag::Restricted),
+        Mark::Suspicious if prefs.hl_suspicious && !quiet => v.push(Flag::Suspicious),
         _ => {}
     }
     if !quiet && prefs.hl_mention {
@@ -273,8 +274,8 @@ fn row_flags(row: &Row, prefs: &crate::settings::Settings) -> Vec<Flag> {
         v.push(Flag::HypeChat);
     }
     match row.mark {
-        Mark::FirstEver => v.push(Flag::FirstEver),
-        Mark::FirstStream => v.push(Flag::FirstStream),
+        Mark::FirstEver if prefs.hl_first_ever && !quiet => v.push(Flag::FirstEver),
+        Mark::FirstStream if prefs.hl_first_stream && !quiet => v.push(Flag::FirstStream),
         _ => {}
     }
     v
@@ -394,10 +395,10 @@ impl<'a> Flow<'a> {
             .line
             .iter()
             .map(|i| match i.kind {
-                ItemKind::Image { .. } => (i.rect.height() - 2.0).max(LINE_H),
+                ItemKind::Image { .. } => (i.rect.height() - 2.0).max(theme::reading_line()),
                 _ => i.rect.height(),
             })
-            .fold(LINE_H, f32::max);
+            .fold(theme::reading_line(), f32::max);
         for mut it in self.line.drain(..) {
             let dy = self.y + (h - it.rect.height()) / 2.0 - it.rect.top();
             it.rect = it.rect.translate(vec2(0.0, dy));
@@ -562,9 +563,9 @@ fn layout_parts(flow: &mut Flow, parts: &[Part], color: Color32, gone: bool, cx:
     };
     for part in parts {
         match part {
-            Part::Text { v } => flow.text(v, strike(fmt(theme::text(TEXT_SIZE), text_color)), None),
+            Part::Text { v } => flow.text(v, strike(fmt(theme::reading_font(), text_color)), None),
             Part::Mention { v, login } => {
-                let font = if prefs.bold_mentions { text_sb(TEXT_SIZE) } else { theme::text(TEXT_SIZE) };
+                let font = if prefs.bold_mentions { theme::reading_name(true) } else { theme::reading_font() };
                 let col = match cx.colors.get(&login.to_lowercase()) {
                     Some(hex) if prefs.color_mentions && !gone => name_color(hex),
                     _ => text_color,
@@ -573,7 +574,7 @@ fn layout_parts(flow: &mut Flow, parts: &[Part], color: Color32, gone: bool, cx:
             }
             Part::Link { v, url } => {
                 let blue = theme::accent_text();
-                let mut f = fmt(theme::text(TEXT_SIZE), if gone { c.muted } else { blue });
+                let mut f = fmt(theme::reading_font(), if gone { c.muted } else { blue });
                 f.underline = Stroke::new(1.0, if gone { c.muted } else { blue.gamma_multiply(0.6) });
                 flow.text(v, strike(f), Some(Hit::Link(url.clone())));
             }
@@ -585,7 +586,7 @@ fn layout_parts(flow: &mut Flow, parts: &[Part], color: Color32, gone: bool, cx:
                         all.push_str(&l.code);
                     }
                     all.push(' ');
-                    flow.text(&all, strike(fmt(theme::text(TEXT_SIZE), text_color)), None);
+                    flow.text(&all, strike(fmt(theme::reading_font(), text_color)), None);
                     continue;
                 }
                 let tip = prefs.hover_cards.then(|| Arc::new(Tip { name: code.clone(), by: e.by.to_string(), big: big_url(&e.src, &e.srcset) }));
@@ -595,7 +596,7 @@ fn layout_parts(flow: &mut Flow, parts: &[Part], color: Color32, gone: bool, cx:
                 flow.dim = false;
             }
             Part::Gif { title, url } => {
-                let f = strike(fmt(theme::text(TEXT_SIZE), text_color));
+                let f = strike(fmt(theme::reading_font(), text_color));
                 if prefs.gifs && !gone {
                     flow.gif(url, title, f);
                 } else {
@@ -702,7 +703,7 @@ fn layout_row(row: &Row, width: f32, painter: &egui::Painter, images: &Images, c
     let c = p();
     let right = width - PAD_X;
     let prefs = crate::settings::get();
-    if row.gone && prefs.hide_deleted && matches!(row.ev, ChatEvent::Msg { .. }) {
+    if row.hidden(&prefs) {
         return Layout::empty(width);
     }
     let pad_y = match prefs.density {
@@ -741,7 +742,7 @@ fn layout_row(row: &Row, width: f32, painter: &egui::Painter, images: &Images, c
                 }
                 y += 17.0;
             }
-            if let Some(r) = reply.as_ref().filter(|_| prefs.reply_context) {
+            if let Some(r) = reply.as_ref().filter(|r| prefs.reply_context && !prefs.is_blocked(&r.login) && !row.gone) {
                 let x = start + 20.0;
                 let g = widgets::one_line(painter, format!("@{}  {}", r.name.trim_start_matches('@'), r.body), theme::text(12.0), c.muted, right - x);
                 items.push(Item { rect: Rect::from_min_size(pos2(start, y + 2.0), vec2(14.0, 14.0)), kind: ItemKind::Icon("reply"), hit: None, dim: false });
@@ -756,7 +757,7 @@ fn layout_row(row: &Row, width: f32, painter: &egui::Painter, images: &Images, c
             let mut flow = Flow::new(painter, images, start, right, y);
             if let Some(g) = clock_g {
                 items.push(Item {
-                    rect: Rect::from_min_size(pos2(start - 9.0 - g.size().x, y + (LINE_H - g.size().y) / 2.0), g.size()),
+                    rect: Rect::from_min_size(pos2(start - 9.0 - g.size().x, y + (theme::reading_line() - g.size().y) / 2.0), g.size()),
                     kind: ItemKind::Galley(g),
                     hit: None,
                     dim: false,
@@ -795,19 +796,19 @@ fn layout_row(row: &Row, width: f32, painter: &egui::Painter, images: &Images, c
                 flow.place(vec2(BADGE, BADGE), ItemKind::Image { url: b.src.clone(), emote: false, layers: Vec::new(), tip }, None, 4.0);
             }
             let ncolor = name_color(color);
-            let g = widgets::one_line(painter, name, text_sb(TEXT_SIZE), ncolor, (right - start - 12.0).max(32.0));
+            let g = widgets::one_line(painter, name, theme::reading_name(prefs.name_bold), ncolor, (right - start - 12.0).max(32.0));
             flow.place(g.size(), ItemKind::Galley(g), Some(Hit::Name(login.clone())), 0.0);
             if *action {
                 flow.x += 4.0;
             } else {
                 // Keep punctuation with the name when the row is almost full.
-                let g = painter.layout_no_wrap(": ".into(), text_m(TEXT_SIZE), c.muted);
+                let g = painter.layout_no_wrap(": ".into(), theme::reading_font(), c.muted);
                 flow.place(g.size(), ItemKind::Galley(g), None, 1.0);
             }
             let old = matches!(row.ev, ChatEvent::Msg { old: true, .. });
             let body = if *action {
                 ncolor
-            } else if (old && prefs.dim_history) || row.faded {
+            } else if (old && prefs.dim_history) || prefs.is_blocked(login) {
                 c.ink2
             } else {
                 c.ink
@@ -884,7 +885,7 @@ fn layout_row(row: &Row, width: f32, painter: &egui::Painter, images: &Images, c
                     dim: false,
                 });
             }
-            let mut job = LayoutJob::single_section(title.clone(), fmt(text_sb(TEXT_SIZE), c.ink));
+            let mut job = LayoutJob::single_section(title.clone(), fmt(theme::reading_name(prefs.name_bold), c.ink));
             job.wrap.max_width = (r - x).max(1.0);
             job.wrap.break_anywhere = false;
             let g = painter.layout_job(job);
@@ -903,12 +904,19 @@ fn layout_row(row: &Row, width: f32, painter: &egui::Painter, images: &Images, c
                 // The amount only occupies the first line. Give the message the full column.
                 let mut flow = Flow::new(painter, images, x, right, 8.0 + th);
                 if !name.is_empty() && !title.contains(name.as_str()) {
-                    let g = painter.layout_no_wrap(name.clone(), text_sb(TEXT_SIZE), name_color(color));
+                    let g = painter.layout_no_wrap(name.clone(), theme::reading_name(prefs.name_bold), name_color(color));
                     flow.place(g.size(), ItemKind::Galley(g), Some(Hit::Name(login.clone())), 0.0);
-                    let g = painter.layout_no_wrap(": ".into(), theme::text(TEXT_SIZE), c.ink);
+                    let g = painter.layout_no_wrap(": ".into(), theme::reading_font(), c.ink);
                     flow.place(g.size(), ItemKind::Galley(g), None, 0.0);
                 }
-                layout_parts(&mut flow, parts, c.ink, row.gone, cx);
+                let cut;
+                let shown = if row.gone && prefs.deleted_len > 0 {
+                    cut = shorten(parts, prefs.deleted_len as usize);
+                    &cut[..]
+                } else {
+                    parts
+                };
+                layout_parts(&mut flow, shown, c.ink, row.gone, cx);
                 let (more, h, prov) = flow.finish();
                 items.extend(more);
                 provisional = prov;
@@ -967,10 +975,26 @@ struct RowsOut {
     at_bottom: bool,
 }
 
+/// egui discards its galley cache whenever the shared glyph atlas is recreated.
+/// Compare a tiny cached layout each frame, in this list's viewport. A theme or
+/// font change can rebuild the atlas *after* the settings pass, as can a DPI
+/// change or an atlas filling up. Old glyph UVs must never cross that boundary.
+#[derive(Default)]
+struct TextCache(Option<Arc<Galley>>);
+impl TextCache {
+    fn fresh(&mut self, painter: &egui::Painter) -> bool {
+        let sample = painter.layout_no_wrap("M".into(), theme::reading_font(), Color32::WHITE);
+        let fresh = self.0.as_ref().is_some_and(|old| Arc::ptr_eq(old, &sample));
+        self.0 = Some(sample);
+        fresh
+    }
+}
+
 /// Lays out the rows that are new or changed.
-fn lay_out(images: &Images, rows: &mut VecDeque<Row>, width: f32, painter: &egui::Painter, cx: &LayoutCx) {
+fn lay_out(images: &Images, rows: &mut VecDeque<Row>, cache: &mut TextCache, width: f32, painter: &egui::Painter, cx: &LayoutCx) {
+    let fresh = cache.fresh(painter);
     for r in rows {
-        if let Some(l) = &r.layout {
+        if let Some(l) = r.layout.as_ref().filter(|_| fresh) {
             if !r.failed_emote.take() && l.width == width && (l.provisional.is_empty() || !l.provisional.iter().any(|u| images.ready(u))) {
                 continue;
             }
@@ -1069,6 +1093,7 @@ pub struct App {
     link_seen: Option<(String, Rect)>,
     link_hover: Option<(String, f64)>,
     composer: String,
+    frozen_drafts: composer::DraftCache,
     reply: Option<(String, String)>,
     /// Explicit selection and the exact recipients held while a draft is in progress.
     send_pick: Option<Vec<crate::platform::Platform>>,
@@ -1214,6 +1239,7 @@ impl App {
             link_seen: None,
             link_hover: None,
             composer: String::new(),
+            frozen_drafts: Default::default(),
             reply: None,
             typed_targets: None,
             sent_at: None,
@@ -1323,6 +1349,23 @@ impl App {
     fn sync_settings(&mut self, ctx: &egui::Context) {
         let s = crate::settings::get();
         let dark = wants_dark(ctx, s.theme);
+        if !ctx.egui_wants_keyboard_input() {
+            let change = ctx.input_mut(|i| {
+                if i.consume_key(Modifiers::COMMAND, Key::Plus) || i.consume_key(Modifiers::COMMAND, Key::Equals) {
+                    Some(s.ui_scale.saturating_add(1).min(4))
+                } else if i.consume_key(Modifiers::COMMAND, Key::Minus) {
+                    Some(s.ui_scale.saturating_sub(1))
+                } else if i.consume_key(Modifiers::COMMAND, Key::Num0) {
+                    Some(1)
+                } else {
+                    None
+                }
+            });
+            if let Some(ui_scale) = change {
+                crate::settings::set(crate::settings::Settings { ui_scale, ..(*s).clone() });
+                ctx.request_repaint();
+            }
+        }
         let changed = self.shown_settings.as_ref().is_none_or(|old| !Arc::ptr_eq(old, &s));
         if self.shown_dark != Some(dark) {
             theme::apply(ctx, dark);
@@ -1330,6 +1373,15 @@ impl App {
             self.relayout_all();
         }
         if changed {
+            if self.shown_settings.as_ref().is_some_and(|before| before.ui_font != s.ui_font || before.read_font != s.read_font) {
+                theme::install_fonts(ctx);
+                theme::apply(ctx, dark);
+            }
+            if self.shown_settings.as_ref().is_none_or(|before| before.ui_scale != s.ui_scale) {
+                ctx.options_mut(|o| o.zoom_with_keyboard = false);
+                ctx.set_zoom_factor(s.scale());
+                ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(vec2(300., 640.)));
+            }
             theme::set_reduce_motion(s.reduce_motion);
             if self.shown_settings.as_ref().is_some_and(|old| !old.same_layout(&s)) {
                 self.relayout_all();
@@ -1342,14 +1394,16 @@ impl App {
         while let Ok(ev) = self.rx.try_recv() {
             match ev {
                 Event::Workspace(owner) => {
+                    if self.workspace.as_ref().is_some_and(|previous| previous.key != owner.key) {
+                        self.freeze_drafts();
+                        self.rooms.clear();
+                        self.restore_draft();
+                        self.me = None;
+                        self.active = 0;
+                    }
                     let mut settings = crate::settings::get().as_ref().clone();
                     if settings.owner_channel != owner.key {
-                        if !settings.owner_channel.is_empty() {
-                            // A different account must not inherit another streamer's tabs.
-                            settings.channels = None;
-                            settings.active_channel.clear();
-                        }
-                        settings.owner_channel = owner.key.clone();
+                        settings.switch_owner(&owner.key);
                         crate::settings::set(settings);
                     }
                     self.workspace = Some(owner);
@@ -1423,6 +1477,10 @@ impl App {
                             }
                         })
                         .collect();
+                    if let Some(owner) = &self.workspace {
+                        self.frozen_drafts.keep(owner, &mut previous);
+                        self.frozen_drafts.recover(owner, &mut self.rooms);
+                    }
                     let last = crate::settings::get().active_channel.clone();
                     self.active = self.room_index(&last).unwrap_or(0);
                     self.restore_draft();
@@ -1496,6 +1554,7 @@ impl App {
                     }
                 }
                 Event::SignedOut { allow } => {
+                    self.freeze_drafts();
                     self.accounts.clear();
                     self.workspace = None;
                     self.checks = None;
@@ -1528,6 +1587,12 @@ impl App {
                         self.rt.spawn(async move { b.moomu_sign_in().await });
                     }
                     self.screen = Screen::SignIn { busy: auto, allow };
+                }
+                Event::YouTubeReader { channel, pause } => {
+                    if let Some(i) = self.room_index(&channel) {
+                        let now = ctx.input(|i| i.time);
+                        self.rooms[i].youtube_pause = pause.map(|(why, wait)| (why, now + wait.as_secs_f64()));
+                    }
                 }
                 Event::ChatReady { channel } => {
                     self.retrying = false;
@@ -1580,6 +1645,11 @@ impl App {
                     }
                 }
                 Event::Account { platform, state, client_id, has_secret } => {
+                    if platform == Platform::YouTube && !matches!(state, crate::ui_events::AccountState::On { .. }) {
+                        for room in &mut self.rooms {
+                            room.youtube_pause = None;
+                        }
+                    }
                     let waiting = self.accounts.get(&platform).is_some_and(|a| a.state == crate::ui_events::AccountState::Waiting);
                     if let (crate::ui_events::AccountState::Failed(why), true) = (&state, waiting) {
                         self.say(ctx, why.clone(), true);
@@ -1701,6 +1771,33 @@ impl App {
         let prefs = crate::settings::get();
         let open = i == self.active;
         let Some(room) = self.rooms.get_mut(i) else { return };
+        if matches!(ev, ChatEvent::Deleted { .. } | ChatEvent::UserCleared { .. } | ChatEvent::Cleared) {
+            let card = self.card.as_mut().filter(|c| c.channel == room.login).map(|c| &mut c.rows);
+            room.remove_content(&ev, card);
+            if open {
+                self.sel = None;
+                self.ctx_menu = None;
+                self.link_hover = None;
+                self.link_seen = None;
+                if self.reply.as_ref().is_some_and(|(id, _)| room.removed.contains(id)) {
+                    self.reply = None;
+                }
+            }
+            return;
+        }
+        if let ChatEvent::Msg { id, reply, .. } = &mut ev {
+            if room.removed.contains(id) {
+                return;
+            }
+            if let Some(parent) = reply {
+                let (body, drop) = crate::settings::apply_patterns(&prefs, &parent.body);
+                if drop || room.removed.contains(&parent.id) || prefs.is_blocked(&parent.login) {
+                    *reply = None;
+                } else {
+                    parent.body = body;
+                }
+            }
+        }
         let mut mark = Mark::None;
         let mut faded = false;
         match &mut ev {
@@ -1721,7 +1818,7 @@ impl App {
                     room.flagged.insert(login.clone(), m);
                 }
                 // The line this arrives with is already in chat: mark that person's latest.
-                if prefs.hl_suspicious && !prefs.no_highlight.contains(login.as_str()) {
+                {
                     if let Some(r) = room
                         .rows
                         .iter_mut()
@@ -1755,17 +1852,15 @@ impl App {
                         return;
                     }
                 }
-                if !prefs.no_highlight.contains(login.as_str()) {
-                    if *first && prefs.hl_first_ever {
-                        mark = Mark::FirstEver;
-                    } else if !*old && !*first && prefs.hl_first_stream && !room.chatted.contains(login.as_str()) {
-                        mark = Mark::FirstStream;
-                    }
-                    if prefs.hl_suspicious {
-                        if let Some(m) = room.flagged.get(login.as_str()) {
-                            mark = *m;
-                        }
-                    }
+                // Save facts, not preference decisions. Existing rows can be restyled
+                // without sending another notification when highlight rules change.
+                if *first {
+                    mark = Mark::FirstEver;
+                } else if !*old && !room.chatted.contains(login.as_str()) {
+                    mark = Mark::FirstStream;
+                }
+                if let Some(m) = room.flagged.get(login.as_str()) {
+                    mark = *m;
                 }
                 room.chatted.insert(login.clone());
                 if room.name_colors.len() > 5000 {
@@ -1776,13 +1871,13 @@ impl App {
                 let limit = prefs.usercard_limit.max(1) as usize;
                 let who = login.clone();
                 let h = room.history.entry(who.clone()).or_default();
-                h.push_back(ev.clone());
+                h.push_back(Row { mark, faded, ..Row::new(0, ev.clone()) });
                 while h.len() > limit {
                     h.pop_front();
                 }
                 if let Some(c) = self.card.as_mut().filter(|c| c.login == who && c.channel == room.login) {
                     self.seq += 1;
-                    c.rows.push_back(Row::new(self.seq, ev.clone()));
+                    c.rows.push_back(Row { mark, faded, ..Row::new(self.seq, ev.clone()) });
                     if c.rows.len() > limit {
                         c.rows.pop_front();
                     }
@@ -1791,49 +1886,18 @@ impl App {
             }
             _ => {}
         }
-        let all = room.rows.iter_mut().chain(room.held.iter_mut());
-        match &ev {
-            ChatEvent::Deleted { id } => {
-                for r in all {
-                    if r.id() == Some(id.as_str()) {
-                        r.gone = true;
-                        r.layout = None;
-                    }
+        if let ChatEvent::Msg { name, old, .. } = &ev {
+            if open {
+                if let Some(i) = self.recent_names.iter().position(|n| n == name) {
+                    self.recent_names.remove(i);
                 }
-                return;
-            }
-            ChatEvent::UserCleared { login } => {
-                for r in all {
-                    if r.login() == Some(login.as_str()) {
-                        r.gone = true;
-                        r.layout = None;
-                    }
+                self.recent_names.push(name.clone());
+                if self.recent_names.len() > 300 {
+                    self.recent_names.remove(0);
                 }
-                return;
+            } else if !old {
+                room.unread += 1;
             }
-            ChatEvent::Cleared => {
-                for r in all {
-                    if matches!(r.ev, ChatEvent::Msg { .. }) {
-                        r.gone = true;
-                        r.layout = None;
-                    }
-                }
-                return;
-            }
-            ChatEvent::Msg { name, old, .. } => {
-                if open {
-                    if let Some(i) = self.recent_names.iter().position(|n| n == name) {
-                        self.recent_names.remove(i);
-                    }
-                    self.recent_names.push(name.clone());
-                    if self.recent_names.len() > 300 {
-                        self.recent_names.remove(0);
-                    }
-                } else if !old {
-                    room.unread += 1;
-                }
-            }
-            _ => {}
         }
         self.seq += 1;
         let row = Row { mark, faded, ..Row::new(self.seq, ev) };
@@ -1928,7 +1992,6 @@ impl App {
 
     fn chat(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let ctx = ui.ctx().clone();
-        let c = p();
         let now = ctx.input(|i| i.time);
         if self.rooms.is_empty() {
             let notice_h = self.notice(ui, rect);
@@ -1938,10 +2001,17 @@ impl App {
         }
         let notice_h = self.notice(ui, rect);
         let rest = Rect::from_min_max(pos2(rect.left(), rect.top() + notice_h), rect.max);
-        let band_h = self.band(ui, rest);
-        let comp_h = self.composer_height();
-        let list_rect = Rect::from_min_max(pos2(rect.left(), rest.top() + band_h), pos2(rect.right(), (rect.bottom() - comp_h).max(rest.top() + band_h + 1.0)));
-        let composer_rect = Rect::from_min_max(pos2(rect.left(), list_rect.bottom()), rect.max);
+        self.chat_keys(&ctx);
+        let find_h = self.find_panel(ui, rest);
+        let rest = Rect::from_min_max(pos2(rest.left(), rest.top() + find_h), rest.max);
+        let comp_h = self.composer_height(ui, rest.width());
+        let composer_top = rect.bottom() - comp_h;
+        let comp_h = comp_h + self.reader_status(ui, rect, comp_h, now);
+        let band_h = self.band(ui, Rect::from_min_max(rest.min, pos2(rest.right(), rest.bottom() - comp_h - 38.)));
+        let list_rect =
+            Rect::from_min_max(pos2(rect.left(), rest.top() + band_h), pos2(rect.right(), (rect.bottom() - comp_h - 38.).max(rest.top() + band_h + 1.0)));
+        let strip = Rect::from_min_size(list_rect.left_bottom(), vec2(list_rect.width(), 38.));
+        let composer_rect = Rect::from_min_max(pos2(strip.left(), composer_top), rect.max);
 
         // Pause while the pointer moves over chat.
         let pointer = ctx.input(|i| i.pointer.hover_pos());
@@ -1974,7 +2044,7 @@ impl App {
                 room_name: &room.name,
                 mixed: room.mixed,
             };
-            lay_out(&self.images, &mut room.rows, width, &ui.painter_at(list_rect), &cx);
+            lay_out(&self.images, &mut room.rows, &mut room.text_cache, width, &ui.painter_at(list_rect), &cx);
         }
         let room = &self.rooms[ri];
         let jump = room.jump;
@@ -1996,43 +2066,10 @@ impl App {
         }
         let Some(room) = self.rooms.get_mut(ri) else { return };
 
-        // The jump key, 16 above the composer.
         if room.at_bottom {
             room.unseen = 0;
         }
-        if !room.held.is_empty() || !room.at_bottom {
-            let n = room.held.len() + room.unseen;
-            let text = if n > 0 {
-                format!("{} new message{}", if n > 99 { "99+".into() } else { n.to_string() }, if n == 1 { "" } else { "s" })
-            } else {
-                "Back to live chat".into()
-            };
-            let g = ui.painter().layout_no_wrap(text, text_sb(13.0), c.ink);
-            let w = 16.0 + 20.0 + 8.0 + g.size().x + 16.0;
-            let r = Rect::from_center_size(pos2(list_rect.center().x, list_rect.bottom() - 16.0 - KEY / 2.0), vec2(w, KEY));
-            let id = Id::unique("jump-key");
-            let layer = egui::LayerId::new(Order::Foreground, Id::unique("jump-layer"));
-            let resp = ui.interact(r, id, Sense::click());
-            let t = hover_t(&ctx, id.with("h"), resp.hovered());
-            let painter = ctx.layer_painter(layer);
-            painter.add(widgets::shadow().as_shape(r, R_SM));
-            painter.rect_filled(r, R_MD, if resp.is_pointer_button_down_on() { c.barp } else { mix(c.raised, c.barh, t) });
-            icons::paint(&painter, "down", pos2(r.left() + 16.0 + 10.0, r.center().y), 20.0, c.ink);
-            painter.galley(pos2(r.left() + 16.0 + 20.0 + 8.0, r.center().y - g.size().y / 2.0), g, c.ink);
-            if resp.hovered() {
-                ctx.set_cursor_icon(CursorIcon::PointingHand);
-            }
-            if resp.clicked() {
-                self.pause_until = 0.0;
-                let room = self.room_mut();
-                room.at_bottom = true;
-                room.unseen = 0;
-                room.jump = true;
-                self.release_held(now);
-                ctx.request_repaint();
-            }
-        }
-
+        self.reading_strip(ui, strip);
         self.composer(ui, composer_rect);
         self.message_menu(&ctx);
     }
@@ -2040,6 +2077,7 @@ impl App {
     /// Acts on what a list of rows reported: menus, hover cards, clicks.
     fn take_row_hits(&mut self, ctx: &egui::Context, out: RowsOut, now: f64, card_login: Option<&str>) -> Option<(String, Pos2)> {
         if let Some((seq, at)) = out.opened {
+            ctx.memory_mut(|m| m.stop_text_input());
             self.ctx_menu = Some(menu::CtxMenu::new(seq, at));
         }
         if let Some((tip, r, small)) = out.hover_tip {
@@ -2121,6 +2159,13 @@ impl App {
         if jump {
             mem.follow = true;
         }
+        if selectable {
+            let anchor = self.room().seek.take().or_else(|| if mem.follow { None } else { self.room().anchor.get() });
+            if let Some(anchor) = anchor {
+                mem.follow = false;
+                mem.off = anchor.position(rows);
+            }
+        }
         let mut step = self.scroll_input(&ctx, ui.layer_id(), salt, list_rect, pointer);
         if dragging {
             if let Some(pt) = pointer {
@@ -2137,8 +2182,10 @@ impl App {
         }
         let area = list_area(salt, mem.off);
         let prefs = crate::settings::get();
-        let animate = prefs.animate && (!prefs.animate_focused_only || ctx.input(|i| i.focused));
+        let animate = prefs.media_moves() && (!prefs.animate_focused_only || ctx.input(|i| i.focused));
         let menu_seq = self.ctx_menu.as_ref().map(|m| m.seq);
+        let keyboard_menu = selectable && self.ctx_menu.is_none() && ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F10));
+        let mut fallback_action = None;
         ui.scope_builder(UiBuilder::new().max_rect(list_rect), |ui| {
             app_scrolled(ui);
             let out = area.show_viewport(ui, |ui, viewport| {
@@ -2310,14 +2357,39 @@ impl App {
                                 hover_link = Some((u.clone(), r));
                             }
                         }
-                        if let Some(hit) = it.hit.as_ref().filter(|_| over) {
+                        if let Some(hit) = it.hit.as_ref().filter(|_| over && !row.gone) {
                             ctx.set_cursor_icon(CursorIcon::PointingHand);
                             if resp.clicked() {
                                 clicked = Some((hit.clone(), r.left_bottom()));
                             }
                         }
                     }
-                    if resp.secondary_clicked() && matches!(row.ev, ChatEvent::Msg { .. } | ChatEvent::Event { .. } | ChatEvent::Sys { .. }) {
+                    let current = selectable && self.room().find.current == Some(row.seq);
+                    if current {
+                        ui.painter().rect_stroke(rrect, 0., Stroke::new(1.5, accent_text()), egui::StrokeKind::Inside);
+                    }
+                    if selectable && row.login().is_some() && !row.gone {
+                        fallback_action = Some((row.seq, rrect.center()));
+                        let at = Rect::from_min_size(rrect.right_top() + vec2(-32., 0.), vec2(28., rrect.height().min(28.)));
+                        let id = Id::unique(("row-actions", row.seq));
+                        let action = ui.interact(at, id, Sense::click());
+                        action.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Message actions"));
+                        if !dragging && (is_hover || action.hovered() || action.has_focus() || resp.has_focus()) {
+                            ui.painter().rect_filled(at, R_SM, c.raised);
+                            ui.painter().rect_stroke(at, R_SM, Stroke::new(1., c.line), egui::StrokeKind::Inside);
+                            icons::paint(ui.painter(), "more", at.center(), 16., c.ink2);
+                            widgets::focus_ring(ui, at, &action, R_SM);
+                            widgets::tip(&ctx, &action, "Message actions (Shift+F10)");
+                        }
+                        if action.clicked() || keyboard_menu && (current || resp.has_focus() || action.has_focus() || resp.hovered()) {
+                            opened = Some((row.seq, at.left_bottom()));
+                        }
+                    }
+                    if selectable
+                        && !row.gone
+                        && resp.secondary_clicked()
+                        && matches!(row.ev, ChatEvent::Msg { .. } | ChatEvent::Event { .. } | ChatEvent::Sys { .. })
+                    {
                         opened = Some((row.seq, pointer.unwrap_or(rrect.center())));
                     }
                 }
@@ -2329,11 +2401,17 @@ impl App {
             }
         });
         let at_bottom = mem.follow || total <= list_rect.height();
+        if selectable {
+            self.room().anchor.set(if at_bottom { None } else { search::Anchor::at(rows, mem.off) });
+        }
         ctx.data_mut(|d| d.insert_temp(mem_id, mem));
         if dragging && head_pt.is_none() {
             if let Some(pt) = pointer {
                 head_pt = if pt.y < list_rect.center().y { first_pt } else { last_pt };
             }
+        }
+        if keyboard_menu && opened.is_none() {
+            opened = fallback_action;
         }
         RowsOut { clicked, opened, hover_tip, hover_link, drag_start, head: head_pt, next_frame, at_bottom }
     }
@@ -2368,7 +2446,7 @@ impl App {
         match pic {
             _ if text_only => {}
             Some(a) => {
-                let (tex, next) = a.frame(now_ms);
+                let (tex, next) = if crate::settings::get().media_moves() { a.frame(now_ms) } else { (a.frame(0).0, None) };
                 painter.image(tex.id(), fit_rect(slot, a.size), uv(), Color32::WHITE);
                 if let Some(n) = next {
                     ctx.request_repaint_after(std::time::Duration::from_millis(n.max(16)));
@@ -2616,7 +2694,7 @@ mod tests {
         assert_eq!(big_url("https://cdn/1x.webp", ""), "https://cdn/1x.webp");
     }
 
-    fn msg(text: &str, hl: bool) -> ChatEvent {
+    pub(super) fn msg(text: &str, hl: bool) -> ChatEvent {
         ChatEvent::Msg {
             id: "1".into(),
             login: "ana".into(),
@@ -2628,13 +2706,88 @@ mod tests {
             hl,
             reply_me: false,
             first: true,
-            reply: Some(crate::lines::Reply { name: "Bo".into(), login: "bo".into(), body: "hello there".into() }),
+            reply: Some(crate::lines::Reply { id: "2".into(), name: "Bo".into(), login: "bo".into(), body: "hello there".into() }),
             ts: 0,
             old: false,
             source: Some("123".into()),
             origin: Some("123".into()),
             paid: Some("$5.00".into()),
         }
+    }
+
+    #[test]
+    fn a_dpi_change_invalidates_cached_glyphs_before_they_are_painted() {
+        let ctx = egui::Context::default();
+        theme::install_fonts(&ctx);
+        let mut cache = TextCache::default();
+        for (dpi, reuse) in [(1., false), (1., true), (2., false), (2., true), (1., false)] {
+            let mut input = egui::RawInput::default();
+            input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().native_pixels_per_point = Some(dpi);
+            let mut out = ctx.run_ui(input, |ui| {
+                assert_eq!(cache.fresh(ui.painter()), reuse);
+            });
+            out.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn deleting_while_paused_also_clears_pins_quotes_and_evicted_viewer_history() {
+        let mut room = Room::new("maple".into());
+        let msg = Row::new(5, msg("secret", false));
+        room.history.entry("ana".into()).or_default().push_back(msg.snapshot(0));
+        room.held.push_back(msg.snapshot(3));
+        room.live.pin = Some(band::Pin {
+            id: "1".into(),
+            login: "ana".into(),
+            by: "maple".into(),
+            name: "Ana".into(),
+            color: Color32::WHITE,
+            text: "secret".into(),
+            until: None,
+        });
+        let mut card = VecDeque::from([msg.snapshot(4)]);
+        room.rows.push_back(msg);
+        room.remove_content(&ChatEvent::Deleted { id: "2".into() }, Some(&mut card));
+        assert!(matches!(card[0].ev, ChatEvent::Msg { reply: None, .. }));
+        room.remove_content(&ChatEvent::Deleted { id: "1".into() }, Some(&mut card));
+        let prefs = crate::settings::Settings { hide_deleted: true, ..Default::default() };
+        assert!(room.live.pin.is_none() && room.rows[0].hidden(&prefs) && room.held[0].hidden(&prefs) && card[0].hidden(&prefs));
+        room.rows.clear();
+        room.held.clear();
+        let reopened = room.history["ana"][0].snapshot(10);
+        assert!(reopened.hidden(&prefs));
+        assert!(!reopened.hidden(&crate::settings::Settings::default()));
+        assert!(room.removed.contains(&"1".to_owned()));
+    }
+
+    #[test]
+    fn clear_targets_the_correct_service_in_a_merged_room() {
+        let mut room = Room::new("maple".into());
+        let mut yt = msg("hello", false);
+        if let ChatEvent::Msg { login, id, .. } = &mut yt {
+            *login = "yt:UCAb".into();
+            *id = "yt:a".into();
+        }
+        room.rows = VecDeque::from([Row::new(1, msg("twitch", false)), Row::new(2, yt)]);
+        room.remove_content(&ChatEvent::Cleared, None);
+        assert!(room.rows[0].gone && !room.rows[1].gone);
+        room.remove_content(&ChatEvent::UserCleared { login: "yt:UCab".into() }, None);
+        assert!(!room.rows[1].gone);
+        room.remove_content(&ChatEvent::UserCleared { login: "yt:UCAb".into() }, None);
+        assert!(room.rows[1].gone);
+    }
+
+    #[test]
+    fn retained_highlights_follow_rule_changes() {
+        let mut prefs = crate::settings::Settings::default();
+        let mut row = Row::new(1, msg("hi", false));
+        row.mark = Mark::FirstEver;
+        assert!(row_flags(&row, &prefs).contains(&Flag::FirstEver));
+        prefs.hl_first_ever = false;
+        assert!(!row_flags(&row, &prefs).contains(&Flag::FirstEver));
+        prefs.hl_first_ever = true;
+        prefs.no_highlight.insert("ana".into());
+        assert!(!row_flags(&row, &prefs).contains(&Flag::FirstEver));
     }
 
     #[test]

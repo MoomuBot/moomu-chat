@@ -91,8 +91,12 @@ pub fn key_at(ui: &mut egui::Ui, rect: Rect, id: Id, label: &str, icon: Option<&
 #[allow(clippy::too_many_arguments)]
 pub fn key_font_at(ui: &mut egui::Ui, rect: Rect, id: Id, label: &str, icon: Option<&str>, font: egui::FontId, tone: Tone, enabled: bool) -> Response {
     let resp = ui.interact(rect, id, if enabled { Sense::click() } else { Sense::hover() });
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     let (fill, ink) = key_colors(ui, id, &resp, tone, enabled);
     ui.painter().rect_filled(rect, R_SM, fill);
+    if matches!(tone, Tone::Plain | Tone::Toggle(false)) {
+        ui.painter().rect_stroke(rect, R_SM, Stroke::new(1., p().line), egui::StrokeKind::Inside);
+    }
     let isz = 16.0;
     let icon_w = if icon.is_some() { isz + if label.is_empty() { 0.0 } else { 8.0 } } else { 0.0 };
     let g = one_line(ui.painter(), label, font, ink, (rect.width() - icon_w - 8.0).max(1.0));
@@ -112,6 +116,7 @@ pub fn key_font_at(ui: &mut egui::Ui, rect: Rect, id: Id, label: &str, icon: Opt
 /// A key with only an icon.
 pub fn icon_key(ui: &mut egui::Ui, rect: Rect, id: Id, icon: &str, size: f32, tip_text: &str, tone: Tone) -> Response {
     let resp = ui.interact(rect, id, Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip_text));
     let (fill, ink) = key_colors(ui, id, &resp, tone, true);
     ui.painter().rect_filled(rect, R_SM, fill);
     let ink = if matches!(tone, Tone::Quiet) && !resp.hovered() && !matches!(icon, "bell" | "cog") { p().ink2 } else { ink };
@@ -324,6 +329,7 @@ pub fn dropdown(ui: &mut egui::Ui, id: Id, choices: &[&str], value: &mut u8) -> 
         mix(c.bar, c.barh, t)
     };
     ui.painter().rect_filled(key_rect, R_SM, fill);
+    ui.painter().rect_stroke(key_rect, R_SM, Stroke::new(1., c.line), egui::StrokeKind::Inside);
     let g = one_line(ui.painter(), current, theme::text(13.0), c.ink, w - 40.0);
     ui.painter().galley(pos2(key_rect.left() + 12.0, key_rect.center().y - g.size().y / 2.0), g, c.ink);
     icons::paint(ui.painter(), "caret", pos2(key_rect.right() - 16.0, key_rect.center().y), 16.0, c.ink2);

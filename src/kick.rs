@@ -447,6 +447,7 @@ pub fn channel_event(kind: &str, v: &Value, me: &str, shared: Option<&Shared>) -
             let reply = v["replies_to"].get("message_id").and_then(|_| {
                 let who = v["replies_to"]["sender"]["username"].as_str()?;
                 Some(lines::Reply {
+                    id: format!("{KICK}{}", v["replies_to"]["message_id"].as_str()?),
                     name: who.to_string(),
                     body: v["replies_to"]["content"].as_str().unwrap_or_default().to_string(),
                     login: format!("{KICK}{}", who.to_lowercase()),

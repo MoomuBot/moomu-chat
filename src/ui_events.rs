@@ -96,6 +96,12 @@ pub enum MoomuState {
 }
 
 pub enum Ui {
+    /// A reader is waiting, with the actual delay assigned by its retry loop.
+    /// A successful read reports None so the timed notice disappears immediately.
+    YouTubeReader {
+        channel: String,
+        pause: Option<(&'static str, std::time::Duration)>,
+    },
     Delivery {
         room: String,
         attempt: u64,

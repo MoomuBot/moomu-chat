@@ -8,11 +8,17 @@ Chat uses a channel you own. If you also manage someone else's channel, their si
 
 If Chat is using Control's sign-in, changing accounts or signing out in Control ends that Chat session. Signing out in Chat leaves Control signed in. You can also sign in to Chat separately.
 
+## Reading and catching up
+
+Open **Settings → Appearance** to change the interface font, scale, theme or motion. JetBrains Mono is the default. **Settings → Reading** can follow that font or use its own. Adjust the size, weight, line spacing and padding against the sample message. You can reset typography without clearing accounts or moderation rules.
+
+Use **Ctrl+F** to find a name or a phrase in the current tab’s recent messages. Narrow the results by source and message type. **Back to live** or **Ctrl+End** returns to the newest messages. Press **F1** for keyboard help.
+
 ## Sending a message
 
-Check the destination above the message field before you send. New installations start with one destination. You can select multiple services, and a reply goes to the service the message came from. A YouTube reply uses an @mention. If only some destinations accept a message, retry sends to the ones that missed it.
+Check the destination above the message field before you send. New installations start with one destination. You can select multiple services, and a reply goes to the service the message came from. A YouTube reply uses an @mention. When three services are available, you can choose any pair. If only some destinations accept a message, the restored draft targets the ones that missed it. Review the recipients and press Enter to retry.
 
-Use **Ctrl+T** to add a channel, **Ctrl+Tab** to switch tabs and **Ctrl+1** through **Ctrl+9** to jump to a tab. Drafts and sent history belong to the channel. Use the arrow keys to recall recent messages.
+Use **Ctrl+T** to add a channel, **Ctrl+Tab** to switch tabs and **Ctrl+1** through **Ctrl+9** to jump to a tab. Drafts and sent history belong to the channel. A long draft wraps to three lines and scrolls after that. Press **Enter** to send. Use **↑** from an empty field to recall a message. If a connection drops, unsent drafts can return when the same account reconnects to the same room. These drafts stay in memory and disappear when you quit.
 
 ## Emotes
 

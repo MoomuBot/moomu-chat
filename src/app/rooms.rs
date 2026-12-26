@@ -19,16 +19,22 @@ pub struct Room {
     /// Its display name, once joined.
     pub name: String,
     pub rows: VecDeque<Row>,
+    pub text_cache: TextCache,
     pub held: VecDeque<Row>,
     /// Height of rows dropped from the top since the last paint, so a scrolled-up view stays put.
     pub trim_px: std::cell::Cell<f32>,
     /// Messages that arrived while scrolled up.
     pub unseen: usize,
     pub at_bottom: bool,
+    pub anchor: std::cell::Cell<Option<search::Anchor>>,
+    pub seek: std::cell::Cell<Option<search::Anchor>>,
+    pub find: search::Find,
+    pub youtube_pause: Option<(&'static str, f64)>,
     pub jump: bool,
     pub loading: bool,
     /// Everyone's messages here, newest last, for their card.
-    pub history: HashMap<String, VecDeque<ChatEvent>>,
+    pub history: HashMap<String, VecDeque<Row>>,
+    pub removed: VecDeque<String>,
     /// Logins that already chatted this stream, and those Twitch flagged.
     pub chatted: HashSet<String>,
     pub flagged: HashMap<String, Mark>,
@@ -439,11 +445,11 @@ impl App {
                 ui.add_space(4.0);
                 let note = widgets::wrapped(
                     ui.painter(),
-                    "A Twitch name, or a Kick or YouTube link. Moderator tools show where you moderate.",
+                    "Enter a Twitch name, Kick link or YouTube link. Other Kick rooms are send only. YouTube needs an open live chat.",
                     theme::text(13.0),
                     c.muted,
                     w,
-                    3,
+                    5,
                 );
                 let (nr, _) = ui.allocate_exact_size(vec2(w, note.size().y), Sense::hover());
                 ui.painter().galley(nr.min, note, c.muted);

@@ -10,6 +10,7 @@ enum Page {
     Main,
     PinFor,
     TwitchPin,
+    ConfirmDelete,
 }
 
 pub struct CtxMenu {
@@ -29,6 +30,8 @@ impl CtxMenu {
 #[derive(Clone, Copy, PartialEq)]
 enum Act {
     Copy,
+    Person,
+    AskDelete,
     Reply,
     PinFor,
     Pin(Option<u64>),
@@ -40,7 +43,7 @@ enum Act {
     Sep,
 }
 
-const MENU_W: f32 = 224.0;
+const MENU_W: f32 = 252.0;
 
 impl App {
     pub(super) fn message_menu(&mut self, ctx: &egui::Context) {
@@ -50,7 +53,7 @@ impl App {
         };
         let (seq, at, page, focus) = (menu.seq, menu.at, menu.page, menu.focus);
         let room = self.room();
-        let found = room.rows.iter().chain(room.held.iter()).find(|r| r.seq == seq);
+        let found = room.rows.iter().chain(room.held.iter()).find(|r| r.seq == seq && !r.gone && !r.hidden(&crate::settings::get()));
         let Some(row) = found else {
             self.ctx_menu = None;
             self.menu_rect = None;
@@ -74,9 +77,15 @@ impl App {
             && Platform::of(&channel) == Platform::Twitch
             && id.as_deref().is_some_and(|i| Platform::of(i) == Platform::Twitch)
             && matches!(&row.ev, ChatEvent::Msg { source: None, .. });
+        let service = Platform::of(&login).name();
+        let action = format!("Delete on {service}");
+        let caption = if login.is_empty() { String::new() } else { format!("{} · {}", service, name) };
         let rows: Vec<(Act, &str, Option<&str>, bool)> = match page {
             Page::Main => {
                 let mut v = vec![(Act::Copy, "Copy message", Some("copy"), false)];
+                if !login.is_empty() {
+                    v.push((Act::Person, "Viewer card", Some("user"), false));
+                }
                 if is_msg && id.is_some() {
                     v.push((Act::Reply, "Reply to message", Some("reply"), false));
                 }
@@ -87,14 +96,19 @@ impl App {
                         v.push((Act::PinFor, "Pin for me", Some("pin"), false));
                     }
                 }
+                if moderator && !mine && id.is_some() || twitch {
+                    v.push((Act::Sep, "", None, false));
+                }
                 if twitch && !room.live.twitch_pin.as_ref().is_some_and(|p| Some(&p.id) == id.as_ref()) {
                     v.push((Act::TwitchPinFor, "Pin on Twitch…", Some("pin"), false));
                 }
                 if moderator && !mine && id.is_some() {
-                    v.push((Act::Sep, "", None, false));
-                    v.push((Act::Delete, "Delete message", Some("trash"), true));
+                    v.push((Act::AskDelete, action.as_str(), Some("trash"), true));
                 }
                 v
+            }
+            Page::ConfirmDelete if moderator && !mine && id.is_some() => {
+                vec![(Act::Back, "Cancel", None, false), (Act::Delete, "Confirm delete", Some("trash"), true)]
             }
             Page::TwitchPin if twitch => vec![
                 (Act::Back, "Pin on Twitch", Some("caret"), false),
@@ -104,7 +118,7 @@ impl App {
                 (Act::TwitchPin(Some(1800)), "30 minutes", None, false),
                 (Act::TwitchPin(None), "Until stream ends", None, false),
             ],
-            Page::TwitchPin => {
+            Page::TwitchPin | Page::ConfirmDelete => {
                 self.ctx_menu = None;
                 self.menu_rect = None;
                 return;
@@ -136,7 +150,8 @@ impl App {
                 focus = actionable.get(next).copied();
             }
         }
-        let h: f32 = 8.0 + rows.iter().map(|r| if r.0 == Act::Sep { 9.0 } else { KEY }).sum::<f32>();
+        let caption_h = if caption.is_empty() { 0. } else { 32. };
+        let h: f32 = 8.0 + caption_h + rows.iter().map(|r| if r.0 == Act::Sep { 9.0 } else { KEY }).sum::<f32>();
         let screen = ctx.content_rect();
         let x = at.x.clamp(screen.left() + 8.0, (screen.right() - MENU_W - 8.0).max(screen.left() + 8.0));
         let y = if at.y + h > screen.bottom() - 8.0 { (at.y - h).max(TITLEBAR + 8.0) } else { at.y.max(TITLEBAR + 8.0) };
@@ -149,6 +164,12 @@ impl App {
             widgets::float_frame(4).show(ui, |ui| {
                 ui.set_width(MENU_W - 8.0);
                 ui.spacing_mut().item_spacing.y = 0.0;
+                if !caption.is_empty() {
+                    let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), caption_h), Sense::hover());
+                    let text = widgets::one_line(ui.painter(), &caption, text_sb(13.), c.ink2, r.width() - 24.);
+                    ui.painter().galley(pos2(r.left() + 12., r.center().y - text.size().y / 2.), text, c.ink2);
+                    response.on_hover_text(&caption);
+                }
                 for (i, (act, label, icon, danger)) in rows.iter().enumerate() {
                     if *act == Act::Sep {
                         widgets::menu_sep(ui);
@@ -167,6 +188,16 @@ impl App {
         });
         let mut close = esc;
         match picked {
+            Some(Act::Person) => {
+                self.open_card(login);
+                close = true;
+            }
+            Some(Act::AskDelete) => {
+                if let Some(m) = &mut self.ctx_menu {
+                    m.page = Page::ConfirmDelete;
+                    m.focus = Some(0);
+                }
+            }
             Some(Act::Copy) => {
                 ctx.copy_text(text);
                 self.report(ctx, "Copied", false);
@@ -202,6 +233,8 @@ impl App {
             }
             Some(Act::Pin(secs)) => {
                 self.room_mut().live.pin = Some(Pin {
+                    login,
+                    id: id.unwrap_or_default(),
                     by: self.me.as_ref().map(|m| m.login.clone()).unwrap_or_default(),
                     name: name.clone(),
                     color: theme::parse_hex(&color),

@@ -14,6 +14,7 @@ pub struct Card {
     copied_until: f64,
     /// This person's messages, newest last, drawn like the main chat.
     pub rows: VecDeque<Row>,
+    text_cache: TextCache,
     pub profile: Option<Profile>,
     notes_open: bool,
     pub jump: bool,
@@ -100,16 +101,16 @@ impl App {
             return;
         };
         let channel = room.login.clone();
-        let history: Vec<ChatEvent> = room.history.get(&login).map(|h| h.iter().cloned().collect()).unwrap_or_default();
-        // Messages that were deleted or cleared stay struck through.
-        let gone: HashSet<String> = room.rows.iter().chain(room.held.iter()).filter(|r| r.gone).filter_map(|r| r.id().map(str::to_string)).collect();
-        let mut rows = VecDeque::new();
-        for ev in history {
-            self.seq += 1;
-            let mut r = Row::new(self.seq, ev);
-            r.gone = r.id().is_some_and(|id| gone.contains(id));
-            rows.push_back(r);
-        }
+        let rows = room
+            .history
+            .get(&login)
+            .into_iter()
+            .flatten()
+            .map(|entry| {
+                self.seq += 1;
+                entry.snapshot(self.seq)
+            })
+            .collect();
         let (b, ch, l) = (self.backend.clone(), channel.clone(), login.clone());
         if std::env::var_os("MOOMU_CHAT_DEMO").is_none() {
             self.spawn(async move { b.load_profile(ch, l).await });
@@ -117,8 +118,20 @@ impl App {
         self.ctx_menu = None;
         self.picker.open = false;
         let (at, placed) = self.card.as_ref().map_or((None, false), |c| (c.at, c.placed));
-        self.card =
-            Some(Card { login, channel, ban_armed_until: 0.0, copied_until: 0.0, rows, profile: None, notes_open: false, jump: true, at, placed, info_h: 0.0 });
+        self.card = Some(Card {
+            login,
+            channel,
+            ban_armed_until: 0.0,
+            copied_until: 0.0,
+            rows,
+            text_cache: TextCache::default(),
+            profile: None,
+            notes_open: false,
+            jump: true,
+            at,
+            placed,
+            info_h: 0.0,
+        });
     }
 
     /// Shows the open card as its own window.
@@ -227,7 +240,7 @@ impl App {
             y = card_personal(ui, &who, card.notes_open, !note.is_empty(), left, y, inner, &mut asks);
             if card.notes_open {
                 let nr = Rect::from_min_size(pos2(left, y + 8.0), vec2(inner, 96.0));
-                notes_area(ui, nr, &mut new_note, Id::unique(("note", &who.login)));
+                notes_area(ui, nr, &mut new_note, Id::unique(("note", &prefs.owner_channel, &who.login)));
                 y = nr.bottom();
             }
             measured = y + 16.0 - r.top();
@@ -246,14 +259,15 @@ impl App {
         let painter = ui.painter().clone();
         let label = painter.layout_no_wrap("Messages".into(), text_sb(14.0), c.ink);
         painter.galley(pos2(lx, y + (24.0 - label.size().y) / 2.0), label, c.ink);
-        let n = painter.layout_no_wrap(card.rows.len().to_string(), mono(13.0), c.muted);
+        let visible = card.rows.iter().filter(|r| !r.hidden(&prefs)).count();
+        let n = painter.layout_no_wrap(visible.to_string(), mono(13.0), c.muted);
         painter.galley(pos2(rx - n.size().x, y + (24.0 - n.size().y) / 2.0), n, c.muted);
         y += 24.0 + 8.0;
         // The rows run to the window's edge, as in the main chat.
         let list = Rect::from_min_max(pos2(if wide { info_rect.right() - 8.0 } else { full.left() }, y), pos2(full.right(), full.bottom().max(y)));
         let mut open_for = None;
         if list.height() > 24.0 {
-            if card.rows.is_empty() {
+            if visible == 0 {
                 let g = painter.layout_no_wrap("Nothing from them in this chat yet.".into(), theme::text(13.0), c.muted);
                 painter.galley(pos2(lx, list.top()), g, c.muted);
             } else {
@@ -267,7 +281,7 @@ impl App {
                         room_name: &room.name,
                         mixed: room.mixed,
                     };
-                    lay_out(&self.images, &mut card.rows, list.width(), &ui.painter_at(list), &cx);
+                    lay_out(&self.images, &mut card.rows, &mut card.text_cache, list.width(), &ui.painter_at(list), &cx);
                 }
                 let jump = std::mem::take(&mut card.jump);
                 let mut out = self.paint_rows(ui, &card.rows, list, "card-chat", jump, now);
@@ -724,8 +738,13 @@ fn card_actions(ui: &mut egui::Ui, who: &Who, copied: bool, left: f32, top: f32,
 /// Time outs, channel roles, then Unban and Ban apart from the rest. Returns the bottom.
 fn card_moderation(ui: &mut egui::Ui, who: &Who, armed: bool, left: f32, top: f32, w: f32, asks: &mut Vec<Ask>) -> f32 {
     let mut y = top;
+    if who.can_moderate || who.can_promote {
+        let target = widgets::wrapped(ui.painter(), format!("{} · {}", who.plat.name(), who.name), text_sb(13.), p().ink, w, 3);
+        y += target.size().y + 8.;
+        ui.painter().galley(pos2(left, top), target, p().ink);
+    }
     if who.can_moderate {
-        y = section(ui, &format!("Time out on {}", who.plat.name()), left, y);
+        y = section(ui, "Time out for", left, y);
         let keys = TIMEOUTS
             .iter()
             .filter(|(_, secs, _)| who.plat == crate::platform::Platform::Twitch || *secs >= 60)

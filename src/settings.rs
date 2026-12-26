@@ -33,9 +33,37 @@ impl Pattern {
     }
 }
 
+/// Local state of a streamer. Device-wide appearance is intentionally separate.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Default)]
+#[serde(default)]
+pub(crate) struct OwnerPrefs {
+    notes: HashMap<String, String>,
+    blocked: Vec<String>,
+    patterns: Vec<Pattern>,
+    show_blocked: bool,
+    no_highlight: HashSet<String>,
+    channels: Option<Vec<String>>,
+    active_channel: String,
+    send_everywhere: bool,
+    merge_own: bool,
+}
+
+pub const SCALES: [u8; 5] = [90, 100, 110, 125, 150];
+
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(default)]
 pub struct Settings {
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    pub(crate) owners: HashMap<String, OwnerPrefs>,
+    /// 0 JetBrains Mono, 1 Inter, 2 system sans. Reading family 0 follows UI.
+    pub ui_font: u8,
+    pub ui_scale: u8,
+    pub read_font: u8,
+    pub read_size: u32,
+    pub read_bold: bool,
+    pub name_bold: bool,
+    pub leading: u8,
+    pub motion_override: bool,
     // Window
     /// 0 dark, 1 light, 2 follow the system (dark when the system doesn't say)
     pub theme: u8,
@@ -137,6 +165,15 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            owners: HashMap::new(),
+            ui_font: 0,
+            ui_scale: 1,
+            read_font: 0,
+            read_size: 14,
+            read_bold: false,
+            name_bold: true,
+            leading: 2,
+            motion_override: false,
             channels: None,
             active_channel: String::new(),
             owner_channel: String::new(),
@@ -207,9 +244,105 @@ pub const SCROLL_SPEEDS: [f32; 6] = [0.5, 0.75, 1.0, 1.5, 2.0, 3.0];
 pub const SCROLL_SMOOTH: [f32; 4] = [0.0, 0.04, 0.09, 0.18];
 
 impl Settings {
+    pub fn switch_owner(&mut self, owner: &str) {
+        if owner == self.owner_channel || owner.is_empty() {
+            return;
+        }
+        // Attribute settings from pre-profile installations to the first owner.
+        let previous = std::mem::replace(&mut self.owner_channel, owner.to_owned());
+        if previous.is_empty() {
+            return;
+        }
+        let mut incoming = self.owners.remove(owner).unwrap_or(OwnerPrefs { merge_own: true, ..Default::default() });
+        macro_rules! swap {
+            ($($field:ident),+) => { $(std::mem::swap(&mut self.$field, &mut incoming.$field);)+ };
+        }
+        swap!(notes, blocked, patterns, show_blocked, no_highlight, channels, active_channel, send_everywhere, merge_own);
+        self.owners.insert(previous, incoming);
+    }
+
+    pub fn reset_type(&mut self) {
+        let d = Self::default();
+        self.ui_font = d.ui_font;
+        self.ui_scale = d.ui_scale;
+        self.read_font = d.read_font;
+        self.read_size = d.read_size;
+        self.read_bold = d.read_bold;
+        self.name_bold = d.name_bold;
+        self.leading = d.leading;
+    }
+
+    pub fn reset_reading(&mut self) {
+        let d = Self::default();
+        macro_rules! restore {
+            ($($field:ident),+) => { $(self.$field = d.$field;)+ };
+        }
+        restore!(
+            read_font,
+            read_size,
+            read_bold,
+            name_bold,
+            leading,
+            density,
+            timestamps,
+            time_format,
+            separators,
+            dim_history,
+            hide_deleted,
+            deleted_len,
+            reply_context,
+            shared_badge,
+            name_tone,
+            bold_mentions,
+            color_mentions,
+            emotes,
+            animate,
+            animate_focused_only,
+            emote_gap,
+            emote_size,
+            hover_cards,
+            twemoji,
+            gifs,
+            badge_authority,
+            badge_prediction,
+            badge_subscriber,
+            badge_vanity
+        );
+    }
+
+    pub fn media_moves(&self) -> bool {
+        self.animate && (!self.reduce_motion || self.motion_override)
+    }
+
+    pub fn scale(&self) -> f32 {
+        SCALES.get(self.ui_scale as usize).copied().unwrap_or(100) as f32 / 100.
+    }
+
+    pub fn resolved_font(&self) -> u8 {
+        self.read_font.checked_sub(1).unwrap_or(self.ui_font).min(2)
+    }
+
+    pub fn reading_size(&self) -> f32 {
+        self.read_size.clamp(12, 26) as f32
+    }
+
+    pub fn line_height(&self) -> f32 {
+        (self.reading_size() * (12 + self.leading.min(6)) as f32 / 10.).ceil()
+    }
+
     /// Switching tabs, changing delivery settings or editing a note must keep cached rows.
     pub fn same_layout(&self, other: &Self) -> bool {
-        self.name_tone == other.name_tone
+        self.ui_font == other.ui_font
+            && self.ui_scale == other.ui_scale
+            && self.read_font == other.read_font
+            && self.read_size == other.read_size
+            && self.leading == other.leading
+            && self.read_bold == other.read_bold
+            && self.name_bold == other.name_bold
+            && self.blocked == other.blocked
+            && self.show_blocked == other.show_blocked
+            && self.hover_cards == other.hover_cards
+            && self.name_tone == other.name_tone
             && self.density == other.density
             && self.timestamps == other.timestamps
             && self.time_format == other.time_format
@@ -246,19 +379,27 @@ impl Settings {
     }
 
     pub fn is_blocked(&self, login: &str) -> bool {
-        let l = login.to_lowercase();
-        self.blocked.iter().any(|b| b.eq_ignore_ascii_case(&l))
+        self.blocked.iter().any(|b| Self::matches_login(b, login))
+    }
+
+    fn matches_login(saved: &str, login: &str) -> bool {
+        if saved.starts_with("yt:") {
+            saved == login
+        } else {
+            saved.eq_ignore_ascii_case(login)
+        }
     }
 
     pub fn block(&mut self, login: &str) {
-        let l = login.trim().trim_start_matches('@').to_lowercase();
+        let login = login.trim().trim_start_matches('@');
+        let l = if login.starts_with("yt:") { login.to_owned() } else { login.to_lowercase() };
         if !l.is_empty() && !self.is_blocked(&l) {
             self.blocked.push(l);
         }
     }
 
     pub fn unblock(&mut self, login: &str) {
-        self.blocked.retain(|b| !b.eq_ignore_ascii_case(login));
+        self.blocked.retain(|b| !Self::matches_login(b, login));
     }
 
     pub fn time_text(&self, local: chrono::DateTime<chrono::Local>) -> String {
@@ -389,6 +530,52 @@ mod tests {
         s.patterns.push(Pattern { pattern: r"^!\w+".into(), regex: true, ..Pattern::default() });
         assert!(apply_patterns(&s, "!lurk now").1);
         assert!(!apply_patterns(&s, "hello !lurk").1);
+    }
+
+    #[test]
+    fn reading_and_interface_preferences_are_independent_and_bounded() {
+        let mut s = Settings { ui_font: 2, read_font: 0, ui_scale: 4, read_size: 80, leading: 90, reduce_motion: true, ..Settings::default() };
+        assert_eq!(s.resolved_font(), 2);
+        assert_eq!(s.scale(), 1.5);
+        assert_eq!(s.reading_size(), 26.);
+        assert_eq!(s.line_height(), 47.);
+        assert!(!s.media_moves());
+        s.motion_override = true;
+        assert!(s.media_moves());
+        s.read_font = 1;
+        s.read_size = 7;
+        assert_eq!(s.resolved_font(), 0);
+        assert_eq!(s.reading_size(), 12.);
+        s.reset_reading();
+        assert_eq!(s.resolved_font(), 2);
+        s.reset_type();
+        assert_eq!(s.resolved_font(), 0);
+        assert_eq!(s.scale(), 1.);
+        assert!(s.reduce_motion);
+    }
+
+    #[test]
+    fn owner_state_survives_reset_switch_and_restart() {
+        let mut s = Settings::default();
+        s.switch_owner("kick:1");
+        s.block("yt:UCAb");
+        s.notes.insert("sky".into(), "first".into());
+        s.channels = Some(vec!["sky".into()]);
+        s.send_everywhere = true;
+        s.read_size = 25;
+        s.reset_reading();
+        assert_eq!(s.read_size, 14);
+        assert_eq!(s.owner_channel, "kick:1");
+        s.switch_owner("youtube:UC2");
+        assert!(s.notes.is_empty() && s.blocked.is_empty() && !s.send_everywhere && s.channels.is_none());
+        s.notes.insert("sky".into(), "second".into());
+        let mut s: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        s.switch_owner("kick:1");
+        assert!(s.is_blocked("yt:UCAb") && !s.is_blocked("yt:UCab"));
+        assert_eq!(s.notes["sky"], "first");
+        assert!(s.send_everywhere);
+        s.switch_owner("youtube:UC2");
+        assert_eq!(s.notes["sky"], "second");
     }
 
     #[test]

@@ -139,6 +139,9 @@ impl App {
         };
         let mut lines = Vec::new();
         for (ri, row) in self.room().rows.iter().enumerate().take(e.0 + 1).skip(s.0) {
+            if row.gone || row.hidden(&crate::settings::get()) {
+                continue;
+            }
             let Some(l) = &row.layout else { continue };
             if ri > s.0 && ri < e.0 {
                 lines.push(row.plain());

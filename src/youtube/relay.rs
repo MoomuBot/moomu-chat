@@ -207,6 +207,7 @@ async fn linked(notify: &Notify, acct: &Account, me: &Me, s: &Start, exact_chat:
                 }
                 // Moomu can renew this same account's grant without replacing
                 // the session. Keep its relay resumable, never fall back.
+                reader(notify, route, Some(("Check connection", Duration::from_secs(30))));
                 tokio::time::sleep(Duration::from_secs(30)).await;
                 continue;
             }
@@ -221,7 +222,9 @@ async fn linked(notify: &Notify, acct: &Account, me: &Me, s: &Start, exact_chat:
                     }
                     say("YouTube chat disconnected. Reconnecting to Moomu…");
                 }
-                tokio::time::sleep(retry.max(Duration::from_secs(1 << failures.min(5)))).await;
+                let delay = retry.max(Duration::from_secs(1 << failures.min(5)));
+                reader(notify, route, Some(("Disconnected", delay)));
+                tokio::time::sleep(delay).await;
                 continue;
             }
         };
@@ -252,6 +255,17 @@ async fn linked(notify: &Notify, acct: &Account, me: &Me, s: &Start, exact_chat:
         shared.moderator.store(true, Ordering::Relaxed);
         if state == "daily" {
             delay = acct.readers.pause_quota(Some(delay));
+        }
+        let reason = match state {
+            "daily" => Some("Daily limit"),
+            "rate" => Some("Rate limited"),
+            "disabled" => Some("Chat disabled"),
+            "offline" | "waiting" => Some("Waiting for live chat"),
+            "live" => None,
+            _ => Some("Disconnected"),
+        };
+        if previous != state || failures > 0 || reason.is_some() {
+            reader(notify, route, reason.map(|why| (why, delay)));
         }
         if previous != state {
             match state {

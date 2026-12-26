@@ -43,6 +43,7 @@ pub struct Layer {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Reply {
+    pub id: String,
     pub name: String,
     pub body: String,
     /// The login of the person it answers, lowercase.
@@ -387,7 +388,12 @@ pub fn message(m: &Message, old: bool, me: &str, emotes: &HashMap<String, Emote>
         if !parent.is_empty() && text.to_lowercase().starts_with(&format!("@{parent} ")) {
             skip = 1;
         }
-        Some(Reply { name: m.tag("reply-parent-display-name").to_string(), body: m.tag("reply-parent-msg-body").to_string(), login: parent })
+        Some(Reply {
+            id: m.tag("reply-parent-msg-id").to_owned(),
+            name: m.tag("reply-parent-display-name").to_string(),
+            body: m.tag("reply-parent-msg-body").to_string(),
+            login: parent,
+        })
     };
     let reply_me = !me.is_empty() && login != me && reply.as_ref().is_some_and(|r| r.login == me);
     ChatEvent::Msg {

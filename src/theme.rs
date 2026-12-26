@@ -1,4 +1,4 @@
-//! Moomu's look for Chat: the dashboard's neutral tokens in light and dark, the Inter type
+//! Moomu's look for Chat: the dashboard's neutral tokens in light and dark, the desktop type
 //! roles, radii, motion timings and the contrast lift for name colours.
 //!
 //! Colours are read through [`p()`] so the whole window can switch theme at runtime.
@@ -46,23 +46,23 @@ const fn rgba(r: u8, g: u8, b: u8, a: f32) -> Color32 {
 // Paper anchors chat, panel separates live context and raised is reserved for menus.
 pub const LIGHT: Palette = Palette {
     dark: false,
-    paper: rgb(0xf7f8fa),
+    paper: rgb(0xf8f9fa),
     surface: rgb(0xffffff),
-    sunk: rgb(0xf1f2f6),
+    sunk: rgb(0xf1f3f5),
     raised: rgb(0xffffff),
-    bar: rgb(0xeef0f4),
+    bar: rgb(0xf1f3f5),
     barh: rgb(0xe7e9f0),
     barp: rgb(0xdce0e9),
-    line: rgb(0xe2e5ec),
+    line: rgb(0xe9ebef),
     edge: rgb(0x777e8d),
-    ink: rgb(0x191b22),
+    ink: rgb(0x0b0d12),
     ink2: rgb(0x373b48),
-    muted: rgb(0x5e6471),
-    steel: rgb(0xe4e9ff),
+    muted: rgb(0x5a5f6b),
+    steel: rgb(0xe3efff),
     red: rgb(0xba322c),
     danger: rgb(0xbf3028),
-    focusbar: rgb(0x394fe4),
-    side: rgb(0xf0f2f7),
+    focusbar: rgb(0x165fcc),
+    side: rgb(0xf1f3f5),
     pane: rgb(0xffffff),
     panel: rgb(0xffffff),
     shade: rgba(25, 26, 28, 0.12),
@@ -71,25 +71,25 @@ pub const LIGHT: Palette = Palette {
 
 pub const DARK: Palette = Palette {
     dark: true,
-    paper: rgb(0x0b0c0f),
-    surface: rgb(0x121316),
-    sunk: rgb(0x16181d),
-    raised: rgb(0x1b1d23),
-    bar: rgb(0x212329),
-    barh: rgb(0x2b2e37),
-    barp: rgb(0x373b46),
-    line: rgb(0x24262d),
+    paper: rgb(0x00060f),
+    surface: rgb(0x0a1018),
+    sunk: rgb(0x141a22),
+    raised: rgb(0x0e1520),
+    bar: rgb(0x141a22),
+    barh: rgb(0x202c3b),
+    barp: rgb(0x2f3e55),
+    line: rgb(0x1f242c),
     edge: rgb(0x777e8e),
-    ink: rgb(0xf1f2f5),
+    ink: rgb(0xffffff),
     ink2: rgb(0xc7cad3),
-    muted: rgb(0xa1a4ae),
-    steel: rgb(0x1c2344),
+    muted: rgb(0x8f9296),
+    steel: rgb(0x0f2544),
     red: rgb(0xac302d),
     danger: rgb(0xff867c),
-    focusbar: rgb(0x7389ff),
-    side: rgb(0x121316),
-    pane: rgb(0x0b0c0f),
-    panel: rgb(0x121316),
+    focusbar: rgb(0x4d94ff),
+    side: rgb(0x0a1018),
+    pane: rgb(0x00060f),
+    panel: rgb(0x0a1018),
     shade: rgba(0, 0, 0, 0.48),
     selection: rgba(104, 128, 255, 0.32),
 };
@@ -121,10 +121,10 @@ pub enum Hue {
 }
 
 /// Separate ink and fill keep both small type and white icons legible.
-pub const ACCENT_LIGHT: Color32 = rgb(0x233ddb);
-pub const ACCENT_DARK: Color32 = rgb(0x394fe4);
-pub const ACCENT_TEXT_LIGHT: Color32 = rgb(0x253bc9);
-pub const ACCENT_TEXT_DARK: Color32 = rgb(0xaabaff);
+pub const ACCENT_LIGHT: Color32 = rgb(0x165fcc);
+pub const ACCENT_DARK: Color32 = rgb(0x165fcc);
+pub const ACCENT_TEXT_LIGHT: Color32 = rgb(0x165fcc);
+pub const ACCENT_TEXT_DARK: Color32 = rgb(0x4d94ff);
 /// Text on an accent fill.
 pub const ON_ACCENT: Color32 = rgb(0xffffff);
 
@@ -189,8 +189,8 @@ impl Hue {
 pub const ON_RED: Color32 = rgb(0xfaf8f3);
 
 // Radius scale: 0 for anything on the window edge, 4 for keys and tags, 8 for floating boxes.
-pub const R_SM: CornerRadius = CornerRadius::same(7);
-pub const R_MD: CornerRadius = CornerRadius::same(10);
+pub const R_SM: CornerRadius = CornerRadius::same(4);
+pub const R_MD: CornerRadius = CornerRadius::same(8);
 
 pub const TITLEBAR: f32 = 42.0;
 pub const CHANNEL_ROW: f32 = 40.0;
@@ -226,40 +226,59 @@ fn fam(name: &str) -> FontFamily {
     FontFamily::Name(name.into())
 }
 
-/// Inter 400, the body face.
+// The base UI, composer and message body can each use the same family without
+// tying the reading size to the window scale. Numbers stay fixed-width.
+const FACES: [[&str; 4]; 3] = [
+    ["jet-400", "jet-500", "jet-600", "jet-700"],
+    ["inter-400", "inter-500", "inter-600", "inter-700"],
+    ["system-400", "system-500", "system-600", "system-700"],
+];
+
+fn face(size: f32, family: u8, weight: usize) -> FontId {
+    FontId::new(size, fam(FACES[family.min(2) as usize][weight]))
+}
+
 pub fn text(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Proportional)
+    face(size, crate::settings::get().ui_font, 0)
 }
-/// Inter 500.
 pub fn text_m(size: f32) -> FontId {
-    FontId::new(size, fam("text-500"))
+    face(size, crate::settings::get().ui_font, 1)
 }
-/// Inter 600: names and event titles.
 pub fn text_sb(size: f32) -> FontId {
-    FontId::new(size, fam("text-600"))
+    face(size, crate::settings::get().ui_font, 2)
 }
 pub fn text_b(size: f32) -> FontId {
-    FontId::new(size, fam("text-700"))
+    face(size, crate::settings::get().ui_font, 3)
 }
-/// Inter medium for actions.
 pub fn head(size: f32) -> FontId {
     text_m(size)
 }
-/// Plus Jakarta Sans semibold for titles and notices.
 pub fn head_m(size: f32) -> FontId {
-    FontId::new(size, fam("head-500"))
+    text_sb(size)
 }
-/// Plus Jakarta Sans bold for display headings.
 pub fn notch(size: f32) -> FontId {
-    FontId::new(size, fam("notch"))
+    text_b(size)
 }
-/// Geist Mono 400: timestamps, counts, codes.
 pub fn mono(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Monospace)
+    face(size, 0, 0)
 }
-/// Geist Mono 500: amounts.
 pub fn mono_m(size: f32) -> FontId {
-    FontId::new(size, fam("mono-500"))
+    face(size, 0, 1)
+}
+
+pub fn reading_size() -> f32 {
+    crate::settings::get().reading_size()
+}
+pub fn reading_line() -> f32 {
+    crate::settings::get().line_height()
+}
+pub fn reading_font() -> FontId {
+    let s = crate::settings::get();
+    face(reading_size(), s.resolved_font(), if s.read_bold { 2 } else { 0 })
+}
+pub fn reading_name(bold: bool) -> FontId {
+    let s = crate::settings::get();
+    face(reading_size(), s.resolved_font(), if bold { 2 } else { 0 })
 }
 
 pub fn parse_hex(hex: &str) -> Color32 {
@@ -370,39 +389,63 @@ pub fn readable(c: Color32) -> Color32 {
 
 // ---- Install ----
 
-/// Loads the fonts. Called once.
+/// Resolve generic sans with the same OS provider as eframe. Only query the
+/// font collection when the user asks for it, and never persist its contents.
+fn system_faces() -> &'static [Option<Arc<FontData>>; 4] {
+    use fontique::{Attributes, Collection, FontWeight, GenericFamily, QueryFamily, QueryStatus, SourceCache};
+    static FONTS: std::sync::OnceLock<[Option<Arc<FontData>>; 4]> = std::sync::OnceLock::new();
+    FONTS.get_or_init(|| {
+        let mut fonts = Collection::new(Default::default());
+        let mut cache = SourceCache::new(Default::default());
+        [400., 500., 600., 700.].map(|weight| {
+            let mut query = fonts.query(&mut cache);
+            query.set_families([QueryFamily::Generic(GenericFamily::SansSerif)]);
+            query.set_attributes(Attributes { weight: FontWeight::new(weight), ..Default::default() });
+            let mut found = None;
+            query.matches_with(|font| {
+                let (blob, _) = font.blob.clone().into_raw_parts();
+                found = Some(Arc::new(FontData::from_blob(blob, font.index)));
+                QueryStatus::Stop
+            });
+            found
+        })
+    })
+}
+
 pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
-    let add = |fonts: &mut FontDefinitions, name: &str, bytes: &'static [u8]| {
-        fonts.font_data.insert(name.into(), Arc::new(FontData::from_static(bytes)));
-    };
-    add(&mut fonts, "text-400", include_bytes!("../assets/fonts/Inter-Regular.ttf"));
-    add(&mut fonts, "text-500", include_bytes!("../assets/fonts/Inter-Medium.ttf"));
-    add(&mut fonts, "text-600", include_bytes!("../assets/fonts/Inter-SemiBold.ttf"));
-    add(&mut fonts, "text-700", include_bytes!("../assets/fonts/Inter-Bold.ttf"));
-    add(&mut fonts, "head-500", include_bytes!("../assets/fonts/PlusJakartaSans-SemiBold.ttf"));
-    add(&mut fonts, "notch", include_bytes!("../assets/fonts/PlusJakartaSans-Bold.ttf"));
-    add(&mut fonts, "mono-400", include_bytes!("../assets/fonts/GeistMono-Regular.ttf"));
-    add(&mut fonts, "mono-500", include_bytes!("../assets/fonts/GeistMono-Medium.ttf"));
-    // egui's own fonts stay behind ours for emoji and symbols Inter lacks.
-    let fallbacks = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
-    let family = |first: &str| {
-        let mut v = vec![first.to_string()];
-        v.extend(fallbacks.iter().cloned());
-        v
-    };
-    fonts.families.insert(FontFamily::Proportional, family("text-400"));
-    for name in ["text-500", "text-600", "text-700", "head-500", "notch"] {
-        fonts.families.insert(fam(name), family(name));
+    let s = crate::settings::get();
+    let system = (s.ui_font == 2 || s.resolved_font() == 2).then(system_faces);
+    let fallback = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    macro_rules! bundle {
+        ($name:literal, $i:expr) => {
+            for (weight, bytes) in [
+                include_bytes!(concat!("../assets/fonts/", $name, "-Regular.ttf")).as_slice(),
+                include_bytes!(concat!("../assets/fonts/", $name, "-Medium.ttf")).as_slice(),
+                include_bytes!(concat!("../assets/fonts/", $name, "-SemiBold.ttf")).as_slice(),
+                include_bytes!(concat!("../assets/fonts/", $name, "-Bold.ttf")).as_slice(),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                fonts.font_data.insert(FACES[$i][weight].into(), Arc::new(FontData::from_static(bytes)));
+            }
+        };
     }
-    let mono_fallbacks = fonts.families.get(&FontFamily::Monospace).cloned().unwrap_or_default();
-    let mono_family = |first: &str| {
-        let mut v = vec![first.to_string()];
-        v.extend(mono_fallbacks.iter().cloned());
-        v
-    };
-    fonts.families.insert(FontFamily::Monospace, mono_family("mono-400"));
-    fonts.families.insert(fam("mono-500"), mono_family("mono-500"));
+    bundle!("JetBrainsMono", 0);
+    bundle!("Inter", 1);
+    for (i, key) in FACES[2].iter().enumerate() {
+        let font = system.and_then(|faces| faces[i].clone()).unwrap_or_else(|| fonts.font_data[FACES[1][i]].clone());
+        fonts.font_data.insert((*key).into(), font);
+    }
+    for key in FACES.iter().flatten() {
+        let mut order = vec![(*key).to_owned()];
+        order.extend(fallback.iter().cloned());
+        fonts.families.insert(fam(key), order);
+    }
+    for (family, key) in [(FontFamily::Proportional, FACES[s.ui_font.min(2) as usize][0]), (FontFamily::Monospace, FACES[0][0])] {
+        fonts.families.insert(family, fonts.families[&fam(key)].clone());
+    }
     ctx.set_fonts(fonts);
 }
 

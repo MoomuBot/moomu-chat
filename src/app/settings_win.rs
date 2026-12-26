@@ -24,7 +24,7 @@ impl Section {
     fn title(self) -> &'static str {
         match self {
             Section::General => "Appearance",
-            Section::Chat => "Chat",
+            Section::Chat => "Reading",
             Section::Links => "Links",
             Section::Ignores => "Filters",
             Section::Highlights => "Highlights",
@@ -45,8 +45,8 @@ impl Section {
     }
     fn lede(self) -> &'static str {
         match self {
-            Section::General => "Theme, message spacing and viewer colors.",
-            Section::Chat => "Writing, scrolling and local chat history.",
+            Section::General => "Interface font, scale, theme and motion.",
+            Section::Chat => "Message style, chat history and writing.",
             Section::Links => "Previews of the pages people link in chat.",
             Section::Ignores => "People and words you don't want to see.",
             Section::Highlights => "Choose which messages stand out as you read.",
@@ -184,7 +184,7 @@ impl<'a> Group<'a> {
     fn choice(&mut self, ui: &mut egui::Ui, label: &str, choices: &[&str], value: &mut u8) {
         let id = Id::unique(("set-choice", label));
         self.row(ui, label, None, |ui| {
-            if choices.len() <= 3 && ui.available_width() > 400.0 {
+            if choices.len() <= 3 && choices.iter().all(|s| s.len() <= 8) && ui.available_width() > 400.0 {
                 widgets::segmented(ui, id, choices, value);
             } else {
                 widgets::dropdown(ui, id, choices, value);
@@ -236,6 +236,7 @@ impl<'a> Group<'a> {
         if let Some((idx, top)) = self.bg {
             let r = Rect::from_min_max(pos2(ui.max_rect().left(), top), pos2(ui.max_rect().right(), ui.cursor().top()));
             ui.painter().set(idx, egui::epaint::RectShape::filled(r, R_MD, p().panel));
+            ui.painter().rect_stroke(r, R_MD, Stroke::new(1., p().line), egui::StrokeKind::Inside);
         }
     }
 }
@@ -310,13 +311,106 @@ fn reset(ui: &mut egui::Ui, id: &str) -> bool {
     widgets::key_at(ui, Rect::from_min_size(r.min, vec2(kw, KEY)), Id::unique(("reset", id)), "Reset to defaults", None, Tone::Quiet, true).clicked()
 }
 
-fn general(ui: &mut egui::Ui, s: &mut Settings, q: &str) {
+// Use the same wrapping, line heights, highlights and emote dimensions as the timeline.
+// The sample emote is painted locally, without fetching anything from a channel.
+fn sample(ui: &mut egui::Ui, images: &Images) {
+    let colors = HashMap::new();
+    let cx = LayoutCx { colors: &colors, shared: &[], avatars: &colors, room_id: "", room_name: "", mixed: true };
+    let row = Row::new(
+        0,
+        ChatEvent::Msg {
+            id: String::new(),
+            login: String::new(),
+            name: "MapleAfterMidnight".into(),
+            color: "#2a92ff".into(),
+            badges: vec![],
+            action: false,
+            hl: true,
+            reply_me: false,
+            first: false,
+            reply: None,
+            ts: super::band::wall_ms(),
+            old: false,
+            source: None,
+            origin: None,
+            paid: None,
+            parts: vec![
+                Part::Mention { v: "@you".into(), login: "you".into() },
+                Part::Text { v: " !song  012Il  你好  שלום  ".into() },
+                Part::Emote {
+                    code: "Wave".into(),
+                    layers: vec![],
+                    e: crate::emotes::Emote { src: String::new(), srcset: String::new(), w: 32, h: 32, zw: false, by: "Sample", global: false },
+                },
+            ],
+        },
+    );
+    let width = ui.available_width();
+    let l = layout_row(&row, width, ui.painter(), images, &cx);
+    let (r, _) = ui.allocate_exact_size(vec2(width, l.height), Sense::hover());
+    let painter = ui.painter_at(r);
+    if let Some(t) = l.tint {
+        painter.rect_filled(r, R_SM, t.wash(false));
+        painter.vline(r.left(), r.y_range(), Stroke::new(2., t.edge()));
+    }
+    for it in l.items {
+        let rect = it.rect.translate(r.min.to_vec2());
+        match it.kind {
+            ItemKind::Galley(g) => {
+                painter.galley(rect.min, g, p().ink);
+            }
+            ItemKind::Mark { fill, ink, icon, .. } => {
+                painter.rect_filled(rect, R_SM, fill);
+                icons::paint(&painter, &icon, rect.center(), 14., ink);
+            }
+            ItemKind::Image { .. } => icons::paint(&painter, "smile", rect.center(), rect.height(), accent_text()),
+            _ => {}
+        }
+    }
+}
+
+fn typography(ui: &mut egui::Ui, s: &mut Settings, q: &str, images: &Images, reading: bool) {
+    let mut g = Group::new(if reading { "Message typography" } else { "Interface typography" }, q);
+    if reading {
+        g.choice(ui, "Message font", &["Use interface", "JetBrains Mono", "Inter", "System sans"], &mut s.read_font);
+        g.stepper(ui, "Message size", None, &mut s.read_size, 12, 26, 1, "pt");
+        g.choice(ui, "Line spacing", &["1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "1.8"], &mut s.leading);
+        g.choice(ui, "Padding", &["Compact", "Standard", "Spacious"], &mut s.density);
+        g.switch(ui, "Semibold messages", None, &mut s.read_bold);
+        g.switch(ui, "Emphasize names", None, &mut s.name_bold);
+    } else {
+        g.choice(ui, "Interface font", &["JetBrains Mono", "Inter", "System sans"], &mut s.ui_font);
+        g.choice(ui, "Interface scale", &["90%", "100%", "110%", "125%", "150%"], &mut s.ui_scale);
+    }
+    if reading || q.is_empty() {
+        g.custom(ui, "Live preview sample", |ui| sample(ui, images));
+        g.custom(ui, "Reset typography", |ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(widgets::key_width(ui, "Reset typography", None), KEY), Sense::hover());
+            if widgets::key_at(ui, r, Id::unique("reset-type"), "Reset typography", None, Tone::Plain, true).clicked() {
+                s.reset_type();
+            }
+        });
+    }
+    g.end(ui);
+}
+
+fn general(ui: &mut egui::Ui, s: &mut Settings, q: &str, images: &Images) {
     let mut g = Group::new("Window", q);
     g.choice(ui, "Theme", &["Dark", "Light", "System"], &mut s.theme);
-    g.choice(ui, "Spacing", &["Compact", "Regular", "Spacious"], &mut s.density);
-    g.switch(ui, "Reduce motion", Some("Title bar notes appear without fading and loading rows don't pulse."), &mut s.reduce_motion);
+    g.switch(ui, "Reduce motion", Some("Pause GIFs, emotes and interface animations."), &mut s.reduce_motion);
+    if s.reduce_motion || !q.is_empty() {
+        g.switch(ui, "Allow animated media", Some("Keep GIFs and emotes moving when motion is reduced."), &mut s.motion_override);
+    }
     g.end(ui);
+    typography(ui, s, q, images, false);
+    if q.is_empty() {
+        note(ui, "Message font, size, spacing and colors are in Reading.");
+    }
+}
 
+fn chat_options(ui: &mut egui::Ui, s: &mut Settings, q: &str, images: &Images) {
+    let q = if q.eq_ignore_ascii_case("chat") { "" } else { q };
+    typography(ui, s, q, images, true);
     let mut g = Group::new("Messages", q);
     g.switch(ui, "Show timestamps", None, &mut s.timestamps);
     if s.timestamps || !q.is_empty() {
@@ -356,49 +450,6 @@ fn general(ui: &mut egui::Ui, s: &mut Settings, q: &str) {
     g.switch(ui, "Vanity", Some("Bits, Turbo, Prime and others."), &mut s.badge_vanity);
     g.end(ui);
 
-    if q.is_empty() && reset(ui, "general") {
-        let d = Settings::default();
-        let keep = s.clone();
-        *s = Settings {
-            link_previews: keep.link_previews,
-            link_mode: keep.link_mode,
-            link_size: keep.link_size,
-            link_image: keep.link_image,
-            link_description: keep.link_description,
-            link_sites_only: keep.link_sites_only,
-            link_sites: keep.link_sites,
-            blocked: keep.blocked,
-            patterns: keep.patterns,
-            show_blocked: keep.show_blocked,
-            notes: keep.notes,
-            no_highlight: keep.no_highlight,
-            hl_mention: keep.hl_mention,
-            hl_first_stream: keep.hl_first_stream,
-            hl_first_ever: keep.hl_first_ever,
-            hl_suspicious: keep.hl_suspicious,
-            auto_update: keep.auto_update,
-            channels: keep.channels,
-            active_channel: keep.active_channel,
-            unread_dots: keep.unread_dots,
-            show_length: keep.show_length,
-            scroll_speed: keep.scroll_speed,
-            scroll_smooth: keep.scroll_smooth,
-            pause_on_hover: keep.pause_on_hover,
-            load_history: keep.load_history,
-            history_limit: keep.history_limit,
-            usercard_limit: keep.usercard_limit,
-            name_complete: keep.name_complete,
-            mention_comma: keep.mention_comma,
-            emote_complete: keep.emote_complete,
-            merge_own: keep.merge_own,
-            send_everywhere: keep.send_everywhere,
-            platform_marks: keep.platform_marks,
-            ..d
-        };
-    }
-}
-
-fn chat_options(ui: &mut egui::Ui, s: &mut Settings, q: &str) {
     let mut g = Group::new("Writing messages", q);
     g.switch(ui, "Show character count", Some("Always visible near the limit, even when this is off."), &mut s.show_length);
     g.switch(ui, "Complete usernames with Tab", None, &mut s.name_complete);
@@ -413,13 +464,14 @@ fn chat_options(ui: &mut egui::Ui, s: &mut Settings, q: &str) {
     g.switch(ui, "Mark tabs with unread messages", None, &mut s.unread_dots);
     g.end(ui);
     let mut g = Group::new("History", q);
-    g.switch(ui, "Load message history on connect", None, &mut s.load_history);
-    g.stepper(ui, "Messages to load on connect", Some("Applies the next time chat opens."), &mut s.history_limit, 50, 800, 50, "msgs");
+    g.switch(ui, "Load Twitch history", Some("Fetch recent chat from recent-messages.robotty.de on connect."), &mut s.load_history);
+    g.stepper(ui, "Twitch messages to load", Some("Recent chat search covers up to 800 retained rows per tab."), &mut s.history_limit, 50, 800, 50, "msgs");
     g.stepper(ui, "Messages kept per person", Some("For their card. Applies the next time chat opens."), &mut s.usercard_limit, 50, 5000, 50, "msgs");
     g.end(ui);
 
     if q.is_empty() && reset(ui, "chat-options") {
         let d = Settings::default();
+        s.reset_reading();
         s.show_length = d.show_length;
         s.name_complete = d.name_complete;
         s.mention_comma = d.mention_comma;
@@ -482,26 +534,39 @@ fn links(ui: &mut egui::Ui, s: &mut Settings, q: &str) {
     }
 }
 
-fn ignores(ui: &mut egui::Ui, s: &mut Settings, q: &str) {
+fn ignores(app: &App, ui: &mut egui::Ui, s: &mut Settings, q: &str) {
     let mut g = Group::new("Blocked people", q);
     g.switch(ui, "Show blocked people's messages", Some("They show faded instead of hidden."), &mut s.show_blocked);
     let mut add = None;
     let mut remove = None;
     let blocked = s.blocked.clone();
     g.custom(ui, "Blocked list block unblock", |ui| {
-        add = add_field(ui, Id::unique("block-add"), "Add someone to block", "Block");
+        add = add_field(ui, Id::unique(("block-add", &s.owner_channel)), "Add someone to block", "Block");
         ui.add_space(8.0);
         remove = name_list(ui, &blocked, "Unblock", "No one is blocked.");
     });
     g.end(ui);
     if let Some(a) = add {
-        s.block(&a);
+        let error_id = Id::unique(("block-error", &s.owner_channel));
+        match app.resolve_block(&a) {
+            Ok(key) => {
+                s.block(&key);
+                ui.ctx().data_mut(|d| d.remove::<String>(error_id));
+            }
+            Err(message) => {
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(Id::unique(("block-add", &s.owner_channel)), a);
+                    d.insert_temp(error_id, message);
+                });
+            }
+        }
     }
     if let Some(r) = remove {
         s.unblock(&r);
     }
     if q.is_empty() {
-        note(ui, "/block name and /unblock name in the chat box work too, and so does the switch on someone's card.");
+        let error = ui.ctx().data(|d| d.get_temp::<String>(Id::unique(("block-error", &s.owner_channel))));
+        note(ui, error.as_deref().unwrap_or("Use a recent name, twitch:name, kick:name or yt:channelID. You can also block someone on their card."));
     }
 
     let mut g = Group::new("Ignored messages", q);
@@ -524,7 +589,7 @@ fn ignores(ui: &mut egui::Ui, s: &mut Settings, q: &str) {
             widgets::field_at(
                 ui,
                 r,
-                Id::unique(("pat", i)),
+                Id::unique(("pat", &s.owner_channel, i)),
                 &mut pat.pattern,
                 "Pattern",
                 if pat.regex { mono(16.0) } else { theme::text(16.0) },
@@ -545,7 +610,7 @@ fn ignores(ui: &mut egui::Ui, s: &mut Settings, q: &str) {
             }
             if !pat.block {
                 let (r, _) = ui.allocate_exact_size(vec2(w, KEY), Sense::hover());
-                widgets::field_at(ui, r, Id::unique(("rep", i)), &mut pat.replacement, "Replacement", theme::text(16.0), true, false);
+                widgets::field_at(ui, r, Id::unique(("rep", &s.owner_channel, i)), &mut pat.replacement, "Replacement", theme::text(16.0), true, false);
             }
             ui.add_space(8.0);
             let (r, _) = ui.allocate_exact_size(vec2(w, 32.0), Sense::hover());
@@ -615,6 +680,15 @@ fn flag_preview(ui: &mut egui::Ui, flag: Flag) {
 
 fn highlights(ui: &mut egui::Ui, s: &mut Settings, q: &str) {
     let mut g = Group::new("Stand out in chat", q);
+    g.row(ui, "Quiet reading", Some("Keep mentions and safety alerts. Hide first-message highlights."), |ui| {
+        let (r, _) = ui.allocate_exact_size(vec2(80., 32.), Sense::hover());
+        if widgets::small_key_at(ui, r, Id::unique("quiet"), "Apply", Tone::Plain, true).clicked() {
+            s.hl_first_ever = false;
+            s.hl_first_stream = false;
+            s.hl_mention = true;
+            s.hl_suspicious = true;
+        }
+    });
     g.row(ui, "Messages that mention you", None, |ui| {
         let (r, _) = ui.allocate_exact_size(vec2(48.0, KEY), Sense::hover());
         if widgets::switch(ui, r, Id::unique("hl-mention"), s.hl_mention).clicked() {
@@ -789,7 +863,7 @@ impl App {
                         labels.push(format!("@{}", handle.trim_start_matches('@')));
                     }
                     if *control {
-                        labels.push("Signed in via Control".into());
+                        labels.push("Signed in through Control".into());
                     }
                     if !*live {
                         labels.push("Connecting to Moomu".into());
@@ -874,7 +948,16 @@ impl App {
         }
         g.end(ui);
         if q.is_empty() {
-            note(ui, if moomu_on { "Signing out of Chat leaves Moomu Control signed in." } else { "Sign in to Moomu to link streaming accounts." });
+            note(
+                ui,
+                if matches!(self.moomu, MoomuState::On { control: true, .. }) {
+                    "Signed in through Control. Signing out of Control also disconnects Chat. Signing out here leaves Control signed in."
+                } else if moomu_on {
+                    "Signing out of Chat leaves Moomu Control signed in."
+                } else {
+                    "Sign in to Moomu to link streaming accounts."
+                },
+            );
         }
         self.platforms(ui, s, q, asks);
         if self.workspace.is_some() {
@@ -930,6 +1013,25 @@ impl App {
 
     fn about(&self, ui: &mut egui::Ui, s: &mut Settings, q: &str, now: f64, asks: &mut Vec<WinAsk>) {
         let c = p();
+        let mut shortcuts = Group::new("Keyboard shortcuts", q);
+        for (label, key) in [
+            ("Find in recent chat", "Ctrl+F"),
+            ("Back to live", "Ctrl+End"),
+            ("Message actions", "Shift+F10"),
+            ("Join a channel", "Ctrl+T"),
+            ("Switch tabs", "Ctrl+Tab"),
+            ("Open tab 1–9", "Ctrl+1–9"),
+            ("Interface scale", "Ctrl+− / + / 0"),
+            ("Keyboard shortcuts", "F1"),
+        ] {
+            shortcuts.row(ui, label, None, |ui| {
+                let key = if cfg!(target_os = "macos") { key.replace("Ctrl", "Cmd") } else { key.into() };
+                let g = ui.painter().layout_no_wrap(key, mono_m(13.), c.ink2);
+                let (r, _) = ui.allocate_exact_size(vec2(g.size().x, KEY), Sense::hover());
+                ui.painter().galley(pos2(r.left(), r.center().y - g.size().y / 2.), g, c.ink2);
+            });
+        }
+        shortcuts.end(ui);
         let mut g = Group::new("Moomu Chat", q);
         g.row(ui, "Version", None, |ui| {
             let g = ui.painter().layout_no_wrap(env!("CARGO_PKG_VERSION").to_string(), mono(13.0), c.muted);
@@ -981,6 +1083,17 @@ impl App {
         }
         g.switch(ui, "Update when Moomu Chat closes", Some("Download and install available updates when you close Chat."), &mut s.auto_update);
         g.end(ui);
+        let mut licenses = Group::new("Font licenses", q);
+        for (family, license) in
+            [("JetBrains Mono", include_str!("../../assets/fonts/LICENSE-JetBrainsMono.txt")), ("Inter", include_str!("../../assets/fonts/LICENSE-Inter.txt"))]
+        {
+            licenses.custom(ui, family, |ui| {
+                egui::CollapsingHeader::new(egui::RichText::new(family).font(text_m(14.))).show(ui, |ui| {
+                    ui.add(egui::Label::new(egui::RichText::new(license).font(theme::text(13.))).wrap().selectable(true));
+                });
+            });
+        }
+        licenses.end(ui);
     }
 
     /// The Settings window, as its own native window where the system allows it.
@@ -989,7 +1102,7 @@ impl App {
             return;
         }
         let builder = egui::ViewportBuilder::default()
-            .with_title("Moomu Settings")
+            .with_title("Moomu Chat Settings")
             .with_inner_size([800.0, 640.0])
             .with_min_inner_size([480.0, 400.0])
             .with_decorations(false)
@@ -1020,7 +1133,7 @@ impl App {
         if !embedded && drag.drag_started_by(egui::PointerButton::Primary) {
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
         }
-        super::chrome::brand(ui.painter(), bar.left() + 16.0, bar.center().y, "Settings");
+        super::chrome::brand(ui.painter(), bar.left() + 16.0, bar.center().y, "Chat Settings");
         let xr = Rect::from_min_size(pos2(bar.right() - KEY, bar.top() + (bar.height() - KEY) / 2.0), vec2(KEY, KEY));
         if widgets::icon_key(ui, xr, Id::unique("settings-close"), "win-close", 16.0, "Close", Tone::Quiet).clicked() {
             close = true;
@@ -1057,7 +1170,7 @@ impl App {
                     field.min.x = section_rect.right() + 8.0;
                     nav_bottom = field.bottom() + 10.0;
                 }
-                let hint = if field.width() < 160.0 { "Search" } else { "Search settings" };
+                let hint = "Search";
                 let search = widgets::search_field_at(ui, field, Id::unique("settings-search"), &mut query, hint);
                 if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
                     search.request_focus();
@@ -1133,16 +1246,16 @@ impl App {
                     let start = ui.cursor().top();
                     let show = |s: Section| q.is_empty() && s == section || !q.is_empty();
                     if show(Section::General) {
-                        general(ui, &mut draft, &q);
+                        general(ui, &mut draft, &q, &self.images);
                     }
                     if show(Section::Chat) {
-                        chat_options(ui, &mut draft, &q);
+                        chat_options(ui, &mut draft, &q, &self.images);
                     }
                     if show(Section::Links) {
                         links(ui, &mut draft, &q);
                     }
                     if show(Section::Ignores) {
-                        ignores(ui, &mut draft, &q);
+                        ignores(self, ui, &mut draft, &q);
                     }
                     if show(Section::Highlights) {
                         highlights(ui, &mut draft, &q);

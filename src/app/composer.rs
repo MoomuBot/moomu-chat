@@ -234,15 +234,20 @@ fn short_set(set: &str) -> &str {
     set.split(',').next().unwrap_or(set)
 }
 
+fn editor_line(ui: &egui::Ui, font: &egui::FontId, emotes: bool) -> f32 {
+    let natural = ui.fonts_mut(|f| f.row_height(font)) + ui.spacing().extra_text_line_spacing;
+    natural.max(theme::reading_line()).max(if emotes { INLINE_H } else { 0.0 })
+}
+
 /// The message box's text, laid out with room for each emote. An emote's placeholder is laid
 /// out as a space, and the character after it (always a space) starts far enough on to leave
 /// the emote's width; the box then paints the emote in that gap.
-fn inline_galley(ui: &egui::Ui, text: &str, font: &egui::FontId, ink: Color32, widths: &HashMap<char, f32>) -> Arc<Galley> {
-    let row = ui.fonts_mut(|f| f.row_height(font)) + ui.spacing().extra_text_line_spacing;
+fn inline_galley(ui: &egui::Ui, text: &str, font: &egui::FontId, ink: Color32, widths: &HashMap<char, f32>, wrap: f32) -> Arc<Galley> {
+    let row = editor_line(ui, font, !widths.is_empty());
     let mut format = TextFormat::simple(font.clone(), ink);
     format.line_height = Some(row);
     let mut job = LayoutJob { keep_trailing_whitespace: true, ..Default::default() };
-    job.wrap.max_width = f32::INFINITY;
+    job.wrap.max_width = wrap.max(1.0);
     if widths.is_empty() {
         job.append(text, 0.0, format);
         return ui.fonts_mut(|f| f.layout_job(job));
@@ -342,6 +347,56 @@ pub(super) struct Outgoing {
     text: String,
     reply: Option<(String, String)>,
     recipients: Vec<Platform>,
+    failed: bool,
+}
+
+/// Account loss may be temporary. Keep only unsent text in memory, never the
+/// previous account's undo stack, history, or credentials. Restore by exact
+/// workspace and room, with the original recipients still pinned.
+#[derive(Default)]
+pub(super) struct DraftCache(std::collections::VecDeque<(String, String, Draft)>);
+
+impl DraftCache {
+    pub(super) fn keep(&mut self, owner: &crate::moomu::Me, rooms: &mut [Room]) {
+        if owner.key.is_empty() {
+            return;
+        }
+        for room in rooms {
+            if room.draft.text.trim().is_empty() && room.draft.reply.is_none() {
+                continue;
+            }
+            let mut d = std::mem::take(&mut room.draft);
+            d.sent_at = None;
+            self.0.retain(|(o, r, _)| o != &owner.key || r != &room.login);
+            self.0.push_back((owner.key.clone(), room.login.clone(), d));
+            if self.0.len() > 32 {
+                self.0.pop_front();
+            }
+        }
+    }
+
+    pub(super) fn recover(&mut self, owner: &crate::moomu::Me, rooms: &mut [Room]) {
+        for room in rooms {
+            if let Some(i) = self.0.iter().position(|(o, r, _)| o == &owner.key && r == &room.login) {
+                if let Some((_, _, draft)) = self.0.remove(i) {
+                    if room.draft.text.is_empty() && room.draft.reply.is_none() {
+                        room.draft = draft;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn choices(targets: &[Platform]) -> Vec<Vec<Platform>> {
+    let mut out: Vec<_> = targets.iter().map(|p| vec![*p]).collect();
+    if let [a, b, c] = targets {
+        out.extend([vec![*a, *b], vec![*a, *c], vec![*b, *c]]);
+    }
+    if targets.len() > 1 {
+        out.push(targets.to_vec());
+    }
+    out
 }
 
 fn destinations(home: Platform, available: &[Platform], pick: Option<&[Platform]>, all: bool, reply: Option<&str>) -> Vec<Platform> {
@@ -370,6 +425,13 @@ fn route_label(targets: &[Platform]) -> String {
 }
 
 impl App {
+    pub(super) fn freeze_drafts(&mut self) {
+        self.save_draft();
+        if let Some(owner) = &self.workspace {
+            self.frozen_drafts.keep(owner, &mut self.rooms);
+        }
+    }
+
     pub(super) fn save_draft(&mut self) {
         if let Some(room) = self.rooms.get_mut(self.active) {
             room.draft = Draft {
@@ -415,7 +477,12 @@ impl App {
         let Some(at) = room.history_draft.iter().position(|item| item.attempt == attempt) else { return };
         let latest = at + 1 == room.history_draft.len();
         let message = &mut room.history_draft[at];
+        if failed.is_empty() {
+            self.report(ctx, why, true);
+            return;
+        }
         message.recipients = failed;
+        message.failed = true;
         let restored = if self.active == i {
             if latest && self.composer.is_empty() && self.reply.is_none() {
                 self.recall(at);
@@ -428,6 +495,7 @@ impl App {
             room.draft.text = message.text.clone();
             room.draft.reply = message.reply.clone();
             room.draft.targets = Some(message.recipients.clone());
+            room.draft.sent_at = Some(at);
             true
         } else {
             false
@@ -495,11 +563,14 @@ impl App {
             ui.painter().galley(pos2(end, cy - g.size().y * 0.5), g, c.muted);
             end -= 8.0;
         }
+        let retry = self.sent_at.and_then(|n| self.room().history_draft.get(n)).is_some_and(|d| d.failed && d.recipients == to);
         if let Some((_, name)) = &self.reply {
             self.send_menu = false;
             let x = Rect::from_center_size(pos2(end - 13.0, cy), vec2(26.0, 26.0));
             platform_glyph(ui.painter(), to[0], pos2(bar.left() + 12.0, cy), 14.0);
-            let label = error.map(String::from).unwrap_or_else(|| format!("Reply to @{}", name.trim_start_matches('@')));
+            let label = error
+                .map(String::from)
+                .unwrap_or_else(|| format!("{} @{} on {}", if retry { "Retry" } else { "Reply to" }, name.trim_start_matches('@'), to[0].name()));
             let color = if error.is_some() { c.danger } else { c.ink2 };
             let g = widgets::one_line(ui.painter(), label, text_m(12.0), color, x.left() - bar.left() - 30.0);
             ui.painter().galley(pos2(bar.left() + 26.0, cy - g.size().y / 2.0), g, color);
@@ -512,10 +583,15 @@ impl App {
         let can_choose = available.len() > 1 || to != available;
         let caption = if let Some(err) = error {
             err.to_owned()
-        } else if to.len() > 1 {
-            format!("Send to {} chats", to.len())
         } else {
-            format!("Send to {}", route_label(to))
+            let action = if retry { "Retry" } else { "Send to" };
+            let label = format!("{action} {}", route_label(to));
+            let width = end - bar.left() - 8.0 - 18.0 * to.len() as f32 - (if can_choose { 23.0 } else { 0.0 });
+            if to.len() > 1 && ui.painter().layout_no_wrap(label.clone(), text_m(12.0), c.ink2).size().x > width {
+                format!("{action} {} chats", to.len())
+            } else {
+                label
+            }
         };
         let start = bar.left() + 5.0;
         let lead = to.len() as f32 * 18.0 + 3.0;
@@ -538,7 +614,9 @@ impl App {
         }
         icons::paint(ui.painter(), "caret", pos2(key.right() - 11.0, cy), 14.0, c.muted);
         widgets::focus_ring(ui, key, &resp, R_SM);
-        widgets::tip(&ctx, &resp, &format!("Choose where to send · {}", route_label(to)));
+        if !self.send_menu {
+            widgets::tip(&ctx, &resp, &format!("Choose where to send · {}", route_label(to)));
+        }
         if resp.clicked() {
             self.send_menu = !self.send_menu;
             self.picker.open = false;
@@ -560,15 +638,17 @@ impl App {
                 widgets::float_frame(4).show(ui, |ui| {
                     ui.set_width(204.0);
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    for choice in targets.iter().map(std::slice::from_ref).chain((targets.len() > 1).then_some(targets)) {
-                        let all = choice.len() > 1;
-                        if all {
+                    let mut previous = 1;
+                    for choice in choices(targets) {
+                        let all = choice.len() > 1 && choice.len() == targets.len();
+                        if previous != choice.len() {
                             widgets::menu_sep(ui);
+                            previous = choice.len();
                         }
-                        let label = if all { format!("All {} chats", choice.len()) } else { choice[0].name().into() };
+                        let label = if all { format!("All {} chats", choice.len()) } else { route_label(&choice) };
                         let r = widgets::menu_row(ui, None, &label, false, true);
                         let at = pos2(r.rect.left() + 20.0, r.rect.center().y);
-                        if all {
+                        if choice.len() > 1 {
                             icons::paint(ui.painter(), "chat", at, 16.0, c.ink2);
                         } else {
                             platform_glyph(ui.painter(), choice[0], at, 15.0);
@@ -577,7 +657,7 @@ impl App {
                             icons::paint(ui.painter(), "check", pos2(r.rect.right() - 18.0, r.rect.center().y), 16.0, theme::accent_text());
                         }
                         if r.clicked() {
-                            picked = Some(choice.to_vec());
+                            picked = Some(choice);
                         }
                     }
                 });
@@ -586,6 +666,7 @@ impl App {
             ctx.input(|inp| inp.pointer.any_pressed() && inp.pointer.interact_pos().is_some_and(|pt| !area.response.rect.contains(pt) && !key.contains(pt)));
         if picked.is_some() || outside || ctx.input_mut(|inp| inp.consume_key(Modifiers::NONE, Key::Escape)) {
             if let Some(pick) = picked {
+                self.sent_at = None;
                 self.send_pick = Some(pick);
                 self.typed_targets = None;
             }
@@ -673,8 +754,13 @@ impl App {
     }
 
     /// Height the composer takes at the bottom of chat.
-    pub(super) fn composer_height(&self) -> f32 {
-        90.0
+    pub(super) fn composer_height(&self, ui: &egui::Ui, width: f32) -> f32 {
+        // Horizontal inset 24, send key and gap 48, editor padding and emote key 56.
+        let font = theme::reading_font();
+        let widths = self.inline_widths();
+        let row = editor_line(ui, &font, !widths.is_empty());
+        let h = inline_galley(ui, &self.composer, &font, p().ink, &widths, width - 128.0).size().y;
+        50.0 + (h.clamp(row, 3.0 * row) + 12.0).max(40.0)
     }
 
     pub(super) fn composer(&mut self, ui: &mut egui::Ui, rect: Rect) {
@@ -689,9 +775,10 @@ impl App {
         self.destination_row(ui, bar, &to, &targets, error.as_deref());
         let emote_targets = self.emote_targets(&targets, &self.recipients(&targets));
         self.prepare_emotes(&ctx, &emote_targets);
-        let send_rect = Rect::from_min_size(pos2(frame.right() - 40.0, bar.bottom() + 4.0), vec2(40.0, 40.0));
-        let field_rect = Rect::from_min_size(pos2(frame.left(), send_rect.top()), vec2(frame.width() - 48.0, 40.0));
-        let key_rect = Rect::from_min_size(pos2(field_rect.right() - 40.0, field_rect.top()), vec2(40.0, 40.0));
+        let field_rect = Rect::from_min_size(pos2(frame.left(), bar.bottom() + 4.0), vec2(frame.width() - 48.0, (frame.height() - 50.0).max(40.0)));
+        let key_y = field_rect.bottom() - 40.0;
+        let send_rect = Rect::from_min_size(pos2(frame.right() - 40.0, key_y), vec2(40.0, 40.0));
+        let key_rect = Rect::from_min_size(pos2(field_rect.right() - 40.0, key_y), vec2(40.0, 40.0));
         let key_fill = key_rect.shrink(4.0);
         let id = Id::unique(("composer", self.room().editor_id));
         let focused = ctx.memory(|m| m.has_focus(id));
@@ -761,7 +848,7 @@ impl App {
             self.accept_suggestion(&ctx, id);
         }
 
-        let mut submit = false;
+        let submit = focused && !self.send_menu && !self.picker.open && !accept && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
         let before = self.composer.clone();
         let widths = self.inline_widths();
         {
@@ -770,11 +857,11 @@ impl App {
             if focused {
                 painter.rect_stroke(field_rect, R_MD, Stroke::new(1.0, mix(c.bar, c.focusbar, 0.57)), egui::StrokeKind::Inside);
             }
-            let te = Rect::from_min_max(pos2(field_rect.left() + 12.0, field_rect.top()), pos2(key_rect.left() - 4.0, field_rect.bottom()));
-            let hint = if self.reply.is_some() { "Write a reply…" } else { "Write a message…" };
-            let font = theme::text(14.0);
+            let te = Rect::from_min_max(pos2(field_rect.left() + 12.0, field_rect.top() + 6.0), pos2(key_rect.left() - 4.0, field_rect.bottom() - 6.0));
+            let hint = if self.reply.is_some() { "Reply…" } else { "Message…" };
+            let font = theme::reading_font();
             let ink = c.ink;
-            let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, _wrap: f32| inline_galley(ui, buf.as_str(), &font, ink, &widths);
+            let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| inline_galley(ui, buf.as_str(), &font, ink, &widths, wrap);
             // Tab and Esc are the box's own while there is something to complete or a list to
             // close; they act there (above) and don't move focus away or drop it. An empty box
             // lets Tab move on to the emote key.
@@ -786,28 +873,44 @@ impl App {
             };
             let out = ui
                 .scope_builder(UiBuilder::new().max_rect(te), |ui| {
-                    egui::TextEdit::singleline(&mut self.composer)
-                        .id(id)
-                        .event_filter(keys)
-                        .frame(egui::Frame::NONE)
-                        .hint_text(egui::RichText::new(hint).font(theme::text(14.0)).color(c.muted))
-                        .char_limit(5000)
-                        .font(theme::text(14.0))
-                        .text_color(c.ink)
-                        .desired_width(te.width())
-                        .min_size(vec2(te.width(), te.height()))
-                        .align(egui::Align2::LEFT_CENTER)
-                        .layouter(&mut layouter)
-                        .show(ui)
+                    ui.set_clip_rect(ui.clip_rect().intersect(te));
+                    egui::ScrollArea::vertical()
+                        .id_salt(id.with("scroll"))
+                        // A paste into an empty field lays out on the following frame.
+                        // Keep the last line visible until the user scrolls away.
+                        .stick_to_bottom(true)
+                        .max_height(te.height())
+                        .min_scrolled_height(0.0)
+                        .auto_shrink([false, false])
+                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                        .show(ui, |ui| {
+                            egui::TextEdit::multiline(&mut self.composer)
+                                .desired_rows(1)
+                                .return_key(None)
+                                .id(id)
+                                .event_filter(keys)
+                                .frame(egui::Frame::NONE)
+                                .hint_text(egui::RichText::new(hint).font(font.clone()).color(c.muted))
+                                .char_limit(5000)
+                                .font(font.clone())
+                                .text_color(c.ink)
+                                .desired_width(te.width())
+                                .min_size(vec2(te.width(), te.height()))
+                                .align(egui::Align2::LEFT_CENTER)
+                                .layouter(&mut layouter)
+                                .show(ui)
+                        })
+                        .inner
                 })
                 .inner;
-            if out.response.response.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter)) {
-                submit = true;
-            }
-            self.paint_inline(ui, &out, &widths);
+            self.paint_inline(ui, &out, &widths, te);
             if out.response.response.has_focus() {
                 self.expand_copied(&ctx);
             }
+        }
+        // Soft-wrap visually, but keep the wire message on one line even after a paste.
+        if self.composer.contains(['\n', '\r']) {
+            self.composer = self.composer.replace(['\n', '\r'], " ");
         }
         if self.composer != before {
             self.completion = None;
@@ -915,18 +1018,18 @@ impl App {
 
     /// Paints each emote over its placeholder, clipped to the box, with the selection tint on
     /// top when it is selected.
-    fn paint_inline(&self, ui: &egui::Ui, out: &egui::text_edit::TextEditOutput, widths: &HashMap<char, f32>) {
+    fn paint_inline(&self, ui: &egui::Ui, out: &egui::text_edit::TextEditOutput, widths: &HashMap<char, f32>, bounds: Rect) {
         if widths.is_empty() {
             return;
         }
         let c = p();
-        let painter = ui.painter().with_clip_rect(out.text_clip_rect);
+        let painter = ui.painter().with_clip_rect(out.text_clip_rect.intersect(bounds).intersect(ui.clip_rect()));
         let sel = out.cursor_range.filter(|r| !r.is_empty()).map(|r| {
             let (a, b) = (r.primary.index.0, r.secondary.index.0);
             (a.min(b), a.max(b))
         });
         let now_ms = (ui.ctx().input(|i| i.time) * 1000.0) as u64;
-        let animate = crate::settings::get().animate;
+        let animate = crate::settings::get().media_moves();
         let mut next_frame: Option<u64> = None;
         for (i, ch) in self.composer.chars().enumerate() {
             if !widths.contains_key(&ch) {
@@ -934,10 +1037,11 @@ impl App {
             }
             let Some(e) = self.inline.code(ch).and_then(|code| self.room().emote(code)) else { continue };
             let left = out.galley.pos_from_cursor(egui::text::CCursor::new(i));
-            let right = out.galley.pos_from_cursor(egui::text::CCursor::new(i + 1));
+            let next = out.galley.pos_from_cursor(egui::text::CCursor::new(i + 1));
+            let right = if next.top() > left.top() { left.left() + widths[&ch] } else { next.left() };
             let slot = Rect::from_min_max(
                 pos2(out.galley_pos.x + left.left() + 2.0, out.galley_pos.y + left.center().y - INLINE_H / 2.0),
-                pos2(out.galley_pos.x + right.left() - 2.0, out.galley_pos.y + left.center().y + INLINE_H / 2.0),
+                pos2(out.galley_pos.x + right - 2.0, out.galley_pos.y + left.center().y + INLINE_H / 2.0),
             );
             if slot.width() <= 0.0 {
                 continue;
@@ -1134,7 +1238,7 @@ impl App {
         let w = field.width().min(screen.width() - 32.0);
         let at = pos2(field.left(), field.top() - 4.0 - h);
         let now_ms = (ctx.input(|i| i.time) * 1000.0) as u64;
-        let animate = crate::settings::get().animate;
+        let animate = crate::settings::get().media_moves();
         let mut next_frame: Option<u64> = None;
         let mut picked: Option<usize> = None;
         let current = self.suggest.i.min(self.suggest.items.len() - 1);
@@ -1251,11 +1355,13 @@ impl App {
         let text = self.inline.expand(&self.composer).trim().to_string();
         let lower = text.to_lowercase();
         if lower.starts_with("/block ") || lower.starts_with("/unblock ") {
-            let name = text.split_whitespace().nth(1).unwrap_or_default().trim_start_matches('@').to_lowercase();
-            if name.is_empty() {
-                self.say(ctx, "Include a name after the command".into(), true);
-                return;
-            }
+            let name = match self.resolve_block(text.split_whitespace().nth(1).unwrap_or_default()) {
+                Ok(name) => name,
+                Err(why) => {
+                    self.say(ctx, why, true);
+                    return;
+                }
+            };
             let mut prefs = crate::settings::get().as_ref().clone();
             let block = lower.starts_with("/block ");
             if block {
@@ -1267,7 +1373,11 @@ impl App {
             self.composer.clear();
             self.report(ctx, if block { format!("Blocked {name}") } else { format!("Unblocked {name}") }, false);
         } else if !text.is_empty() {
-            self.sent_at = None;
+            if let Some(at) = self.sent_at.take() {
+                if self.room().history_draft.get(at).is_some_and(|d| d.failed && d.recipients == recipients && d.text == text && d.reply == self.reply) {
+                    self.room_mut().history_draft.remove(at);
+                }
+            }
             self.composer.clear();
             self.suggest = Default::default();
             self.typed_targets = None;
@@ -1275,7 +1385,7 @@ impl App {
             self.seq += 1;
             let attempt = self.seq;
             let history = &mut self.room_mut().history_draft;
-            history.push(Outgoing { attempt, text: text.clone(), reply: reply.clone(), recipients: recipients.clone() });
+            history.push(Outgoing { attempt, failed: false, text: text.clone(), reply: reply.clone(), recipients: recipients.clone() });
             if history.len() > 50 {
                 history.remove(0);
             }
@@ -1410,7 +1520,7 @@ impl App {
                         let slot = Rect::from_center_size(pos2(footer.left() + 16.0 + 16.0, footer.center().y), vec2(32.0, 32.0));
                         let mut tx = slot.right() + 8.0;
                         if let Some(a) = self.images.get(&cell.url) {
-                            let time = if crate::settings::get().animate { now_ms } else { 0 };
+                            let time = if crate::settings::get().media_moves() { now_ms } else { 0 };
                             painter.image(a.frame(time).0.id(), fit_rect(slot, a.size), uv(), Color32::WHITE);
                             if a.animated() && footer.width() > 320.0 {
                                 let w = widgets::tag_width(&painter, "Animated");
@@ -1540,7 +1650,7 @@ impl App {
                                 }
                                 match self.images.get(&cell.url) {
                                     Some(a) => {
-                                        let animate = crate::settings::get().animate;
+                                        let animate = crate::settings::get().media_moves();
                                         let (tex, next) = if animate { a.frame(now_ms) } else { (a.frame(0).0, None) };
                                         ui.painter().image(
                                             tex.id(),
@@ -1670,6 +1780,61 @@ impl App {
 mod tests {
     use super::*;
     use Platform::*;
+
+    #[test]
+    fn send_menu_offers_all_nonempty_subsets_in_platform_order() {
+        assert_eq!(choices(&[Kick]), vec![vec![Kick]]);
+        assert_eq!(choices(&[Kick, Twitch]), vec![vec![Kick], vec![Twitch], vec![Kick, Twitch]]);
+        let all = choices(&[Kick, Twitch, YouTube]);
+        assert_eq!(all.len(), 7);
+        assert_eq!(all[4], vec![Kick, YouTube]);
+        assert_eq!(all[6], vec![Kick, Twitch, YouTube]);
+    }
+
+    #[test]
+    fn disconnected_drafts_only_follow_the_same_owner_and_room() {
+        let owner = |key: &str| crate::moomu::Me { key: key.to_string(), name: "Same".into(), handle: None };
+        let mut cache = DraftCache::default();
+        let mut rooms = [Room::new("maple".into())];
+        rooms[0].draft.text = "private".into();
+        rooms[0].draft.targets = Some(vec![Kick, Twitch]);
+        rooms[0].draft.sent_at = Some(3);
+        cache.keep(&owner("kick:42"), &mut rooms);
+        assert!(rooms[0].draft.text.is_empty());
+        cache.recover(&owner("twitch:42"), &mut rooms);
+        assert!(rooms[0].draft.text.is_empty());
+        let mut other = [Room::new("kick:maple".into())];
+        cache.recover(&owner("kick:42"), &mut other);
+        assert!(other[0].draft.text.is_empty());
+        cache.recover(&owner("kick:42"), &mut rooms);
+        assert_eq!(rooms[0].draft.text, "private");
+        assert_eq!(rooms[0].draft.targets, Some(vec![Kick, Twitch]));
+        assert_eq!(rooms[0].draft.sent_at, None);
+        assert!(cache.0.is_empty());
+    }
+
+    #[test]
+    fn partial_failure_pins_the_retry_and_preserves_newer_typing() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = App::new(&cc, rt.handle().clone());
+        app.rooms = vec![Room::new("maple".into())];
+        app.active = 0;
+        app.composer = "hello".into();
+        app.submit(&ctx, vec![Twitch, Kick, YouTube]);
+        app.delivery(&ctx, "maple", app.seq, Err("Kick offline".into()), vec![Kick]);
+        assert_eq!(app.composer, "hello");
+        assert_eq!(app.recipients(&[Twitch, Kick, YouTube]), [Kick]);
+        app.submit(&ctx, vec![Kick]);
+        assert_eq!(app.room().history_draft.len(), 1);
+        app.composer = "newer".into();
+        app.delivery(&ctx, "maple", app.seq, Err("Still offline".into()), vec![Kick]);
+        assert_eq!(app.composer, "newer");
+        app.recall(0);
+        assert_eq!(app.composer, "hello");
+        assert_eq!(app.recipients(&[Twitch, Kick, YouTube]), [Kick]);
+    }
 
     #[test]
     fn changing_destinations_and_replies_refilters_an_open_command_list() {

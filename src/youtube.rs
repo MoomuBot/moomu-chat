@@ -342,7 +342,7 @@ pub(crate) struct Readers {
 #[derive(Clone)]
 enum Update {
     Page(Arc<Value>, bool, bool),
-    Delayed,
+    Delayed(Duration, bool),
     Stop(Stop),
 }
 
@@ -354,6 +354,10 @@ enum Stop {
     Quota,
     /// The sign-in is gone.
     SignedOut,
+}
+
+fn reader(notify: &Notify, channel: &str, pause: Option<(&'static str, Duration)>) {
+    notify(Ui::YouTubeReader { channel: channel.into(), pause });
 }
 
 async fn run(notify: Notify, acct: Arc<Account>, me: Me, s: Start, shared: Arc<Shared>) {
@@ -393,6 +397,7 @@ async fn run(notify: Notify, acct: Arc<Account>, me: Me, s: Start, shared: Arc<S
                 delayed = true;
                 let rest = if quota(&e) { acct.readers.pause_quota(e.retry_after) } else { retry_wait(&e, backoff) };
                 backoff = (rest * 2).min(Duration::from_secs(300));
+                reader(&notify, &s.route, Some((if quota(&e) { "Daily limit" } else { "Rate limited" }, rest)));
                 tokio::time::sleep(rest).await;
                 continue;
             }
@@ -402,6 +407,7 @@ async fn run(notify: Notify, acct: Arc<Account>, me: Me, s: Start, shared: Arc<S
                     return;
                 }
                 log::warn!("youtube find: {e}");
+                reader(&notify, &s.route, Some(("Disconnected", backoff)));
                 tokio::time::sleep(backoff).await;
                 backoff = (backoff * 2).min(Duration::from_secs(300));
                 continue;
@@ -436,10 +442,12 @@ async fn run(notify: Notify, acct: Arc<Account>, me: Me, s: Start, shared: Arc<S
                 said_offline = true;
                 say(&format!("{} isn't live on YouTube. Moomu Chat looks again every few minutes.", found.name));
             }
+            reader(&notify, &s.route, Some(("Waiting for live chat", wait)));
             tokio::time::sleep(wait).await;
             continue;
         };
         said_offline = false;
+        reader(&notify, &s.route, None);
         *shared.chat_id.write().unwrap_or_else(|e| e.into_inner()) = chat_id.clone();
         let stop = read(&notify, &acct, &me, &s.route, &chat_id, &shared).await;
         notify(Ui::Live { channel: s.route.clone(), live: Live::YoutubePoll(None, false) });
@@ -454,12 +462,15 @@ async fn run(notify: Notify, acct: Arc<Account>, me: Me, s: Start, shared: Arc<S
                 if !s.merged {
                     notify(Ui::OnAir { checked: vec![s.route.clone()], live: Vec::new() });
                 }
+                reader(&notify, &s.route, Some(("Waiting for live chat", wait)));
                 tokio::time::sleep(wait).await;
             }
             Stop::Quota => {
                 say(DAILY_NOTICE);
                 delayed = true;
-                tokio::time::sleep(acct.readers.quota_wait().unwrap_or(POLL_FLOOR)).await;
+                let wait = acct.readers.quota_wait().unwrap_or(POLL_FLOOR);
+                reader(&notify, &s.route, Some(("Daily limit", wait)));
+                tokio::time::sleep(wait).await;
             }
             Stop::SignedOut => return,
         }
@@ -649,12 +660,13 @@ async fn read(notify: &Notify, acct: &Arc<Account>, me: &Me, route: &str, chat_i
     loop {
         match rx.recv().await {
             Ok(Update::Page(v, snapshot, old)) => {
+                reader(notify, route, None);
                 if let Some(live) = seen.poll_update(&v, snapshot) {
                     notify(Ui::Live { channel: route.into(), live });
                 }
                 deliver(notify, me, route, &v, &mut seen, old, shared);
             }
-            Ok(Update::Delayed) => say("YouTube asked Chat to slow down. Reading will resume automatically."),
+            Ok(Update::Delayed(rest, throttle)) => reader(notify, route, Some((if throttle { "Rate limited" } else { "Disconnected" }, rest))),
             Ok(Update::Stop(stop)) => return stop,
             Err(RecvError::Closed) => return Stop::Ended,
             Err(RecvError::Lagged(_)) => say("Some YouTube messages were missed while Chat was catching up."),
@@ -666,7 +678,6 @@ async fn pump(acct: &Account, chat_id: &str, tx: &Publisher) -> Stop {
     let mut token: Option<String> = None;
     let mut streaming = true;
     let mut backoff = POLL_FLOOR;
-    let mut delayed = false;
     loop {
         let mut q: Vec<(&str, String)> = vec![("liveChatId", chat_id.to_string()), ("part", PARTS.into()), ("maxResults", "500".into())];
         if let Some(t) = &token {
@@ -685,7 +696,6 @@ async fn pump(acct: &Account, chat_id: &str, tx: &Publisher) -> Stop {
             }
             Ok(Read::Again(wait)) => {
                 backoff = POLL_FLOOR;
-                delayed = false;
                 wait.max(POLL_FLOOR)
             }
             Err(e) => {
@@ -702,10 +712,7 @@ async fn pump(acct: &Account, chat_id: &str, tx: &Publisher) -> Stop {
                     return stop;
                 }
                 let rest = retry_wait(&e, backoff);
-                if throttled(&e) && !delayed {
-                    let _ = tx.updates.send(Update::Delayed);
-                    delayed = true;
-                }
+                let _ = tx.updates.send(Update::Delayed(rest, throttled(&e)));
                 backoff = (rest * 2).min(Duration::from_secs(300));
                 rest
             }

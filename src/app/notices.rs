@@ -232,7 +232,9 @@ impl App {
                 }
                 egui::ScrollArea::vertical().id_salt("notices-scroll").max_height(max_h - 48.0).auto_shrink([false, true]).show(ui, |ui| {
                     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-                    for (i, n) in self.notices.list.iter().rev().enumerate() {
+                    let mut ordered: Vec<_> = self.notices.list.iter().rev().collect();
+                    ordered.sort_by_key(|n| n.weight == Weight::News);
+                    for (i, n) in ordered.into_iter().enumerate() {
                         // A 32 tile, the words beside it, when, and the one key under them.
                         let text_x = 16.0 + 32.0 + 12.0;
                         let text_w = w - text_x - 8.0 - 32.0 - 8.0;
