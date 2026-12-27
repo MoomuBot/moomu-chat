@@ -2,6 +2,8 @@
 
 [Moomu Chat](https://github.com/MoomuBot/moomu-chat/releases/latest) puts Twitch, Kick and YouTube in one native desktop window. Sign in with Moomu, then manage connected channels in Settings → Accounts. A channel can have its own tab, or you can read your own chats together.
 
+[Set up multistream chat](https://moomu.live/tools/multistream-chat) to combine Twitch, Kick and YouTube Live, choose where replies go and check why a Kick tab is quiet.
+
 ## Your channel and Control
 
 Chat uses a channel you own. If you also manage someone else's channel, their sign-ins stay private. In **Settings → Accounts**, check which accounts are live, reconnect an expired sign-in, or open the matching channel on moomu.live to edit commands, timers and moderation. Changes to your commands refresh the `!` suggestions across your own chats.
