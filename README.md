@@ -10,6 +10,15 @@ Chat uses a channel you own. If you also manage someone else's channel, their si
 
 If Chat is using Control's sign-in, changing accounts or signing out in Control ends that Chat session. Signing out in Chat leaves Control signed in. You can also sign in to Chat separately.
 
+### Switching chatbots
+
+Leave the Moomu bot off while you check your imports in **Settings → Import data** on moomu.live. Start with one reply like `!discord` and test it privately in the setup guide.
+
+- **Nightbot** · Review [permissions and skipped commands](https://moomu.live/tools/nightbot-alternative). Moomu maps the Regulars access level to Subscribers. Verify the intended audience before enabling it.
+- **StreamElements** · Check [which timers and balances transfer](https://moomu.live/tools/streamelements-alternative). You can keep your OBS scenes in place while you try Moomu Chat.
+
+Disable duplicate replies and reminders in the old bot before turning on the new one.
+
 ## Reading and catching up
 
 Open **Settings → Appearance** to change the interface font, scale, theme or motion. The default pairs Inter with Plus Jakarta Sans for headings. JetBrains Mono keeps timestamps, countdowns, login codes and regular expressions aligned. **Settings → Reading** can follow that font or use its own. Adjust the size, weight, line spacing and padding against the sample message. You can reset typography without clearing accounts or moderation rules.
