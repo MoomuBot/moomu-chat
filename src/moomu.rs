@@ -523,8 +523,9 @@ async fn session(broker: &Broker, last_seq: &mut Option<u64>, tx: &mpsc::Sender<
     if let Some(s) = *last_seq {
         hello["lastSeq"] = s.into();
     }
-    sink.send(Message::Text(hello.to_string())).await.map_err(|_| None)?;
+    tokio::time::timeout(PING_EVERY, sink.send(Message::Text(hello.to_string()))).await.map_err(|_| None)?.map_err(|_| None)?;
     let mut ping = tokio::time::interval(PING_EVERY);
+    ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     ping.tick().await;
     let mut heard = tokio::time::Instant::now();
     loop {
@@ -533,7 +534,7 @@ async fn session(broker: &Broker, last_seq: &mut Option<u64>, tx: &mpsc::Sender<
                 if heard.elapsed() > QUIET_LIMIT {
                     return Err(None);
                 }
-                sink.send(Message::Text(PING.into())).await.map_err(|_| None)?;
+                tokio::time::timeout(PING_EVERY, sink.send(Message::Text(PING.into()))).await.map_err(|_| None)?.map_err(|_| None)?;
             }
             msg = stream.next() => {
                 let Some(Ok(msg)) = msg else { return Ok(()) };

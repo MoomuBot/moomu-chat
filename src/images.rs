@@ -89,6 +89,7 @@ pub struct Images {
     map: Arc<Mutex<HashMap<String, Slot>>>,
     /// A short queue of visible work is preferable to downloading a full history at once.
     permits: Arc<tokio::sync::Semaphore>,
+    decoders: Arc<tokio::sync::Semaphore>,
     used: Arc<Mutex<HashMap<String, std::time::Instant>>>,
     pub links: crate::links::Links,
 }
@@ -103,6 +104,7 @@ impl Images {
             rt,
             map: Arc::new(Mutex::new(HashMap::new())),
             permits: Arc::new(tokio::sync::Semaphore::new(MAX_DOWNLOADS)),
+            decoders: Arc::new(tokio::sync::Semaphore::new(2)),
             used: Arc::new(Mutex::new(HashMap::new())),
             links,
         }
@@ -165,13 +167,22 @@ impl Images {
             let ctx = this.ctx.clone();
             let name = key.clone();
             let anim = match bytes {
-                Some(b) => tokio::task::spawn_blocking(move || decode(&ctx, &name, &b, true)).await.ok().flatten(),
+                Some(b) => this.decode_image(ctx, name, b, true).await,
                 None => None,
             };
             this.finish(key, anim.map_or(Slot::Failed, |a| Slot::Ready(Arc::new(a))));
             this.ctx.request_repaint();
         });
         None
+    }
+
+    // Keep network concurrency, but limit simultaneous full-size RGBA buffers.
+    async fn decode_image(&self, ctx: egui::Context, name: String, bytes: Vec<u8>, gif: bool) -> Option<Anim> {
+        let permit = self.decoders.clone().acquire_owned().await.ok()?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            decode(&ctx, &name, &bytes, gif)
+        }).await.ok().flatten()
     }
 
     fn touch(&self, key: &str) {
@@ -254,7 +265,7 @@ impl Images {
                 Got::Bytes(b) => {
                     let ctx = this.ctx.clone();
                     let name = url.clone();
-                    match tokio::task::spawn_blocking(move || decode(&ctx, &name, &b, false)).await.ok().flatten() {
+                    match this.decode_image(ctx, name, b, false).await {
                         Some(a) => Slot::Ready(Arc::new(a)),
                         None => Slot::Failed,
                     }
