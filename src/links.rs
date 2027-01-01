@@ -1,10 +1,12 @@
 //! Link previews: a page's title, description and picture, read from its Open Graph tags. Fetched
-//! once per link, off the UI thread, and kept for the session.
+//! off the UI thread. Limit outstanding work and retained metadata during link bursts.
 
 use regex::Regex;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
+const CACHE_LIMIT: usize = 512;
+const MAX_FETCHES: usize = 6;
 const MAX_BODY: usize = 2 * 1024 * 1024;
 
 pub struct Preview {
@@ -28,6 +30,7 @@ pub struct Links {
     http: reqwest::Client,
     rt: tokio::runtime::Handle,
     map: Arc<Mutex<HashMap<String, State>>>,
+    permits: Arc<tokio::sync::Semaphore>,
 }
 
 impl Links {
@@ -37,7 +40,7 @@ impl Links {
             .timeout(std::time::Duration::from_secs(8))
             .build()
             .unwrap_or_default();
-        Self { ctx, http, rt, map: Arc::new(Mutex::new(HashMap::new())) }
+        Self { ctx, http, rt, map: Arc::new(Mutex::new(HashMap::new())), permits: Arc::new(tokio::sync::Semaphore::new(MAX_FETCHES)) }
     }
 
     /// Where a preview stands, without starting a fetch.
@@ -50,6 +53,14 @@ impl Links {
         let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(s) = map.get(url) {
             return s.clone();
+        }
+        // No task per waiting URL. The next completion repaints the window,
+        // and a still-visible provisional card can then claim a permit.
+        let Ok(permit) = self.permits.clone().try_acquire_owned() else { return State::Loading };
+        if map.len() >= CACHE_LIMIT {
+            if let Some(key) = map.iter().find(|(_, state)| !matches!(state, State::Loading)).map(|(key, _)| key.clone()) {
+                map.remove(&key);
+            }
         }
         map.insert(url.to_string(), State::Loading);
         drop(map);
@@ -64,6 +75,7 @@ impl Links {
                 }
             };
             this.map.lock().unwrap_or_else(|e| e.into_inner()).insert(url, state);
+            drop(permit);
             this.ctx.request_repaint();
         });
         State::Loading
@@ -88,11 +100,17 @@ fn encode(s: &str) -> String {
 
 async fn oembed(http: &reqwest::Client, url: &str) -> Option<Preview> {
     let api = oembed_endpoint(url)?;
-    let v: serde_json::Value = http.get(api).send().await.ok()?.error_for_status().ok()?.json().await.ok()?;
+    let mut resp = http.get(api).send().await.ok()?.error_for_status().ok()?;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = resp.chunk().await.ok()? {
+        if chunk.len() > MAX_BODY - bytes.len() { return None; }
+        bytes.extend_from_slice(&chunk);
+    }
+    let v: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
     let text = |k: &str| v.get(k).and_then(|x| x.as_str()).map(squash).filter(|s| !s.is_empty());
     let site = text("provider_name").unwrap_or_else(|| host(url));
     let description = text("description").or_else(|| text("author_name")).unwrap_or_default();
-    Some(Preview { site, title: text("title")?, description, image: text("thumbnail_url").and_then(|i| absolute(&i, url)) })
+    Some(Preview { site, title: text("title")?, description, image: v.get("thumbnail_url").and_then(|x| x.as_str()).filter(|i| i.len() <= 4096).and_then(|i| absolute(i, url)) })
 }
 
 async fn fetch(http: &reqwest::Client, url: &str) -> Result<Preview, String> {
@@ -136,7 +154,7 @@ async fn fetch_page(http: &reqwest::Client, url: &str) -> Result<Preview, String
     loop {
         match resp.chunk().await {
             Ok(Some(chunk)) => {
-                body.extend_from_slice(&chunk);
+                body.extend_from_slice(&chunk[..chunk.len().min(MAX_BODY - body.len())]);
                 let tail = body.len().saturating_sub(chunk.len() + 7);
                 if body.len() >= MAX_BODY || body[tail..].windows(7).any(|w| w.eq_ignore_ascii_case(b"</head>")) {
                     break;
@@ -147,7 +165,9 @@ async fn fetch_page(http: &reqwest::Client, url: &str) -> Result<Preview, String
             Err(_) => return Err("The page could not be read".into()),
         }
     }
-    parse(&String::from_utf8_lossy(&body), url).ok_or_else(|| "The page has no title".to_string())
+    let page = url.to_owned();
+    tokio::task::spawn_blocking(move || parse(&String::from_utf8_lossy(&body), &page))
+        .await.ok().flatten().ok_or_else(|| "The page has no title".to_string())
 }
 
 /// Links to this computer or the local network are never fetched.
@@ -201,7 +221,7 @@ fn parse(html: &str, url: &str) -> Option<Preview> {
     static ATTR: OnceLock<Regex> = OnceLock::new();
     static TITLE: OnceLock<Regex> = OnceLock::new();
     let mut tags: HashMap<String, String> = HashMap::new();
-    for m in re(&META, r#"(?is)<meta\s[^>]*>"#).find_iter(html) {
+    for m in re(&META, r#"(?is)<meta\s[^>]*>"#).find_iter(html).take(512) {
         let (mut key, mut content) = (None, None);
         for a in re(&ATTR, r#"(?is)([a-z:_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')"#).captures_iter(m.as_str()) {
             let v = a.get(2).or_else(|| a.get(3)).map_or("", |x| x.as_str());
@@ -212,6 +232,7 @@ fn parse(html: &str, url: &str) -> Option<Preview> {
             }
         }
         if let (Some(k), Some(c)) = (key, content) {
+            if k.len() > 128 || c.len() > 8192 { continue; }
             tags.entry(k).or_insert(c);
         }
     }
@@ -221,11 +242,11 @@ fn parse(html: &str, url: &str) -> Option<Preview> {
     let description = pick(&["og:description", "twitter:description", "description"]).unwrap_or_default();
     let site = pick(&["og:site_name"]).unwrap_or_else(|| host(url));
     let image = pick(&["og:image", "og:image:url", "twitter:image", "twitter:image:src"]).and_then(|i| absolute(&i, url));
-    Some(Preview { site, title: squash(&title), description: squash(&description), image })
+    Some(Preview { site: squash(&site), title: squash(&title), description: squash(&description), image })
 }
 
 fn squash(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
+    s.chars().take(2048).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn absolute(img: &str, page: &str) -> Option<String> {
@@ -273,6 +294,13 @@ fn decode(s: &str) -> String {
 mod tests {
     use super::*;
     use crate::settings::Settings;
+
+    #[test]
+    fn limits_long_preview_text_at_character_boundaries() {
+        let html = format!("<title>{}</title>", "猫".repeat(10000));
+        let p = parse(&html, "https://example.com").unwrap();
+        assert_eq!(p.title, "猫".repeat(2048));
+    }
 
     #[test]
     fn reads_open_graph_tags() {

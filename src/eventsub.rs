@@ -58,10 +58,14 @@ pub async fn run(notify: Notify, client: Arc<TwitchClient>, shared: Arc<Shared>,
     let mut told_scopes = false;
     let mut backoff = Duration::from_secs(1);
     loop {
+        let started = tokio::time::Instant::now();
         let next = tokio::select! {
             _ = cancel.cancelled() => return,
             n = session(&url, subscribed, &notify, &client, &shared, &tx, &mut told_scopes) => n,
         };
+        if started.elapsed() >= Duration::from_secs(90) {
+            backoff = Duration::from_secs(1);
+        }
         match next {
             Next::MoveTo(u) => {
                 url = u;
@@ -69,6 +73,8 @@ pub async fn run(notify: Notify, client: Arc<TwitchClient>, shared: Arc<Shared>,
                 continue;
             }
             Next::Retry => {
+                // Restore IRC redemption text until EventSub subscribes again.
+                shared.redemptions.store(false, std::sync::atomic::Ordering::Relaxed);
                 url = WS_URL.to_string();
                 subscribed = false;
             }
@@ -83,9 +89,10 @@ pub async fn run(notify: Notify, client: Arc<TwitchClient>, shared: Arc<Shared>,
 
 /// One websocket connection, until it drops or Twitch moves us.
 async fn session(url: &str, mut subscribed: bool, notify: &Notify, client: &TwitchClient, shared: &Shared, tx: &Tx, told_scopes: &mut bool) -> Next {
-    let mut ws = match tokio_tungstenite::connect_async(url).await {
-        Ok((ws, _)) => ws,
-        Err(e) => {
+    let mut ws = match tokio::time::timeout(Duration::from_secs(12), tokio_tungstenite::connect_async(url)).await {
+        Ok(Ok((ws, _))) => ws,
+        Err(_) => return Next::Retry,
+        Ok(Err(e)) => {
             log::warn!("eventsub connect: {e}");
             return Next::Retry;
         }
@@ -106,7 +113,7 @@ async fn session(url: &str, mut subscribed: bool, notify: &Notify, client: &Twit
         match v["metadata"]["message_type"].as_str().unwrap_or_default() {
             "session_welcome" => {
                 let session = &payload["session"];
-                keepalive = Duration::from_secs(session["keepalive_timeout_seconds"].as_u64().unwrap_or(30) + 10);
+                keepalive = Duration::from_secs(session["keepalive_timeout_seconds"].as_u64().unwrap_or(30).clamp(10, 600) + 10);
                 if !subscribed {
                     let id = session["id"].as_str().unwrap_or_default();
                     if !subscribe(client, shared, id, tx, notify, told_scopes).await {
@@ -119,6 +126,9 @@ async fn session(url: &str, mut subscribed: bool, notify: &Notify, client: &Twit
                 if let Some(u) = payload["session"]["reconnect_url"].as_str() {
                     return Next::MoveTo(u.to_string());
                 }
+            }
+            "revocation" if payload["subscription"]["type"] == "channel.channel_points_custom_reward_redemption.add" => {
+                shared.redemptions.store(false, std::sync::atomic::Ordering::Relaxed);
             }
             "notification" => {
                 let kind = payload["subscription"]["type"].as_str().unwrap_or_default();

@@ -166,12 +166,14 @@ async fn forward(notify: Notify, channel: String, mut rx: mpsc::UnboundedReceive
                 None => return,
             },
         }
-        tokio::time::sleep(BATCH_EVERY).await;
-        while let Ok(ev) = rx.try_recv() {
-            batch.push(ev);
+        tokio::select! {
+            _ = cancel.cancelled() => return,
+            _ = tokio::time::sleep(BATCH_EVERY) => {}
         }
-        if batch.len() > BATCH_MAX {
-            batch.drain(..batch.len() - BATCH_MAX);
+        // Preserve deletes, bans and dividers even during large history loads.
+        while batch.len() < BATCH_MAX {
+            let Ok(ev) = rx.try_recv() else { break };
+            batch.push(ev);
         }
         notify(Ui::Chat { channel: channel.clone(), batch: std::mem::take(&mut batch) });
     }
@@ -206,7 +208,10 @@ async fn run(notify: Notify, client: Arc<TwitchClient>, shared: Arc<Shared>, tx:
     }
     notify(Ui::ChatReady { channel: shared.channel_login.clone() });
 
-    load_history(&http, &client, &shared, &tx).await;
+    tokio::select! {
+        _ = cancel.cancelled() => return,
+        _ = tokio::time::timeout(Duration::from_secs(3), load_history(&http, &client, &shared, &tx)) => {}
+    }
 
     let mut backoff = Duration::from_secs(1);
     let mut auth_fails = 0u32;
@@ -289,29 +294,42 @@ async fn keep_loading_badges(client: Arc<TwitchClient>, shared: Arc<Shared>, mut
 
 /// Shared Chat: makes sure the badges of the channel a message was sent in are at hand, so the
 /// line shows the badges the chatter has there, as Twitch's own chat does.
-async fn room_badges(client: &TwitchClient, shared: &Shared, m: &Message) {
+fn room_badges(client: &Arc<TwitchClient>, shared: &Arc<Shared>, m: &Message) {
     let room = m.tag("source-room-id");
     if room.is_empty() || room == m.tag("room-id") || room == shared.channel_id || m.tag("source-badges").is_empty() {
         return;
     }
-    if let Some((got, at)) = shared.room_badges.lock().unwrap_or_else(|e| e.into_inner()).get(room) {
+    // A slow badge provider must not hold IRC reads or PONGs. Reserve the
+    // lookup before spawning so a burst from one room makes one request.
+    let mut rooms = shared.room_badges.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((got, at)) = rooms.get(room) {
         if got.is_some() || at.elapsed() < ROOM_BADGES_AGAIN {
             return;
         }
+    } else if rooms.len() >= 32 {
+        rooms.retain(|_, (_, at)| at.elapsed() < ROOM_BADGES_AGAIN);
+        if rooms.len() >= 32 { return; }
     }
-    let got = match tokio::time::timeout(Duration::from_secs(5), emotes::fetch_badges(client, Some(room))).await {
-        Ok(Ok(own)) => {
-            let mut map = shared.global_badges.read().unwrap_or_else(|e| e.into_inner()).clone();
-            map.extend(own);
-            Some(Arc::new(map))
-        }
-        Ok(Err(e)) => {
-            log::warn!("Shared Chat badges for {room}: {e}");
-            None
-        }
-        Err(_) => None,
-    };
-    shared.room_badges.lock().unwrap_or_else(|e| e.into_inner()).insert(room.to_string(), (got, Instant::now()));
+    let room = room.to_owned();
+    rooms.insert(room.clone(), (None, Instant::now()));
+    drop(rooms);
+    let client = client.clone();
+    let shared = shared.clone();
+    tokio::spawn(async move {
+        let got = match tokio::time::timeout(Duration::from_secs(5), emotes::fetch_badges(&client, Some(&room))).await {
+            Ok(Ok(own)) => {
+                let mut map = shared.global_badges.read().unwrap_or_else(|e| e.into_inner()).clone();
+                map.extend(own);
+                Some(Arc::new(map))
+            }
+            Ok(Err(e)) => {
+                log::warn!("Shared Chat badges for {room}: {e}");
+                None
+            }
+            Err(_) => None,
+        };
+        shared.room_badges.lock().unwrap_or_else(|e| e.into_inner()).insert(room, (got, Instant::now()));
+    });
 }
 
 enum Outcome {
@@ -323,7 +341,7 @@ enum Outcome {
     Failed(String),
 }
 
-async fn connect_once(notify: &Notify, client: &TwitchClient, shared: &Shared, tx: &Tx, fresh: bool, was_joined: &mut bool) -> Outcome {
+async fn connect_once(notify: &Notify, client: &Arc<TwitchClient>, shared: &Arc<Shared>, tx: &Tx, fresh: bool, was_joined: &mut bool) -> Outcome {
     if fresh {
         // Any Helix call refreshes an expired token.
         if let Err(e) = client.helix(Method::GET, "/users", &[], None).await {
@@ -331,9 +349,10 @@ async fn connect_once(notify: &Notify, client: &TwitchClient, shared: &Shared, t
         }
     }
     let token = client.tokens().await;
-    let (mut ws, _) = match tokio_tungstenite::connect_async(IRC_URL).await {
-        Ok(c) => c,
-        Err(e) => return Outcome::Failed(e.to_string()),
+    let (mut ws, _) = match tokio::time::timeout(Duration::from_secs(12), tokio_tungstenite::connect_async(IRC_URL)).await {
+        Ok(Ok(c)) => c,
+        Ok(Err(e)) => return Outcome::Failed(e.to_string()),
+        Err(_) => return Outcome::Failed("Twitch connection timed out".into()),
     };
     let hello = [
         "CAP REQ :twitch.tv/tags twitch.tv/commands".to_string(),
@@ -342,13 +361,13 @@ async fn connect_once(notify: &Notify, client: &TwitchClient, shared: &Shared, t
         format!("JOIN #{}", shared.channel_login),
     ];
     for line in hello {
-        if let Err(e) = ws.send(WsMessage::Text(line)).await {
-            return Outcome::Failed(e.to_string());
+        if !matches!(tokio::time::timeout(Duration::from_secs(8), ws.send(WsMessage::Text(line))).await, Ok(Ok(()))) {
+            return Outcome::Failed("Twitch chat handshake failed".into());
         }
     }
     let mut joined = false;
     loop {
-        let frame = match tokio::time::timeout(SILENCE, ws.next()).await {
+        let frame = match tokio::time::timeout(if joined { SILENCE } else { Duration::from_secs(15) }, ws.next()).await {
             Err(_) => return if joined { Outcome::Joined } else { Outcome::Failed("no answer from Twitch".into()) },
             Ok(None) => return if joined { Outcome::Joined } else { Outcome::Failed("Twitch closed the connection".into()) },
             Ok(Some(Err(e))) => return if joined { Outcome::Joined } else { Outcome::Failed(e.to_string()) },
@@ -361,7 +380,10 @@ async fn connect_once(notify: &Notify, client: &TwitchClient, shared: &Shared, t
             let Some(m) = irc::parse(line) else { continue };
             match m.command.as_str() {
                 "PING" => {
-                    let _ = ws.send(WsMessage::Text(format!("PONG :{}", m.text()))).await;
+                    let pong = WsMessage::Text(format!("PONG :{}", m.text()));
+                    if !matches!(tokio::time::timeout(Duration::from_secs(8), ws.send(pong)).await, Ok(Ok(()))) {
+                        return Outcome::Failed("Twitch chat heartbeat failed".into());
+                    }
                 }
                 "RECONNECT" => return Outcome::Reconnect,
                 "NOTICE" if is_auth_failure(m.text()) => return Outcome::AuthFailed,
@@ -380,7 +402,7 @@ async fn connect_once(notify: &Notify, client: &TwitchClient, shared: &Shared, t
                     *was_joined = true;
                 }
                 _ => {
-                    room_badges(client, shared, &m).await;
+                    room_badges(client, shared, &m);
                     handle(&m, false, shared, tx)
                 }
             }
@@ -399,7 +421,7 @@ fn is_auth_failure(text: &str) -> bool {
     t.contains("authentication failed") || t.contains("improperly formatted auth")
 }
 
-async fn load_history(http: &reqwest::Client, client: &TwitchClient, shared: &Shared, tx: &Tx) {
+async fn load_history(http: &reqwest::Client, client: &Arc<TwitchClient>, shared: &Arc<Shared>, tx: &Tx) {
     let prefs = crate::settings::get();
     if !prefs.load_history {
         return;
@@ -413,7 +435,7 @@ async fn load_history(http: &reqwest::Client, client: &TwitchClient, shared: &Sh
     for line in &lines {
         if let Some(m) = irc::parse(line) {
             if matches!(m.command.as_str(), "PRIVMSG" | "USERNOTICE" | "CLEARCHAT" | "CLEARMSG") {
-                room_badges(client, shared, &m).await;
+                room_badges(client, shared, &m);
                 handle(&m, true, shared, tx);
             }
         }
@@ -457,8 +479,12 @@ fn handle(m: &Message, old: bool, shared: &Shared, tx: &Tx) {
             if let ChatEvent::Msg { source: Some(src), badges, .. } = &mut ev {
                 if !m.tag("source-badges").is_empty() {
                     let room = shared.room_badges.lock().unwrap_or_else(|e| e.into_inner()).get(src.as_str()).and_then(|r| r.0.clone());
-                    let all = room.unwrap_or_else(|| Arc::new(shared.global_badges.read().unwrap_or_else(|e| e.into_inner()).clone()));
-                    *badges = lines::badges(m.tag("source-badges"), m.tag("source-badge-info"), &all);
+                    let tags = m.tag("source-badges");
+                    let info = m.tag("source-badge-info");
+                    *badges = match room {
+                        Some(all) => lines::badges(tags, info, &all),
+                        None => lines::badges(tags, info, &shared.global_badges.read().unwrap_or_else(|e| e.into_inner())),
+                    };
                 }
                 *src = shared.rooms.read().unwrap_or_else(|e| e.into_inner()).get(src.as_str()).cloned().unwrap_or_else(|| "Shared Chat".into());
             }
@@ -493,6 +519,28 @@ fn handle(m: &Message, old: bool, shared: &Shared, tx: &Tx) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn burst_preserves_deletes_and_order_across_batches() {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (out, mut seen) = mpsc::unbounded_channel();
+        let notify: Notify = Arc::new(move |ev| {
+            if let Ui::Chat { batch, .. } = ev {
+                out.send(batch).unwrap();
+            }
+        });
+        for n in 0..=BATCH_MAX {
+            tx.send(ChatEvent::Deleted { id: n.to_string() }).unwrap();
+        }
+        drop(tx);
+        tokio::time::timeout(Duration::from_secs(2), forward(notify, "room".into(), rx, CancellationToken::new())).await.unwrap();
+        let first = seen.recv().await.unwrap();
+        let second = seen.recv().await.unwrap();
+        assert_eq!((first.len(), second.len()), (BATCH_MAX, 1));
+        for (n, ev) in first.iter().chain(&second).enumerate() {
+            assert!(matches!(ev, ChatEvent::Deleted { id } if id == &n.to_string()));
+        }
+    }
 
     #[test]
     fn userstate_says_who_moderates() {

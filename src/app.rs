@@ -1399,7 +1399,17 @@ impl App {
     }
 
     fn drain_events(&mut self, ctx: &egui::Context) {
-        while let Ok(ev) = self.rx.try_recv() {
+        // Yield to input and painting even if producers never empty the queue.
+        let started = std::time::Instant::now();
+        for n in 0..96 {
+            if n > 0 && started.elapsed() >= std::time::Duration::from_millis(4) {
+                ctx.request_repaint();
+                break;
+            }
+            let Ok(ev) = self.rx.try_recv() else { break };
+            if n == 95 {
+                ctx.request_repaint();
+            }
             match ev {
                 Event::Workspace(owner) => {
                     if self.workspace.as_ref().is_some_and(|previous| previous.key != owner.key) {
